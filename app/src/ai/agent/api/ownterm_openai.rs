@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -13,7 +13,7 @@ use warp_multi_agent_api::client_action::{AddMessagesToTask, AppendToMessageCont
 use warp_multi_agent_api::message::tool_call::apply_file_diffs::{DeleteFile, FileDiff, NewFile};
 use warp_multi_agent_api::message::tool_call::read_files::File as ReadFilesFile;
 use warp_multi_agent_api::message::tool_call::{
-    ApplyFileDiffs, FileGlobV2, Grep, ReadFiles, RunShellCommand, Tool,
+    ApplyFileDiffs, CallMcpTool, FileGlobV2, Grep, ReadFiles, RunShellCommand, Tool,
 };
 use warp_multi_agent_api::message::tool_call_result::Result as ToolResult;
 use warp_multi_agent_api::message::{
@@ -26,14 +26,15 @@ use warp_multi_agent_api::request::input::{
 };
 use warp_multi_agent_api::response_event::{StreamFinished, StreamInit, stream_finished};
 use warp_multi_agent_api::{
-    ClientAction, InputContext, Message, ResponseEvent, RunShellCommandResult, Task, client_action,
-    read_files_result, request, response_event, run_shell_command_result,
+    CallMcpToolResult, ClientAction, InputContext, Message, ResponseEvent, RunShellCommandResult,
+    Task, call_mcp_tool_result, client_action, mcp_resource_content, read_files_result, request,
+    response_event, run_shell_command_result,
 };
 use warpui::r#async::Timer;
 
-use super::convert_to::convert_input;
+use super::convert_to::{convert_input, serde_json_to_prost};
 use super::{ConvertToAPITypeError, RequestParams, ResponseStream};
-use crate::ai::agent::AIAgentInput;
+use crate::ai::agent::{AIAgentInput, MCPContext};
 use crate::server::server_api::AIApiError;
 
 const AGENT_OUTPUT_TEXT_PATH: &str = "agent_output.text";
@@ -78,8 +79,8 @@ struct ToolDefinition {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct FunctionDefinition {
-    name: &'static str,
-    description: &'static str,
+    name: String,
+    description: String,
     parameters: serde_json::Value,
 }
 
@@ -179,8 +180,53 @@ struct LiveAttempt {
     announce: bool,
 }
 
+fn unified_stored_keys(params: &RequestParams) -> HashMap<String, String> {
+    let mut keys = HashMap::new();
+    if let Some(api_keys) = &params.api_keys {
+        if !api_keys.openai.trim().is_empty() {
+            keys.insert("openai".to_owned(), api_keys.openai.trim().to_owned());
+        }
+        if !api_keys.open_router.trim().is_empty() {
+            keys.insert(
+                "openrouter".to_owned(),
+                api_keys.open_router.trim().to_owned(),
+            );
+        }
+    }
+    if let Some(providers) = &params.custom_model_providers {
+        for provider in &providers.providers {
+            let key = provider.api_key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(preset) = ownterm_provider::presets().iter().find(|preset| {
+                preset.default_base_url.is_some_and(|default_url| {
+                    provider
+                        .base_url
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(default_url.trim_end_matches('/'))
+                })
+            }) {
+                keys.entry(preset.id.to_owned())
+                    .or_insert_with(|| key.to_owned());
+            } else {
+                keys.entry("compatible".to_owned())
+                    .or_insert_with(|| key.to_owned());
+            }
+        }
+    }
+    for (provider, key) in &params.ownterm_provider_keys {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            keys.insert(provider.to_ascii_lowercase(), trimmed.to_owned());
+        }
+    }
+    keys
+}
+
 fn live_attempts(params: &RequestParams, prompt: &str) -> anyhow::Result<Vec<LiveAttempt>> {
-    match ownterm_provider::choose_model(prompt)? {
+    let stored_keys = unified_stored_keys(params);
+    match ownterm_provider::choose_model_with_keys(prompt, &stored_keys)? {
         Some(ownterm_provider::ModelChoice::Explicit(endpoint)) => Ok(vec![LiveAttempt {
             endpoint: endpoint.endpoint,
             model: endpoint.model,
@@ -201,7 +247,7 @@ fn live_attempts(params: &RequestParams, prompt: &str) -> anyhow::Result<Vec<Liv
         None => {
             let config = OpenAiCompatibleConfig::from_custom_endpoint(params).ok_or_else(|| {
                 anyhow!(
-                    "Configure an OpenAI-compatible endpoint in Settings, or set OWNTERM_BASE_URL and OWNTERM_MODEL"
+                    "Configure a provider in Settings → Agent → Local provider, or set OWNTERM_BASE_URL and OWNTERM_MODEL"
                 )
             })?;
             Ok(vec![LiveAttempt {
@@ -445,9 +491,11 @@ pub(super) fn generate(
     if attempts.is_empty() {
         return Err(anyhow!("No model is available for this request").into());
     }
-    Ok(stream_turn(
+    let mcp_tools = mcp_tool_definitions(params.mcp_context.as_ref());
+    Ok(stream_turn_with_mcp(
         plan,
         attempts,
+        mcp_tools,
         request_id,
         conversation_id,
         cancellation_rx,
@@ -503,9 +551,28 @@ fn merge_tool_call_delta(pending: &mut Vec<PendingToolCall>, delta: ChatDeltaToo
     }
 }
 
+#[cfg(test)]
 fn stream_turn(
     plan: TurnPlan,
     attempts: Vec<LiveAttempt>,
+    request_id: String,
+    conversation_id: String,
+    cancellation_rx: futures::channel::oneshot::Receiver<()>,
+) -> ResponseStream {
+    stream_turn_with_mcp(
+        plan,
+        attempts,
+        Vec::new(),
+        request_id,
+        conversation_id,
+        cancellation_rx,
+    )
+}
+
+fn stream_turn_with_mcp(
+    plan: TurnPlan,
+    attempts: Vec<LiveAttempt>,
+    mcp_tools: Vec<ToolDefinition>,
     request_id: String,
     conversation_id: String,
     cancellation_rx: futures::channel::oneshot::Receiver<()>,
@@ -517,7 +584,12 @@ fn stream_turn(
         routing_prompt: _,
     } = plan;
     let message_id = Uuid::new_v4().to_string();
-    let tools = ownterm_tools();
+    let mcp_tool_names: HashSet<String> = mcp_tools
+        .iter()
+        .map(|tool| tool.function.name.clone())
+        .collect();
+    let mut tools = ownterm_tools();
+    tools.extend(mcp_tools);
 
     let output = async_stream::stream! {
         yield Ok(ResponseEvent {
@@ -672,11 +744,12 @@ fn stream_turn(
             break;
         }
 
-        let (tool_messages, notices) = finished_tool_calls(
+        let (tool_messages, notices) = finished_tool_calls_with_mcp(
             pending_tool_calls,
             finish_reason.as_deref(),
             &task_id,
             &request_id,
+            &mcp_tool_names,
         );
         if !notices.is_empty() {
             let separator = if started_message { "\n\n" } else { "" };
@@ -703,13 +776,24 @@ fn stream_turn(
     Box::pin(output.take_until(cancellation_rx))
 }
 
-/// Turns the tool calls a finished stream collected into task messages. A call that cannot be
-/// run safely is dropped and explained in a notice instead.
+#[cfg(test)]
 fn finished_tool_calls(
     pending: Vec<PendingToolCall>,
     finish_reason: Option<&str>,
     task_id: &str,
     request_id: &str,
+) -> (Vec<Message>, Vec<String>) {
+    finished_tool_calls_with_mcp(pending, finish_reason, task_id, request_id, &HashSet::new())
+}
+
+/// Turns the tool calls a finished stream collected into task messages. A call that cannot be
+/// run safely is dropped and explained in a notice instead.
+fn finished_tool_calls_with_mcp(
+    pending: Vec<PendingToolCall>,
+    finish_reason: Option<&str>,
+    task_id: &str,
+    request_id: &str,
+    mcp_tool_names: &HashSet<String>,
 ) -> (Vec<Message>, Vec<String>) {
     let mut messages = Vec::new();
     let mut notices = Vec::new();
@@ -726,7 +810,7 @@ fn finished_tool_calls(
         return (messages, notices);
     }
     for call in pending {
-        match local_tool_call(&call.name, &call.arguments) {
+        match local_tool_call_with_mcp(&call.name, &call.arguments, mcp_tool_names) {
             Ok(tool) => {
                 let tool_call_id = if call.id.is_empty() {
                     Uuid::new_v4().to_string()
@@ -752,21 +836,28 @@ fn finished_tool_calls(
 impl OpenAiCompatibleConfig {
     fn from_custom_endpoint(params: &RequestParams) -> Option<Self> {
         let selected_model = params.model.to_string();
-        params
-            .custom_model_providers
-            .as_ref()?
-            .providers
-            .iter()
-            .filter(|provider| {
+        let providers = params.custom_model_providers.as_ref()?;
+        let openai_providers = || {
+            providers.providers.iter().filter(|provider| {
                 provider.schema
                     == warp_multi_agent_api::request::settings::custom_model_providers::CustomEndpointSchema::OpenaiChatCompletions
                         as i32
             })
-            .find_map(|provider| {
-                let model = provider
-                    .models
-                    .iter()
-                    .find(|model| model.config_key == selected_model)?;
+        };
+        let exact = openai_providers().find_map(|provider| {
+            let model = provider
+                .models
+                .iter()
+                .find(|model| model.config_key == selected_model)?;
+            Some(Self {
+                endpoint: chat_completions_url(&provider.base_url).ok()?,
+                model: model.slug.clone(),
+                api_key: (!provider.api_key.trim().is_empty()).then(|| provider.api_key.clone()),
+            })
+        });
+        exact.or_else(|| {
+            openai_providers().find_map(|provider| {
+                let model = provider.models.first()?;
                 Some(Self {
                     endpoint: chat_completions_url(&provider.base_url).ok()?,
                     model: model.slug.clone(),
@@ -774,6 +865,7 @@ impl OpenAiCompatibleConfig {
                         .then(|| provider.api_key.clone()),
                 })
             })
+        })
     }
 }
 
@@ -783,12 +875,53 @@ fn ownterm_tools() -> Vec<ToolDefinition> {
         .map(|spec| ToolDefinition {
             r#type: "function",
             function: FunctionDefinition {
-                name: spec.name,
-                description: spec.description,
+                name: spec.name.to_owned(),
+                description: spec.description.to_owned(),
                 parameters: spec.parameters,
             },
         })
         .collect()
+}
+
+fn mcp_tool_definitions(mcp_context: Option<&MCPContext>) -> Vec<ToolDefinition> {
+    let Some(context) = mcp_context else {
+        return Vec::new();
+    };
+    let builtin_names: HashSet<&str> = ownterm_provider::local_agent_tool_specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    let mut seen = HashSet::new();
+    let mut definitions = Vec::new();
+    #[allow(deprecated)]
+    let raw_tools: Vec<&rmcp::model::Tool> = if context.servers.is_empty() {
+        context.tools.iter().collect()
+    } else {
+        context
+            .servers
+            .iter()
+            .flat_map(|server| server.tools.iter())
+            .collect()
+    };
+    for tool in raw_tools {
+        let name = tool.name.trim();
+        if name.is_empty() || builtin_names.contains(name) || !seen.insert(name.to_owned()) {
+            continue;
+        }
+        let mut schema = tool.input_schema.as_ref().clone();
+        schema
+            .entry("type".to_owned())
+            .or_insert_with(|| serde_json::Value::String("object".to_owned()));
+        definitions.push(ToolDefinition {
+            r#type: "function",
+            function: FunctionDefinition {
+                name: name.to_owned(),
+                description: tool.description.as_deref().unwrap_or("").to_owned(),
+                parameters: serde_json::Value::Object(schema),
+            },
+        });
+    }
+    definitions
 }
 
 const DEFAULT_SYSTEM_PROMPT: &str = "You are OwnTerm, an open-source, local-first terminal assistant. You assist with coding, debugging, and terminal operations. Use the tools on this machine: run_shell_command, read_files, grep, file_glob, and apply_file_diffs. Search with grep or file_glob. Change a file with apply_file_diffs instead of printing a patch.";
@@ -907,9 +1040,18 @@ fn parse_streaming_chunk(data: &str) -> anyhow::Result<Option<ParsedChunk>> {
     }))
 }
 
+#[cfg(test)]
+fn local_tool_call(name: &str, arguments_json: &str) -> Result<Tool, String> {
+    local_tool_call_with_mcp(name, arguments_json, &HashSet::new())
+}
+
 /// Maps a model tool call to a client tool. The error is a notice for the user: a call with an
 /// unknown name, malformed arguments, or nothing to do is never run.
-fn local_tool_call(name: &str, arguments_json: &str) -> Result<Tool, String> {
+fn local_tool_call_with_mcp(
+    name: &str,
+    arguments_json: &str,
+    mcp_tool_names: &HashSet<String>,
+) -> Result<Tool, String> {
     let arguments = arguments_json.trim();
     if (arguments.starts_with('{') || arguments.starts_with('['))
         && serde_json::from_str::<serde_json::Value>(arguments).is_err()
@@ -919,6 +1061,34 @@ fn local_tool_call(name: &str, arguments_json: &str) -> Result<Tool, String> {
         ));
     }
     let Some(tool) = ownterm_provider::parse_local_agent_tool(name, arguments_json) else {
+        if mcp_tool_names.contains(name) {
+            let parsed: serde_json::Value = if arguments.is_empty() {
+                serde_json::Value::Object(serde_json::Map::new())
+            } else {
+                serde_json::from_str(arguments).map_err(|_| {
+                    format!(
+                        "The model sent malformed arguments for `{name}`, so the call was not run."
+                    )
+                })?
+            };
+            let prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(args)),
+            } = serde_json_to_prost(parsed).map_err(|_| {
+                format!(
+                    "The model sent unsupported arguments for `{name}`, so the call was not run."
+                )
+            })?
+            else {
+                return Err(format!(
+                    "The model sent non-object arguments for `{name}`, so the call was not run."
+                ));
+            };
+            return Ok(Tool::CallMcpTool(CallMcpTool {
+                name: name.to_owned(),
+                args: Some(args),
+                ..Default::default()
+            }));
+        }
         return Err(format!(
             "The model called `{name}`, which is not a tool OwnTerm provides, so the call was not run."
         ));
@@ -1237,11 +1407,43 @@ fn tool_call_request(tool_call: &ToolCall) -> (String, String) {
                     .collect::<Vec<_>>(),
             }),
         ),
+        Some(Tool::CallMcpTool(mcp)) => {
+            let args = mcp
+                .args
+                .as_ref()
+                .map(prost_struct_to_json)
+                .unwrap_or_else(|| serde_json::json!({}));
+            return (mcp.name.clone(), args.to_string());
+        }
         // The local agent only issues the calls above; anything else comes from a conversation
         // recorded by another agent and is replayed without arguments.
         _ => ("unsupported_tool", serde_json::json!({})),
     };
     (name.to_owned(), arguments.to_string())
+}
+
+fn prost_value_to_json(value: &prost_types::Value) -> serde_json::Value {
+    match &value.kind {
+        None | Some(prost_types::value::Kind::NullValue(_)) => serde_json::Value::Null,
+        Some(prost_types::value::Kind::NumberValue(n)) => serde_json::Number::from_f64(*n)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        Some(prost_types::value::Kind::StringValue(s)) => serde_json::Value::String(s.clone()),
+        Some(prost_types::value::Kind::BoolValue(b)) => serde_json::Value::Bool(*b),
+        Some(prost_types::value::Kind::StructValue(s)) => prost_struct_to_json(s),
+        Some(prost_types::value::Kind::ListValue(list)) => {
+            serde_json::Value::Array(list.values.iter().map(prost_value_to_json).collect())
+        }
+    }
+}
+
+fn prost_struct_to_json(value: &prost_types::Struct) -> serde_json::Value {
+    let map = value
+        .fields
+        .iter()
+        .map(|(key, val)| (key.clone(), prost_value_to_json(val)))
+        .collect();
+    serde_json::Value::Object(map)
 }
 
 fn render_tool_result(result: &ToolCallResult) -> String {
@@ -1261,6 +1463,7 @@ fn render_tool_result(result: &ToolCallResult) -> String {
         Some(ToolResult::Grep(result)) => format_grep_result(result),
         Some(ToolResult::FileGlobV2(result)) => format_glob_result(result),
         Some(ToolResult::ApplyFileDiffs(result)) => format_diff_result(result),
+        Some(ToolResult::CallMcpTool(result)) => format_mcp_result(result),
         Some(ToolResult::Cancel(())) | None => {
             "The user cancelled this tool call. Do not retry it unless asked.".to_owned()
         }
@@ -1358,6 +1561,45 @@ fn format_diff_result(result: &warp_multi_agent_api::ApplyFileDiffsResult) -> St
             format!("Diff failed: {}", error.message)
         }
         None => "Diff finished.".to_owned(),
+    }
+}
+
+fn format_mcp_result(result: &CallMcpToolResult) -> String {
+    match &result.result {
+        Some(call_mcp_tool_result::Result::Success(success)) => {
+            let mut parts = Vec::new();
+            for item in &success.results {
+                match &item.result {
+                    Some(call_mcp_tool_result::success::result::Result::Text(text)) => {
+                        parts.push(text.text.clone());
+                    }
+                    Some(call_mcp_tool_result::success::result::Result::Image(image)) => {
+                        parts.push(format!("[image: {}]", image.mime_type));
+                    }
+                    Some(call_mcp_tool_result::success::result::Result::Resource(resource)) => {
+                        match &resource.content_type {
+                            Some(mcp_resource_content::ContentType::Text(text)) => {
+                                parts.push(text.content.clone());
+                            }
+                            Some(mcp_resource_content::ContentType::Binary(_)) => {
+                                parts.push(format!("[binary resource: {}]", resource.uri));
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if parts.is_empty() {
+                "MCP tool finished with no output.".to_owned()
+            } else {
+                parts.join("\n")
+            }
+        }
+        Some(call_mcp_tool_result::Result::Error(error)) => {
+            format!("MCP tool error: {}", error.message)
+        }
+        None => "MCP tool finished with no output.".to_owned(),
     }
 }
 

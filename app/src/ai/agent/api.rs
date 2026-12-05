@@ -164,6 +164,8 @@ pub struct RequestParams {
     pub member_byo_credentials_allowed: bool,
     /// User-provided API keys for AI providers (BYO API Key).
     pub api_keys: Option<warp_multi_agent_api::request::settings::ApiKeys>,
+    /// Provider API keys stored locally in OS Keychain for OwnTerm (`Channel::Oss`).
+    pub ownterm_provider_keys: std::collections::HashMap<String, String>,
     /// User-provided custom model providers (BYOK endpoints).
     pub custom_model_providers:
         Option<warp_multi_agent_api::request::settings::CustomModelProviders>,
@@ -235,6 +237,7 @@ impl RequestParams {
             should_redact_secrets: false,
             member_byo_credentials_allowed: false,
             api_keys: None,
+            ownterm_provider_keys: std::collections::HashMap::new(),
             custom_model_providers: None,
             custom_model_routers: None,
             allow_use_of_warp_credits: false,
@@ -349,13 +352,21 @@ impl RequestParams {
             crate::ai::geap_credentials::current_geap_policy(scope, app).mint_binding();
         #[cfg(target_family = "wasm")]
         let geap_binding: Option<::ai::api_keys::GeapMintBinding> = None;
+        let is_oss =
+            warp_core::channel::ChannelState::channel() == warp_core::channel::Channel::Oss;
         let api_keys = api_key_manager.api_keys_for_request(
-            is_byo_enabled,
+            is_byo_enabled || is_oss,
             user_workspaces.is_aws_bedrock_credentials_enabled(scope, app),
             geap_binding,
         );
-        let is_custom_inference_enabled = user_workspaces.is_byo_endpoint_enabled(app)
-            && user_workspaces.are_member_byo_endpoints_allowed(scope);
+        let ownterm_provider_keys = if is_oss {
+            crate::settings_view::ownterm_provider_form::load_ownterm_provider_keys(app)
+        } else {
+            std::collections::HashMap::new()
+        };
+        let is_custom_inference_enabled = (user_workspaces.is_byo_endpoint_enabled(app)
+            && user_workspaces.are_member_byo_endpoints_allowed(scope))
+            || is_oss;
         let custom_model_providers =
             api_key_manager.custom_model_providers_for_request(is_custom_inference_enabled);
         let custom_model_routers = FeatureFlag::CustomModelRouters.is_enabled().then(|| {
@@ -447,6 +458,7 @@ impl RequestParams {
             should_redact_secrets,
             member_byo_credentials_allowed,
             api_keys,
+            ownterm_provider_keys,
             custom_model_providers,
             custom_model_routers,
             allow_use_of_warp_credits,

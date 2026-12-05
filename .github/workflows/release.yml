@@ -152,6 +152,12 @@ jobs:
           pattern: bin-*
           path: bins
 
+      - name: Generate third-party licenses
+        run: |
+          cargo install --locked cargo-about
+          cargo about generate --workspace --manifest-path Cargo.toml -c about.toml -o THIRD_PARTY_LICENSES.txt about.hbs
+          test -s THIRD_PARTY_LICENSES.txt
+
       - name: Package archives
         run: |
           mkdir -p dist
@@ -163,7 +169,7 @@ jobs:
             test -s "$stage/ownterm-tui"
             # Artifacts do not keep the executable bit.
             chmod 755 "$stage/ownterm" "$stage/ownterm-tui"
-            cp README.md LICENSE-AGPL LICENSE-MIT "$stage/"
+            cp README.md LICENSE-AGPL LICENSE-MIT THIRD_PARTY_LICENSES.txt "$stage/"
             tar -C "$stage" -czf "dist/ownterm-macos-$arch.tar.gz" .
           done
 
@@ -173,6 +179,7 @@ jobs:
             --arm64 staging/arm64/ownterm \
             --x86_64 staging/x86_64/ownterm \
             --icon app/channels/oss/icon/no-padding/512x512.png \
+            --licenses THIRD_PARTY_LICENSES.txt \
             --version "${TAG#v}" \
             --out-dir dist
           rm -f dist/*.sha256

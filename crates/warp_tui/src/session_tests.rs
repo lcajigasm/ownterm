@@ -104,7 +104,22 @@ fn parses_configure_provider_and_models_commands() {
         .expect("models should parse");
     assert!(matches!(
         args.command,
-        Some(TuiCommand::ListModels { ref provider, base_url: None }) if provider == "ollama"
+        Some(TuiCommand::ListModels {
+            ref provider,
+            base_url: None,
+            live: false,
+        }) if provider == "ollama"
+    ));
+
+    let args = TuiArgs::try_parse_from(["warp", "models", "--provider", "ollama", "--live"])
+        .expect("models --live should parse");
+    assert!(matches!(
+        args.command,
+        Some(TuiCommand::ListModels {
+            ref provider,
+            base_url: None,
+            live: true,
+        }) if provider == "ollama"
     ));
 
     let args = TuiArgs::try_parse_from(["warp", "auto", "--prompt", "git status"])

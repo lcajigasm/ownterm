@@ -728,3 +728,100 @@ async fn retries_without_tools_when_the_model_rejects_them() {
             )
     ));
 }
+
+#[test]
+fn unified_stored_keys_merges_keychain_api_keys_and_custom_endpoints() {
+    let mut params = RequestParams::new_for_test();
+    params.api_keys = Some(warp_multi_agent_api::request::settings::ApiKeys {
+        openai: "sk-byok-openai".to_owned(),
+        open_router: "sk-byok-openrouter".to_owned(),
+        ..Default::default()
+    });
+    params
+        .ownterm_provider_keys
+        .insert("xai".to_owned(), "sk-keychain-xai".to_owned());
+    params
+        .ownterm_provider_keys
+        .insert("openai".to_owned(), "sk-keychain-openai".to_owned());
+
+    let keys = unified_stored_keys(&params);
+    assert_eq!(
+        keys.get("openai").map(String::as_str),
+        Some("sk-keychain-openai")
+    );
+    assert_eq!(
+        keys.get("openrouter").map(String::as_str),
+        Some("sk-byok-openrouter")
+    );
+    assert_eq!(keys.get("xai").map(String::as_str), Some("sk-keychain-xai"));
+}
+
+#[test]
+fn mcp_tools_are_exposed_dispatched_and_round_tripped() {
+    use std::sync::Arc;
+
+    let mut schema = serde_json::Map::new();
+    schema.insert(
+        "properties".to_owned(),
+        serde_json::json!({ "query": { "type": "string" } }),
+    );
+    let mcp_tool = rmcp::model::Tool::new("search_docs", "Search local docs", Arc::new(schema));
+    let colliding = rmcp::model::Tool::new(
+        "run_shell_command",
+        "Must not shadow built-in",
+        Arc::new(serde_json::Map::new()),
+    );
+    #[allow(deprecated)]
+    let context = crate::ai::agent::MCPContext {
+        resources: Vec::new(),
+        tools: Vec::new(),
+        servers: vec![crate::ai::agent::MCPServer {
+            id: "local-1".to_owned(),
+            name: "docs".to_owned(),
+            description: String::new(),
+            warp_id: String::new(),
+            resources: Vec::new(),
+            tools: vec![mcp_tool, colliding],
+        }],
+    };
+
+    let defs = mcp_tool_definitions(Some(&context));
+    assert_eq!(defs.len(), 1);
+    assert_eq!(defs[0].function.name, "search_docs");
+    assert_eq!(defs[0].function.parameters["type"], "object");
+
+    let allowed: HashSet<String> = defs.iter().map(|d| d.function.name.clone()).collect();
+    let call = local_tool_call_with_mcp("search_docs", r#"{"query":"keychain"}"#, &allowed)
+        .expect("allowed MCP tool should parse");
+    let Tool::CallMcpTool(ref mcp_call) = call else {
+        panic!("expected CallMcpTool");
+    };
+    assert_eq!(mcp_call.name, "search_docs");
+
+    let (replayed_name, replayed_args) = tool_call_request(&ToolCall {
+        tool_call_id: "call-1".to_owned(),
+        tool: Some(call),
+    });
+    assert_eq!(replayed_name, "search_docs");
+    let parsed_args: serde_json::Value = serde_json::from_str(&replayed_args).unwrap();
+    assert_eq!(parsed_args["query"], "keychain");
+
+    let rendered = render_tool_result(&ToolCallResult {
+        tool_call_id: "call-1".to_owned(),
+        context: None,
+        result: Some(ToolResult::CallMcpTool(CallMcpToolResult {
+            result: Some(call_mcp_tool_result::Result::Success(
+                call_mcp_tool_result::Success {
+                    results: vec![call_mcp_tool_result::success::Result {
+                        result: Some(call_mcp_tool_result::success::result::Result::Text(
+                            call_mcp_tool_result::success::result::Text {
+                                text: "Found 2 docs".to_owned(),
+                            },
+                        )),
+                    }],
+                },
+            )),
+        })),
+    });
+    assert_eq!(rendered, "Found 2 docs");
+}

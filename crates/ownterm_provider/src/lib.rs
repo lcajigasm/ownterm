@@ -15,9 +15,10 @@ pub use agent_tools::{
 };
 pub use auto::{
     AUTO_MODEL, Access, Attempt, AttemptFailure, Candidate, CatalogModel, ModelChoice, TaskClass,
-    catalog_models, choose_model, classify, classify_failure, loopback_port_open, next_candidate,
-    normalize_pin, preview, priced_on, rank, read_session_pin_text, reason_line,
-    record_last_choice, settings_line, should_fallback, write_session_pin,
+    access_from_environment_with_keys, catalog_models, choose_model, choose_model_with_keys,
+    classify, classify_failure, loopback_port_open, next_candidate, normalize_pin, preview,
+    priced_on, rank, read_session_pin_text, reason_line, record_last_choice, settings_line,
+    should_fallback, write_session_pin,
 };
 pub use form::{ProviderForm, load_provider_form, model_choices, save_provider_form};
 pub use workflows::{

@@ -57,9 +57,9 @@ model=llama3.3
 ownterm-tui configure-provider --provider ollama --model llama3.3
 ```
 
-Settings does the same write. Open Settings, stay on Agent, and use **Local provider**. The provider and model lists are the ones `ownterm-tui models` prints. Base URL can stay on the preset default. The API key field is only the environment variable name (`OWNTERM_API_KEY` unless you set another). A different name is stored as `api_key_env`. The key itself is never written. Validation errors stay on that form.
+Settings does the same write. Open Settings, stay on Agent, and use **Local provider**. Click **Fetch models** to query the endpoint's live `/models` catalog, or pick from the static list. Base URL can stay on the preset default. You can optionally paste an API key to store it in the macOS Keychain (useful when launching `OwnTerm.app` from Finder or the Dock without shell environment variables); the key is never written to `provider.env`. The environment variable field (`OWNTERM_API_KEY` unless you set another, saved as `api_key_env`) overrides Keychain when set. Validation errors stay on that form.
 
-`ownterm-tui models --provider ollama` prints suggested model ids and the catalog URL for that endpoint (`/models`). It does not download the catalog. Pass `--base-url` when the preset needs one, or to point at your own server.
+`ownterm-tui models --provider ollama` prints suggested model ids and the catalog URL for that endpoint (`/models`) without touching the network. Pass `--live` to fetch `/models` from the endpoint, and `--base-url` when the preset needs one or to point at your own server.
 
 | `provider` | Default base URL | Key |
 | :--- | :--- | :--- |

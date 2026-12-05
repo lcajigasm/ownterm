@@ -131,7 +131,7 @@ enum TuiCommand {
         /// `provider/model`, a unique model id, or `auto` to clear.
         model: String,
     },
-    /// Print suggested model ids and the OpenAI `/models` URL. Does not download it.
+    /// Print suggested model ids and the OpenAI `/models` URL. Pass `--live` to fetch `/models`.
     #[command(name = "models")]
     ListModels {
         #[arg(long)]
@@ -139,6 +139,9 @@ enum TuiCommand {
         /// Override the preset endpoint used to build the catalog URL.
         #[arg(long)]
         base_url: Option<String>,
+        /// Fetch the live `/models` list from the endpoint.
+        #[arg(long)]
+        live: bool,
     },
     /// Save or list command workflows in `~/.ownterm/workflows`.
     Workflow {
@@ -209,17 +212,64 @@ fn run_provider_command(command: TuiCommand) -> Result<()> {
             }
             Ok(())
         }
-        TuiCommand::ListModels { provider, base_url } => {
+        TuiCommand::ListModels {
+            provider,
+            base_url,
+            live,
+        } => {
             let url =
                 ownterm_provider::models_list_url_for_provider(&provider, base_url.as_deref())?;
-            for id in ownterm_provider::suggested_models(&provider) {
-                println!("{id}");
+            if live {
+                let ids = fetch_live_model_ids(&provider, url.as_str())?;
+                for id in ids {
+                    println!("{id}");
+                }
+            } else {
+                for id in ownterm_provider::suggested_models(&provider) {
+                    println!("{id}");
+                }
             }
             println!("# {url}");
             Ok(())
         }
         TuiCommand::Workflow { action } => run_workflow_command(action),
     }
+}
+
+fn fetch_live_model_ids(provider: &str, url: &str) -> Result<Vec<String>> {
+    let provider_env = format!("OWNTERM_{}_API_KEY", provider.trim().to_ascii_uppercase());
+    let api_key = std::env::var(&provider_env)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var(ownterm_provider::ENV_API_KEY)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to initialize async runtime for /models request")?;
+    let body = runtime.block_on(async {
+        let client = http_client::Client::new_external();
+        let mut req = client.get(url);
+        if let Some(key) = api_key {
+            req = req.bearer_auth(key);
+        }
+        let response = req
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .with_context(|| format!("failed to reach {url}"))?;
+        if !response.status().is_success() {
+            anyhow::bail!("{url} returned HTTP {}", response.status());
+        }
+        response
+            .text()
+            .await
+            .with_context(|| format!("failed to read {url}"))
+    })?;
+    ownterm_provider::parse_model_ids(&body)
 }
 
 fn workflow_dir(dir: Option<PathBuf>) -> Result<PathBuf> {

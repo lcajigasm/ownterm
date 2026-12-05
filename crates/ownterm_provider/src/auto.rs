@@ -4,6 +4,7 @@
 //! stays on the machine: a checked-in catalog, a fixed classifier, and the
 //! cheapest available model that meets the task. API keys are never written.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
@@ -337,8 +338,17 @@ pub fn preview(prompt: &str) -> Result<Vec<String>, String> {
 }
 
 pub fn choose_model(prompt: &str) -> anyhow::Result<Option<ModelChoice>> {
+    choose_model_with_keys(prompt, &HashMap::new())
+}
+
+/// Like [`choose_model`], but falls back to `stored_keys` (keyed by provider id, such as from
+/// OS Keychain) when the corresponding API key environment variable is unset.
+pub fn choose_model_with_keys(
+    prompt: &str,
+    stored_keys: &HashMap<String, String>,
+) -> anyhow::Result<Option<ModelChoice>> {
     if let Some((provider, model)) = session_pin()? {
-        let attempt = pinned_attempt(&provider, &model)?;
+        let attempt = pinned_attempt(&provider, &model, stored_keys)?;
         return Ok(Some(ModelChoice::Routed(vec![attempt])));
     }
     let Some(configured) = configured_model()? else {
@@ -351,17 +361,18 @@ pub fn choose_model(prompt: &str) -> anyhow::Result<Option<ModelChoice>> {
         api_key_env,
     } = configured;
     if !model.eq_ignore_ascii_case(AUTO_MODEL) {
+        let api_key = configured_key(&provider, api_key_env.as_deref(), stored_keys);
         let endpoint = resolve(&ProviderInputs {
             provider: Some(provider),
             base_url,
             model: Some(model),
-            api_key: configured_key(api_key_env.as_deref()),
+            api_key,
             api_key_env,
         })?;
         return Ok(Some(ModelChoice::Explicit(endpoint)));
     }
     let class = classify(prompt);
-    let access = access_from_environment();
+    let access = access_from_environment_with_keys(stored_keys);
     let selection = select(
         class,
         prompt.chars().count(),
@@ -381,6 +392,7 @@ pub fn choose_model(prompt: &str) -> anyhow::Result<Option<ModelChoice>> {
                 candidate,
                 selection.reason.clone(),
                 configured_base_url,
+                stored_keys,
             )?);
             continue;
         }
@@ -391,6 +403,7 @@ pub fn choose_model(prompt: &str) -> anyhow::Result<Option<ModelChoice>> {
             candidate,
             reason_line(class, candidate, previous.as_deref()),
             configured_base_url,
+            stored_keys,
         )?);
     }
     Ok(Some(ModelChoice::Routed(attempts)))
@@ -602,7 +615,11 @@ fn format_usd(micros: i64) -> String {
     format!("${whole}.{fraction}")
 }
 
-fn pinned_attempt(provider: &str, model: &str) -> anyhow::Result<Attempt> {
+fn pinned_attempt(
+    provider: &str,
+    model: &str,
+    stored_keys: &HashMap<String, String>,
+) -> anyhow::Result<Attempt> {
     let candidate = catalog_models()
         .iter()
         .find(|entry| entry.provider == provider && entry.id == model)
@@ -611,6 +628,7 @@ fn pinned_attempt(provider: &str, model: &str) -> anyhow::Result<Attempt> {
         &to_candidate(candidate),
         format!("Session pin: {provider}/{model}. Auto is not choosing."),
         None,
+        stored_keys,
     )
 }
 
@@ -620,6 +638,7 @@ fn attempt_for(
     candidate: &Candidate,
     reason: String,
     configured_base_url: Option<(&str, &str)>,
+    stored_keys: &HashMap<String, String>,
 ) -> anyhow::Result<Attempt> {
     let preset = find_preset(&candidate.provider)
         .with_context(|| format!("unknown provider {}", candidate.provider))?;
@@ -632,7 +651,11 @@ fn attempt_for(
         .iter()
         .find(|entry| entry.provider == candidate.provider && entry.id == candidate.model)
         .and_then(|entry| entry.api_key_env.clone());
-    let api_key = key_for(candidate.provider.as_str(), api_key_env.as_deref());
+    let api_key = key_for(
+        candidate.provider.as_str(),
+        api_key_env.as_deref(),
+        stored_keys,
+    );
     let endpoint = resolve(&ProviderInputs {
         provider: Some(candidate.provider.clone()),
         base_url: Some(base_url.to_owned()),
@@ -649,23 +672,45 @@ fn attempt_for(
     })
 }
 
-fn key_for(provider: &str, catalog_env: Option<&str>) -> Option<String> {
+fn stored_key(provider: &str, stored_keys: &HashMap<String, String>) -> Option<String> {
+    stored_keys
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(provider))
+        .map(|(_, value)| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn key_for(
+    provider: &str,
+    catalog_env: Option<&str>,
+    stored_keys: &HashMap<String, String>,
+) -> Option<String> {
     if let Some(name) = catalog_env
         && let Some(value) = nonempty_env(name)
     {
         return Some(value);
     }
-    let file = read_provider_file().ok().flatten()?;
-    let file_provider = file.provider.as_deref()?;
-    if !file_provider.eq_ignore_ascii_case(provider) {
-        return None;
+    if let Some(file) = read_provider_file().ok().flatten()
+        && file
+            .provider
+            .as_deref()
+            .is_some_and(|file_provider| file_provider.eq_ignore_ascii_case(provider))
+    {
+        let name = file.api_key_env.as_deref().unwrap_or(ENV_API_KEY);
+        if let Some(value) = nonempty_env(name) {
+            return Some(value);
+        }
     }
-    let name = file.api_key_env.as_deref().unwrap_or(ENV_API_KEY);
-    nonempty_env(name)
+    stored_key(provider, stored_keys)
 }
 
-fn configured_key(api_key_env: Option<&str>) -> Option<String> {
-    nonempty_env(api_key_env.unwrap_or(ENV_API_KEY))
+fn configured_key(
+    provider: &str,
+    api_key_env: Option<&str>,
+    stored_keys: &HashMap<String, String>,
+) -> Option<String> {
+    nonempty_env(api_key_env.unwrap_or(ENV_API_KEY)).or_else(|| stored_key(provider, stored_keys))
 }
 
 struct Configured {
@@ -712,6 +757,10 @@ fn session_pin() -> anyhow::Result<Option<(String, String)>> {
 }
 
 pub fn access_from_environment() -> Vec<Access> {
+    access_from_environment_with_keys(&HashMap::new())
+}
+
+pub fn access_from_environment_with_keys(stored_keys: &HashMap<String, String>) -> Vec<Access> {
     catalog_models()
         .iter()
         .map(|model| model.provider.as_str())
@@ -728,7 +777,7 @@ pub fn access_from_environment() -> Vec<Access> {
                         .api_key_env
                         .as_deref()
                         .is_some_and(|name| nonempty_env(name).is_some())
-            }) || key_for(provider, None).is_some();
+            }) || key_for(provider, None, stored_keys).is_some();
             Access {
                 provider: provider.to_owned(),
                 key_present,

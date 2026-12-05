@@ -156,3 +156,8 @@ jobs:
             ai::agent::api::ownterm_openai \
             features::tests \
             tui::tests
+
+      - name: Run ownterm-tui with network denied
+        run: |
+          cargo build -p warp_tui --bin ownterm-tui
+          bash script/test_network_denied.sh target/debug/ownterm-tui
