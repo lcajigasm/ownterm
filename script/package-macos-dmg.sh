@@ -153,6 +153,13 @@ assemble_app() {
   if [[ -n "$licenses_file" && -f "$licenses_file" ]]; then
     cp "$licenses_file" "$dest_app/Contents/Resources/THIRD_PARTY_LICENSES.txt"
   fi
+  local repo_root
+  repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  for license in LICENSE-AGPL LICENSE-MIT; do
+    if [[ -f "$repo_root/$license" ]]; then
+      cp "$repo_root/$license" "$dest_app/Contents/Resources/$license"
+    fi
+  done
   local has_icon=0
   if [[ -n "$icon_png" && -f "$icon_png" ]]; then
     if make_icns "$icon_png" "$dest_app/Contents/Resources/AppIcon.icns"; then

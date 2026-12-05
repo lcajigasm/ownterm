@@ -142,6 +142,11 @@ fi
 if [[ ! -f "$icon_app/Contents/Resources/THIRD_PARTY_LICENSES.txt" ]]; then
   fail "OwnTerm.app is missing THIRD_PARTY_LICENSES.txt"
 fi
+for license in LICENSE-AGPL LICENSE-MIT; do
+  if [[ ! -f "$icon_app/Contents/Resources/$license" ]]; then
+    fail "OwnTerm.app is missing $license"
+  fi
+done
 if ! grep -F -q "<string>AppIcon</string>" "$icon_app/Contents/Info.plist"; then
   fail "Info.plist does not reference AppIcon"
 fi

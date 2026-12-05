@@ -94,3 +94,13 @@ fn two_placeholders_are_kept_in_order_once() {
         vec!["env".to_owned(), "region".to_owned()]
     );
 }
+
+#[test]
+fn single_quoted_yaml_preserves_escaped_quotes() {
+    let text = "---\nname: 'It''s a test'\ncommand: 'echo ''hello'''\ndescription: 'Won''t truncate'\n---\n";
+    let parsed = parse_workflow_file(text).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].name, "It's a test");
+    assert_eq!(parsed[0].command, "echo 'hello'");
+    assert_eq!(parsed[0].description, "Won't truncate");
+}

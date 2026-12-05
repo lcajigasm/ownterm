@@ -85,7 +85,7 @@ ownterm-tui configure-provider --provider ollama --model llama3.3
 ownterm-tui models --provider ollama
 ```
 
-Or in the desktop app: Settings, Agent, **Local provider**. The model list is the same one `ownterm-tui models` prints. It does not download `/models`.
+Or in the desktop app: Settings, Agent, **Local provider**. Click **Fetch models** to load the endpoint's live `/models` catalog, or pick from the static list (`ownterm-tui models --provider ollama --live` does the same from the CLI). You can also store an API key in macOS Keychain from that form; it is never written to `provider.env`.
 
 | `provider` | Default base URL | Key |
 | :--- | :--- | :--- |
@@ -113,7 +113,7 @@ For a cloud provider, export `OWNTERM_API_KEY` in the environment. Do not put th
 
 Set the model to `auto` (Settings, or `model=auto` in `provider.env`). OwnTerm classifies the prompt on this machine, then picks the cheapest catalog model that is actually available and meets that task. Warp's custom model routers are a different feature: they send a YAML map to Warp's servers. Auto does not.
 
-Availability is local and free of paid API calls. A cloud provider counts when its key variable is set. The provider named in `provider.env` also accepts `OWNTERM_API_KEY` or the file's `api_key_env`. Other clouds use `OWNTERM_OPENAI_API_KEY`, `OWNTERM_XAI_API_KEY`, `OWNTERM_OPENROUTER_API_KEY`, or `OWNTERM_GROQ_API_KEY`. A local preset counts when its loopback port accepts a connection. The key itself is never stored.
+Availability is local and free of paid API calls. A cloud provider counts when its key variable or macOS Keychain entry is set. The provider named in `provider.env` also accepts `OWNTERM_API_KEY` or the file's `api_key_env`. Other clouds use `OWNTERM_OPENAI_API_KEY`, `OWNTERM_XAI_API_KEY`, `OWNTERM_OPENROUTER_API_KEY`, or `OWNTERM_GROQ_API_KEY`. A local preset counts when its loopback port accepts a connection. Keys are never written to `provider.env`.
 
 The rules are fixed. A one-line command or a short chat stays on the cheapest model that clears a low quality and context bar. A task that needs tools, or a long context (a long paste, a large code fence, a diff, or a prompt that does not fit the cheaper window), steps up to the next model that has that capability. Agent wording is implement, refactor, numbered steps, and similar. Prices, context, and capabilities live in `crates/ownterm_provider/catalog.json`, dated `priced_on`. Local models cost $0. Rows marked approximate are not a vendor's current price table.
 
@@ -126,9 +126,11 @@ ownterm-tui configure-provider --provider ollama --model auto
 ownterm-tui auto --prompt "refactor the parser and then run the tests"
 ```
 
-## Agent tools
+## Agent tools and hooks
 
-A configured model can call five tools, and the terminal runs them on this machine. `run_shell_command` and `read_files` were already there. `grep` searches file contents, `file_glob` lists paths, and `apply_file_diffs` edits a file with search-and-replace, creates a file, or deletes one. The same confirmation path Warp uses for a diff still applies. There is no Warp-hosted code index: grep and glob do not call out.
+A configured model can call five built-in local tools (`run_shell_command`, `read_files`, `grep`, `file_glob`, `apply_file_diffs`) plus tools from any local MCP servers you configure, and the terminal runs them on this machine. The same confirmation path Warp uses for a diff still applies. There is no Warp-hosted code index: grep and glob do not call out.
+
+Local agent hooks (including Cursor-compatible `.cursor/hooks.json` policies for `beforeSubmitPrompt`, `beforeShellExecution`, `afterShellExecution`, `preToolUse`, `postToolUse`, `stop`, and `sessionStart`) run locally without talking to Warp's servers.
 
 The model sees those names on the chat request. When a tool finishes, its result (command output, matching lines, paths, or whether the diff applied) goes back to the model on the next request, and the model keeps going until it stops asking for tools. A call with an unknown tool name or arguments that do not parse is not run; the transcript says so instead.
 
@@ -157,7 +159,7 @@ Desktop app, from the fixed bindings in the client:
 
 ## Roadmap
 
-[docs/ROADMAP.md](docs/ROADMAP.md) is the gap list against the upstream client. The next items there are a way to give the desktop app an API key without a shell environment, downloading the live `/models` catalog from your endpoint, and code signing. The icon in this repository is OwnTerm's, not Warp's.
+[docs/ROADMAP.md](docs/ROADMAP.md) is the gap list against the upstream client. Keychain API keys, live `/models` discovery, local MCP tool calling, agent hooks, and Mermaid diagram scroll & zoom are in place. Next items are optional native Anthropic/Google adapters and code signing/notarization for macOS. The icon in this repository is OwnTerm's, not Warp's.
 
 ## Contributing
 
@@ -170,7 +172,7 @@ cd ownterm
 ./script/run-tui      # headless TUI
 ```
 
-Rust 1.92 and protobuf are required. `./script/bootstrap` installs them on a Mac.
+Rust 1.94 and protobuf are required. `./script/bootstrap` installs them on a Mac.
 
 ## License and credits
 

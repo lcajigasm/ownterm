@@ -766,6 +766,11 @@ fn mcp_tools_are_exposed_dispatched_and_round_tripped() {
         serde_json::json!({ "query": { "type": "string" } }),
     );
     let mcp_tool = rmcp::model::Tool::new("search_docs", "Search local docs", Arc::new(schema));
+    let alias_mcp_tool = rmcp::model::Tool::new(
+        "read_file",
+        "MCP filesystem read_file should not be hijacked by built-in alias",
+        Arc::new(serde_json::Map::new()),
+    );
     let colliding = rmcp::model::Tool::new(
         "run_shell_command",
         "Must not shadow built-in",
@@ -781,22 +786,31 @@ fn mcp_tools_are_exposed_dispatched_and_round_tripped() {
             description: String::new(),
             warp_id: String::new(),
             resources: Vec::new(),
-            tools: vec![mcp_tool, colliding],
+            tools: vec![mcp_tool, alias_mcp_tool, colliding],
         }],
     };
 
-    let defs = mcp_tool_definitions(Some(&context));
-    assert_eq!(defs.len(), 1);
+    let (defs, servers) = mcp_tool_definitions_with_servers(Some(&context));
+    assert_eq!(defs.len(), 2);
     assert_eq!(defs[0].function.name, "search_docs");
     assert_eq!(defs[0].function.parameters["type"], "object");
+    assert_eq!(defs[1].function.name, "read_file");
 
-    let allowed: HashSet<String> = defs.iter().map(|d| d.function.name.clone()).collect();
-    let call = local_tool_call_with_mcp("search_docs", r#"{"query":"keychain"}"#, &allowed)
+    let call = local_tool_call_with_mcp("search_docs", r#"{"query":"keychain"}"#, &servers)
         .expect("allowed MCP tool should parse");
     let Tool::CallMcpTool(ref mcp_call) = call else {
         panic!("expected CallMcpTool");
     };
     assert_eq!(mcp_call.name, "search_docs");
+    assert_eq!(mcp_call.server_id, "local-1");
+
+    let alias_call = local_tool_call_with_mcp("read_file", r#"{"path":"README.md"}"#, &servers)
+        .expect("MCP tool matching built-in alias should dispatch to MCP");
+    let Tool::CallMcpTool(ref alias_mcp) = alias_call else {
+        panic!("expected CallMcpTool for MCP read_file");
+    };
+    assert_eq!(alias_mcp.name, "read_file");
+    assert_eq!(alias_mcp.server_id, "local-1");
 
     let (replayed_name, replayed_args) = tool_call_request(&ToolCall {
         tool_call_id: "call-1".to_owned(),
@@ -824,4 +838,106 @@ fn mcp_tools_are_exposed_dispatched_and_round_tripped() {
         })),
     });
     assert_eq!(rendered, "Found 2 docs");
+}
+
+#[test]
+fn reused_tool_call_ids_pair_in_fifo_order() {
+    let messages = vec![
+        ChatMessage::text("system", "sys".to_owned()),
+        ChatMessage::text("user", "hi".to_owned()),
+        ChatMessage {
+            role: "assistant".to_owned(),
+            content: None,
+            tool_calls: Some(vec![OpenAiToolCall {
+                id: "call_0".to_owned(),
+                r#type: "function".to_owned(),
+                function: OpenAiFunctionCall {
+                    name: "run_shell_command".to_owned(),
+                    arguments: r#"{"command":"echo 1"}"#.to_owned(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        ChatMessage::tool_result("call_0".to_owned(), "first".to_owned()),
+        ChatMessage {
+            role: "assistant".to_owned(),
+            content: None,
+            tool_calls: Some(vec![OpenAiToolCall {
+                id: "call_0".to_owned(),
+                r#type: "function".to_owned(),
+                function: OpenAiFunctionCall {
+                    name: "run_shell_command".to_owned(),
+                    arguments: r#"{"command":"echo 2"}"#.to_owned(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        ChatMessage::tool_result("call_0".to_owned(), "second".to_owned()),
+    ];
+
+    let paired = pair_tool_calls_with_results(messages);
+    let tool_contents: Vec<&str> = paired
+        .iter()
+        .filter(|message| message.role == "tool")
+        .filter_map(|message| message.content.as_deref())
+        .collect();
+    assert_eq!(tool_contents, vec!["first", "second"]);
+}
+
+#[test]
+fn empty_sse_keepalive_is_ignored_and_single_turn_tool_loop_trims() {
+    assert!(parse_streaming_chunk("   ").unwrap().is_none());
+
+    let messages = vec![
+        ChatMessage::text("system", "sys".to_owned()),
+        ChatMessage::text("user", "do work".to_owned()),
+        ChatMessage {
+            role: "assistant".to_owned(),
+            content: None,
+            tool_calls: Some(vec![OpenAiToolCall {
+                id: "c1".to_owned(),
+                r#type: "function".to_owned(),
+                function: OpenAiFunctionCall {
+                    name: "read_files".to_owned(),
+                    arguments: "a".repeat(200),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        ChatMessage::tool_result("c1".to_owned(), "x".repeat(200)),
+        ChatMessage {
+            role: "assistant".to_owned(),
+            content: None,
+            tool_calls: Some(vec![OpenAiToolCall {
+                id: "c2".to_owned(),
+                r#type: "function".to_owned(),
+                function: OpenAiFunctionCall {
+                    name: "read_files".to_owned(),
+                    arguments: "b".to_owned(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        ChatMessage::tool_result("c2".to_owned(), "latest".to_owned()),
+    ];
+
+    let trimmed = fit_history(messages, 120);
+    assert_eq!(trimmed.len(), 4);
+    assert_eq!(trimmed[0].role, "system");
+    assert_eq!(trimmed[1].role, "user");
+    assert_eq!(trimmed[3].content.as_deref(), Some("latest"));
+
+    let denied = render_tool_result(&ToolCallResult {
+        tool_call_id: "c3".to_owned(),
+        context: None,
+        result: Some(ToolResult::DeniedByHook(
+            warp_multi_agent_api::DeniedByHook {
+                reason: "blocked by policy".to_owned(),
+            },
+        )),
+    });
+    assert_eq!(
+        denied,
+        "A local agent hook denied this tool call: blocked by policy"
+    );
 }

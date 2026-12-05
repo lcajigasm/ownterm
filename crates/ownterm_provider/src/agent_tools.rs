@@ -199,7 +199,7 @@ fn read_paths(args: &Value, raw: &str) -> Vec<String> {
         return vec![path];
     }
     let raw = raw.trim();
-    if raw.is_empty() || raw.starts_with('{') {
+    if raw.is_empty() || raw.starts_with('{') || raw.starts_with('[') {
         Vec::new()
     } else {
         vec![raw.to_owned()]
@@ -212,7 +212,7 @@ fn grep_queries(args: &Value, raw: &str) -> Vec<String> {
         return queries;
     }
     let raw = raw.trim();
-    if raw.is_empty() || raw.starts_with('{') {
+    if raw.is_empty() || raw.starts_with('{') || raw.starts_with('[') {
         Vec::new()
     } else {
         vec![raw.to_owned()]
@@ -225,7 +225,7 @@ fn glob_patterns(args: &Value, raw: &str) -> Vec<String> {
         return patterns;
     }
     let raw = raw.trim();
-    if raw.is_empty() || raw.starts_with('{') {
+    if raw.is_empty() || raw.starts_with('{') || raw.starts_with('[') {
         Vec::new()
     } else {
         vec![raw.to_owned()]
@@ -267,7 +267,8 @@ fn push_change(value: &Value, replacements: &mut Vec<SearchReplace>, new_files: 
         return;
     };
     if let (Some(search), Some(replace)) = (
-        first_string(value, &["search", "old_string", "old_text"]),
+        optional_string(value, &["search", "old_string", "old_text"])
+            .filter(|text| !text.is_empty()),
         optional_string(value, &["replace", "new_string", "new_text"]),
     ) {
         replacements.push(SearchReplace {

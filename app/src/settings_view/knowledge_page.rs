@@ -50,10 +50,10 @@ impl KnowledgePageView {
             if FeatureFlag::SuggestedRules.is_enabled() {
                 widgets.push(Box::new(SuggestedRulesWidget::default()));
             }
-            widgets.extend([
-                Box::new(ManageRulesWidget::default()) as Box<dyn SettingsWidget<View = Self>>,
-                Box::new(WarpDriveContextWidget::default()),
-            ]);
+            widgets.push(Box::new(ManageRulesWidget::default()));
+            if warp_core::channel::ChannelState::channel() != warp_core::channel::Channel::Oss {
+                widgets.push(Box::new(WarpDriveContextWidget::default()));
+            }
         }
         PageType::new_uncategorized(widgets, Some(PageTitle::new(PAGE_TITLE)))
     }
@@ -188,7 +188,11 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
                 flags::WARP_DRIVE_CONTEXT_FLAG,
             )
             .with_group(bindings::BindingGroup::WarpAi)
-            .with_enabled(|| FeatureFlag::AIRules.is_enabled()),
+            .with_enabled(|| {
+                FeatureFlag::AIRules.is_enabled()
+                    && warp_core::channel::ChannelState::channel()
+                        != warp_core::channel::Channel::Oss
+            }),
         ],
         app,
     );

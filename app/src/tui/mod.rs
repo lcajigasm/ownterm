@@ -393,6 +393,9 @@ fn start_tui_device_login_with_entrypoint(
 }
 /// Logs out the current TUI user and sends them to Warp web's logged-out flow.
 pub fn log_out_tui(ctx: &mut AppContext) {
+    if ChannelState::channel() == Channel::Oss {
+        return;
+    }
     auth::log_out(ctx);
     TuiOnboardingMarkers::handle(ctx).update(ctx, |markers, ctx| {
         markers.reset_for_account_transition(ctx);

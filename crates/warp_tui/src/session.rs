@@ -47,20 +47,20 @@ use crate::terminal_session_view::{
 use crate::voice_input::requires_modifier_key_reporting;
 
 /// Version string printed by `--version`. Release builds get `GIT_RELEASE_TAG`;
-/// local cargo builds fall back to a numeric placeholder.
+/// local cargo builds fall back to the crate version.
 const CLI_VERSION: &str = match option_env!("GIT_RELEASE_TAG") {
-    Some(version) => version,
-    None => "v0.0.0.0.0.0",
+    Some(version) if !version.is_empty() => version,
+    _ => concat!("v", env!("CARGO_PKG_VERSION")),
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "warp", version = CLI_VERSION)]
+#[command(name = "ownterm-tui", version = CLI_VERSION)]
 struct TuiArgs {
     #[command(subcommand)]
     command: Option<TuiCommand>,
 
     /// Resume an Oz/Warp conversation by server token.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     resume: Option<String>,
 
     /// Enable auto-approve by default for new conversations.
@@ -68,7 +68,7 @@ struct TuiArgs {
     auto_approve: bool,
 
     /// API key for non-interactive authentication.
-    #[arg(long, env = "WARP_API_KEY")]
+    #[arg(long, env = "WARP_API_KEY", hide = true)]
     api_key: Option<String>,
 
     /// Securely store a model-provider API key for OwnTerm Agent CLI.

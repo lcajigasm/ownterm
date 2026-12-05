@@ -390,9 +390,14 @@ fn make_new_edit_menu(ctx: &AppContext) -> Menu {
 }
 
 fn make_new_view_menu(ctx: &AppContext) -> Menu {
-    let mut items = vec![
-        updateable_custom_item_without_checkmark(CustomAction::ToggleWarpDrive, ctx),
-        MenuItem::Separator,
+    let mut items = Vec::new();
+    if has_warp_services() {
+        items.extend([
+            updateable_custom_item_without_checkmark(CustomAction::ToggleWarpDrive, ctx),
+            MenuItem::Separator,
+        ]);
+    }
+    items.extend([
         updateable_custom_item_without_checkmark(CustomAction::CommandPalette, ctx),
         updateable_custom_item_without_checkmark(CustomAction::NavigationPalette, ctx),
         updateable_custom_item_without_checkmark(CustomAction::LaunchConfigPalette, ctx),
@@ -451,7 +456,7 @@ fn make_new_view_menu(ctx: &AppContext) -> Menu {
             },
             None,
         )),
-    ];
+    ]);
 
     let is_compact_mode = matches!(
         TerminalSettings::handle(ctx)
@@ -541,10 +546,12 @@ fn make_new_ai_menu(ctx: &AppContext) -> Menu {
         ctx,
     ));
 
-    items.extend([
-        MenuItem::Separator,
-        updateable_custom_item_without_checkmark(CustomAction::AISearch, ctx),
-    ]);
+    if has_warp_services() {
+        items.extend([
+            MenuItem::Separator,
+            updateable_custom_item_without_checkmark(CustomAction::AISearch, ctx),
+        ]);
+    }
 
     if FeatureFlag::AIRules.is_enabled() {
         items.extend([
@@ -952,7 +959,7 @@ fn make_new_help_menu() -> Menu {
     }
     items.extend([
         link_menu_item("OwnTerm Documentation...", links::USER_DOCS_URL.into()),
-        link_menu_item("GitHub Issues...", links::GITHUB_ISSUES_URL.into()),
+        link_menu_item("GitHub Repository...", links::GITHUB_ISSUES_URL.into()),
     ]);
     if has_warp_services() {
         items.push(link_menu_item(

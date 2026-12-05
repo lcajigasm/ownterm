@@ -43,10 +43,14 @@ fi
 
 echo "==> Bumping OwnTerm version to: ${VERSION} (tag: v${VERSION})"
 
-# 1. Update app/Cargo.toml
+# 1. Update app/Cargo.toml and crates/warp_tui/Cargo.toml
 if [ -f "app/Cargo.toml" ]; then
   echo "Updating app/Cargo.toml..."
   sed -i '' -E "s/^version = \"[0-9]+\.[0-9]+\.[0-9]+[^\"]*\"/version = \"${VERSION}\"/" app/Cargo.toml
+fi
+if [ -f "crates/warp_tui/Cargo.toml" ]; then
+  echo "Updating crates/warp_tui/Cargo.toml..."
+  sed -i '' -E "s/^version = \"[0-9]+\.[0-9]+\.[0-9]+[^\"]*\"/version = \"${VERSION}\"/" crates/warp_tui/Cargo.toml
 fi
 
 # Release builds use --locked, so the lock file has to carry the same version.
@@ -56,13 +60,14 @@ if [ -f "Cargo.lock" ]; then
 import re
 with open('Cargo.lock', 'r') as f:
     content = f.read()
-updated = re.sub(
-    r'(\[\[package\]\]\nname = \"warp\"\nversion = \")[^\"]+(\")',
-    rf'\g<1>${VERSION}\g<2>',
-    content
-)
+for pkg in ('warp', 'warp_tui'):
+    content = re.sub(
+        rf'(\[\[package\]\]\nname = \"{pkg}\"\nversion = \")[^\"]+(\")',
+        rf'\g<1>${VERSION}\g<2>',
+        content
+    )
 with open('Cargo.lock', 'w') as f:
-    f.write(updated)
+    f.write(content)
 "
 fi
 
@@ -122,11 +127,11 @@ with open('docs/index.html', 'w') as f:
 fi
 
 echo "==> Version bump complete!"
-git status --short app/Cargo.toml Cargo.lock app/src/bin/oss.rs README.md docs/index.html
+git status --short app/Cargo.toml crates/warp_tui/Cargo.toml Cargo.lock app/src/bin/oss.rs README.md docs/index.html
 
 if [ "$TAG_FLAG" = true ]; then
   echo "==> Creating commit and git tag v${VERSION}..."
-  git add app/Cargo.toml Cargo.lock app/src/bin/oss.rs README.md docs/index.html
+  git add app/Cargo.toml crates/warp_tui/Cargo.toml Cargo.lock app/src/bin/oss.rs README.md docs/index.html
   git commit -m "chore: bump version to v${VERSION}"
   git tag "v${VERSION}"
   echo "==> Created git tag: v${VERSION}"

@@ -116,6 +116,15 @@ fi
 if ownterm_write_provider "$tmp/http.env" ollama llama3.3 "http://example.com/v1" >/dev/null 2>&1; then
   fail "a public HTTP endpoint was accepted"
 fi
+if ownterm_write_provider "$tmp/http-spoof.env" ollama llama3.3 "http://localhost.evil.com/v1" >/dev/null 2>&1; then
+  fail "a spoofed localhost HTTP endpoint was accepted"
+fi
+if ownterm_write_provider "$tmp/sk.env" openai "sk-live-secret" "" >/dev/null 2>&1; then
+  fail "an sk- prefixed secret was accepted as a model"
+fi
+if ownterm_write_provider "$tmp/compat.env" compatible llama3.3 "" >/dev/null 2>&1; then
+  fail "compatible provider without base_url was accepted"
+fi
 
 python3 - "$tmp/slip.tar.gz" <<'PY'
 import io

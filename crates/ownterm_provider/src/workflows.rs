@@ -242,11 +242,26 @@ fn parse_scalar(value: &str) -> anyhow::Result<String> {
             Ok(out)
         }
         Some('\'') => {
-            let rest = chars.as_str();
-            let Some(end) = rest.find('\'') else {
+            let mut out = String::new();
+            let mut iter = chars.peekable();
+            let mut closed = false;
+            while let Some(ch) = iter.next() {
+                if ch == '\'' {
+                    if iter.peek() == Some(&'\'') {
+                        iter.next();
+                        out.push('\'');
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    out.push(ch);
+                }
+            }
+            if !closed {
                 bail!("workflow string is missing a closing quote");
-            };
-            Ok(rest[..end].replace("''", "'"))
+            }
+            Ok(out)
         }
         _ => Ok(value.to_owned()),
     }

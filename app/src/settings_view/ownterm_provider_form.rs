@@ -90,6 +90,7 @@ pub(crate) struct OwnTermProviderFormView {
     provider: String,
     model: String,
     fetched_models: Vec<String>,
+    fetch_generation: u64,
     custom_model: bool,
     has_keychain_key: bool,
     auto_line: String,
@@ -154,7 +155,8 @@ impl OwnTermProviderFormView {
         let model_editor = single_line_editor("Model id", &form.model, false, ctx);
         let base_url_editor =
             single_line_editor("https://example.com/v1", &displayed_base_url, false, ctx);
-        let has_keychain_key = load_ownterm_provider_keys(ctx)
+        let stored_keys = load_ownterm_provider_keys(ctx);
+        let has_keychain_key = stored_keys
             .get(&provider.to_ascii_lowercase())
             .is_some_and(|key| !key.trim().is_empty());
         let api_key_editor = single_line_editor(
@@ -170,7 +172,12 @@ impl OwnTermProviderFormView {
         let api_key_env_editor =
             single_line_editor(ownterm_provider::ENV_API_KEY, &form.api_key_env, false, ctx);
         let session_pin = ownterm_provider::read_session_pin_text();
-        let auto_line = ownterm_provider::settings_line(&form.provider, &form.model, &session_pin);
+        let auto_line = ownterm_provider::settings_line_with_keys(
+            &form.provider,
+            &form.model,
+            &session_pin,
+            &stored_keys,
+        );
         let session_editor = single_line_editor("provider/model", &session_pin, false, ctx);
         let fetch_models_button = ctx.add_typed_action_view(|_| {
             ActionButton::new("Fetch models", SecondaryTheme)
@@ -208,6 +215,7 @@ impl OwnTermProviderFormView {
             provider,
             model,
             fetched_models: Vec::new(),
+            fetch_generation: 0,
             custom_model,
             has_keychain_key,
             auto_line,
@@ -268,15 +276,16 @@ impl View for OwnTermProviderFormView {
                 .finish(),
         );
         column.add_child(model_row.finish());
+        if self.custom_model {
+            column.add_child(field_label(appearance, "Custom model id"));
+            column.add_child(text_field(appearance, &self.model_editor));
+        }
         column.add_child(notice_line(appearance, &self.auto_line, false));
         column.add_child(field_label(
             appearance,
             "Session model. Empty follows the default. Auto clears the pin.",
         ));
         column.add_child(text_field(appearance, &self.session_editor));
-        if self.custom_model {
-            column.add_child(text_field(appearance, &self.model_editor));
-        }
         column.add_child(field_label(appearance, "Base URL"));
         column.add_child(text_field(appearance, &self.base_url_editor));
         column.add_child(field_label(appearance, "API key (stored in Keychain)"));
@@ -353,6 +362,13 @@ impl TypedActionView for OwnTermProviderFormView {
             }
             OwnTermProviderAction::SelectCustomModel => {
                 self.custom_model = true;
+                let custom = self.model_editor.as_ref(ctx).buffer_text(ctx);
+                let trimmed = custom.trim();
+                self.model = if trimmed.eq_ignore_ascii_case(ownterm_provider::AUTO_MODEL) {
+                    String::new()
+                } else {
+                    trimmed.to_owned()
+                };
                 self.notice = None;
             }
             OwnTermProviderAction::FetchModels => {
@@ -470,15 +486,25 @@ impl OwnTermProviderFormView {
         } else {
             std::env::var(env_name).ok()
         }
-        .filter(|value| !value.trim().is_empty());
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var(ownterm_provider::provider_api_key_env(&self.provider))
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        });
         let entered_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
         let api_key = env_key
             .or_else(|| (!entered_key.trim().is_empty()).then(|| entered_key.trim().to_owned()))
             .or_else(|| {
                 load_ownterm_provider_keys(ctx)
                     .get(&self.provider.to_ascii_lowercase())
-                    .cloned()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
             });
+        self.fetch_generation = self.fetch_generation.wrapping_add(1);
+        let generation = self.fetch_generation;
         let expected_provider = self.provider.clone();
         self.notice = Some(FormNotice::Saved(format!("Fetching {url}...")));
         let url_for_notice = url.clone();
@@ -504,7 +530,7 @@ impl OwnTermProviderFormView {
                 ownterm_provider::parse_model_ids(&body).map_err(|err| err.to_string())
             },
             move |view, result, ctx| {
-                if view.provider != expected_provider {
+                if view.provider != expected_provider || view.fetch_generation != generation {
                     return;
                 }
                 match result {
@@ -539,8 +565,13 @@ impl OwnTermProviderFormView {
 
     fn refresh_auto_line(&mut self, ctx: &mut ViewContext<Self>) {
         let session_pin = self.session_editor.as_ref(ctx).buffer_text(ctx);
-        self.auto_line =
-            ownterm_provider::settings_line(&self.provider, &self.model, session_pin.trim());
+        let stored_keys = load_ownterm_provider_keys(ctx);
+        self.auto_line = ownterm_provider::settings_line_with_keys(
+            &self.provider,
+            &self.model,
+            session_pin.trim(),
+            &stored_keys,
+        );
     }
 }
 

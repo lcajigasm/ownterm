@@ -24,6 +24,10 @@ run_offline() {
       return
     fi
   fi
+  if [[ "${OWNTERM_REQUIRE_NETWORK_ISOLATION:-0}" == "1" ]]; then
+    echo "network isolation required but unavailable on this host" >&2
+    return 1
+  fi
   echo "network isolation unavailable on this host; running directly" >&2
   "$@"
 }
@@ -38,5 +42,6 @@ models_out="$(run_offline "${env_cmd[@]}" "$bin" models --provider ollama)"
 grep -q "llama3.3" <<<"$models_out"
 run_offline "${env_cmd[@]}" "$bin" configure-provider --provider ollama --model llama3.3 --file "$tmp_home/provider.env" >/dev/null
 grep -q "provider=ollama" "$tmp_home/provider.env"
+run_offline "${env_cmd[@]}" "$bin" workflow list --dir "$tmp_home/workflows" >/dev/null
 
 echo "network-denied check: ok"

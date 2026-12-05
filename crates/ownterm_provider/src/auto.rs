@@ -280,6 +280,15 @@ pub fn normalize_pin(text: &str) -> Result<Option<(String, String)>, String> {
 }
 
 pub fn settings_line(provider: &str, model: &str, session_pin: &str) -> String {
+    settings_line_with_keys(provider, model, session_pin, &HashMap::new())
+}
+
+pub fn settings_line_with_keys(
+    provider: &str,
+    model: &str,
+    session_pin: &str,
+    stored_keys: &HashMap<String, String>,
+) -> String {
     if let Ok(Some((pin_provider, pin_model))) = normalize_pin(session_pin) {
         return format!("Session pin: {pin_provider}/{pin_model}. Auto is not choosing.");
     }
@@ -290,7 +299,7 @@ pub fn settings_line(provider: &str, model: &str, session_pin: &str) -> String {
         }
         return format!("Default model is {model}. Set the model to Auto to route by cost.");
     }
-    let access = access_from_environment();
+    let access = access_from_environment_with_keys(stored_keys);
     match select(
         TaskClass::Chat,
         "hello".len(),
@@ -443,29 +452,23 @@ pub fn loopback_port_open(base_url: &str) -> bool {
     let Ok(url) = Url::parse(base_url) else {
         return false;
     };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
-    if !loopback {
-        return false;
-    }
     let port = url.port_or_known_default().unwrap_or(80);
-    let address = if host.eq_ignore_ascii_case("localhost") {
-        format!("127.0.0.1:{port}")
-    } else {
-        format!("{host}:{port}")
+    let candidates: Vec<std::net::SocketAddr> = match url.host() {
+        Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case("localhost") => vec![
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+        ],
+        Some(url::Host::Ipv4(ip)) if ip.is_loopback() => {
+            vec![std::net::SocketAddr::from((ip, port))]
+        }
+        Some(url::Host::Ipv6(ip)) if ip.is_loopback() => {
+            vec![std::net::SocketAddr::from((ip, port))]
+        }
+        _ => return false,
     };
-    std::net::TcpStream::connect_timeout(
-        &address
-            .parse()
-            .unwrap_or(std::net::SocketAddr::from(([127, 0, 0, 1], port))),
-        ATTEMPT_TIMEOUT,
-    )
-    .is_ok()
+    candidates
+        .into_iter()
+        .any(|addr| std::net::TcpStream::connect_timeout(&addr, ATTEMPT_TIMEOUT).is_ok())
 }
 
 fn is_agent(lower: &str) -> bool {
@@ -477,11 +480,16 @@ fn is_agent(lower: &str) -> bool {
         "refactor",
         "fix the",
         "write a ",
-        "edit ",
         "create a file",
         "run the tests",
     ];
-    MARKERS.iter().any(|marker| lower.contains(marker)) || has_numbered_steps(lower)
+    let has_edit_word = lower.starts_with("edit ")
+        || lower.contains(" edit ")
+        || lower.contains("\nedit ")
+        || lower.contains("\tedit ");
+    has_edit_word
+        || MARKERS.iter().any(|marker| lower.contains(marker))
+        || has_numbered_steps(lower)
 }
 
 fn has_numbered_steps(lower: &str) -> bool {
@@ -624,10 +632,16 @@ fn pinned_attempt(
         .iter()
         .find(|entry| entry.provider == provider && entry.id == model)
         .context("pinned model left the catalog")?;
+    let configured = configured_model().ok().flatten();
+    let configured_base_url = configured.as_ref().and_then(|cfg| {
+        cfg.base_url
+            .as_deref()
+            .map(|url| (cfg.provider.as_str(), url))
+    });
     attempt_for(
         &to_candidate(candidate),
         format!("Session pin: {provider}/{model}. Auto is not choosing."),
-        None,
+        configured_base_url,
         stored_keys,
     )
 }
@@ -691,6 +705,10 @@ fn key_for(
     {
         return Some(value);
     }
+    let provider_env = crate::provider_api_key_env(provider);
+    if let Some(value) = nonempty_env(&provider_env) {
+        return Some(value);
+    }
     if let Some(file) = read_provider_file().ok().flatten()
         && file
             .provider
@@ -702,6 +720,13 @@ fn key_for(
             return Some(value);
         }
     }
+    if nonempty_env(crate::ENV_PROVIDER)
+        .as_deref()
+        .is_some_and(|env_provider| env_provider.eq_ignore_ascii_case(provider))
+        && let Some(value) = nonempty_env(ENV_API_KEY)
+    {
+        return Some(value);
+    }
     stored_key(provider, stored_keys)
 }
 
@@ -710,7 +735,9 @@ fn configured_key(
     api_key_env: Option<&str>,
     stored_keys: &HashMap<String, String>,
 ) -> Option<String> {
-    nonempty_env(api_key_env.unwrap_or(ENV_API_KEY)).or_else(|| stored_key(provider, stored_keys))
+    nonempty_env(api_key_env.unwrap_or(ENV_API_KEY))
+        .or_else(|| nonempty_env(&crate::provider_api_key_env(provider)))
+        .or_else(|| stored_key(provider, stored_keys))
 }
 
 struct Configured {
@@ -761,6 +788,7 @@ pub fn access_from_environment() -> Vec<Access> {
 }
 
 pub fn access_from_environment_with_keys(stored_keys: &HashMap<String, String>) -> Vec<Access> {
+    let configured = configured_model().ok().flatten();
     catalog_models()
         .iter()
         .map(|model| model.provider.as_str())
@@ -768,9 +796,12 @@ pub fn access_from_environment_with_keys(stored_keys: &HashMap<String, String>) 
         .into_iter()
         .map(|provider| {
             let preset = find_preset(provider);
-            let reachable = preset
-                .and_then(|preset| preset.default_base_url)
-                .is_some_and(loopback_port_open);
+            let probe_url = configured
+                .as_ref()
+                .filter(|cfg| cfg.provider.eq_ignore_ascii_case(provider))
+                .and_then(|cfg| cfg.base_url.as_deref())
+                .or_else(|| preset.and_then(|preset| preset.default_base_url));
+            let reachable = probe_url.is_some_and(loopback_port_open);
             let key_present = catalog_models().iter().any(|model| {
                 model.provider == provider
                     && model

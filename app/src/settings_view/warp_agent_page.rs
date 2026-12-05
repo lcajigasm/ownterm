@@ -573,8 +573,9 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
             )
             .with_group(bindings::BindingGroup::WarpAi)
             .is_supported_on_current_platform(
-                UserWorkspaces::as_ref(app).is_byo_api_key_enabled(app)
-                    || UserWorkspaces::as_ref(app).is_byo_endpoint_enabled(app),
+                ChannelState::channel() != warp_core::channel::Channel::Oss
+                    && (UserWorkspaces::as_ref(app).is_byo_api_key_enabled(app)
+                        || UserWorkspaces::as_ref(app).is_byo_endpoint_enabled(app)),
             ),
         ],
         app,

@@ -35,7 +35,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.92.0
+        uses: dtolnay/rust-toolchain@1.94.0
         with:
           components: rustfmt, clippy
 
@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.92.0
+        uses: dtolnay/rust-toolchain@1.94.0
 
       - name: Install Protoc
         run: bash script/ci/install-protoc.sh
@@ -101,7 +101,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: client-check-1.92
+          key: client-check-1.94
 
       - name: Typecheck OwnTerm GUI and TUI
         run: |
@@ -120,7 +120,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.92.0
+        uses: dtolnay/rust-toolchain@1.94.0
 
       - name: Install Protoc
         run: bash script/ci/install-protoc.sh
@@ -148,7 +148,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: agent-tests-1.92
+          key: agent-tests-1.94
 
       - name: Test the agent loop, feature policy, and TUI start
         run: |

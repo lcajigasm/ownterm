@@ -73,7 +73,7 @@ jobs:
           ref: ${{ inputs.tag || github.sha }}
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.92.0
+        uses: dtolnay/rust-toolchain@1.94.0
         with:
           targets: ${{ matrix.target }}
 
@@ -97,6 +97,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build ${{ matrix.bin }}
+        env:
+          GIT_RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.build_args }}
 
       - name: Upload binary

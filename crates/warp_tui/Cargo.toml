@@ -1,5 +1,6 @@
 [package]
 name = "warp_tui"
+version = "0.12.0"
 edition = "2024"
 description = "OwnTerm Headless TUI and Agent CLI"
 authors.workspace = true

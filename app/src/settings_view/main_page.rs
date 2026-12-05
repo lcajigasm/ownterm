@@ -95,9 +95,10 @@ fn maybe_add_settings_sync_toggle_binding<T: Action + Clone>(
                 flags::SETTINGS_SYNC_FLAG,
             )
             .is_supported_on_current_platform(
-                CloudPreferencesSettings::as_ref(app)
-                    .settings_sync_enabled
-                    .is_supported_on_current_platform(),
+                ChannelState::channel() != warp_core::channel::Channel::Oss
+                    && CloudPreferencesSettings::as_ref(app)
+                        .settings_sync_enabled
+                        .is_supported_on_current_platform(),
             ),
         );
     }

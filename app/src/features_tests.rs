@@ -47,6 +47,20 @@ fn ownterm_policy_removes_features_backed_by_warp_services() {
         FeatureFlag::SharedBlockTitleGeneration,
         FeatureFlag::PredictAMQueries,
         FeatureFlag::GlobalAIAnalyticsCollection,
+        FeatureFlag::SuperGrok,
+        FeatureFlag::ChatGPTSubscription,
+        FeatureFlag::GeminiEnterprise,
+        FeatureFlag::AgentModeComputerUse,
+        FeatureFlag::BackgroundComputerUse,
+        FeatureFlag::VideoRecordingEndCard,
+        FeatureFlag::CreditEquivalentBillingUsage,
+        FeatureFlag::FactorySkillReferences,
+        FeatureFlag::FactoryDeferredRepositories,
+        FeatureFlag::ManagedMcpCredentialRefresh,
+        FeatureFlag::CwdScopedCloudSkills,
+        FeatureFlag::SessionAgentMessages,
+        FeatureFlag::RestoreLocalSubtree,
+        FeatureFlag::SuggestedRules,
     ];
     let mut flags = HashSet::from(service_backed);
     flags.insert(FeatureFlag::ImeMarkedText);
@@ -57,4 +71,5 @@ fn ownterm_policy_removes_features_backed_by_warp_services() {
         assert!(!flags.contains(&flag), "{flag:?} should be disabled");
     }
     assert!(flags.contains(&FeatureFlag::ImeMarkedText));
+    assert!(flags.contains(&FeatureFlag::LightboxZoom));
 }

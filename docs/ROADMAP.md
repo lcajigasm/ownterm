@@ -13,7 +13,7 @@ El CI de pull request audita la privacidad, prueba el instalador sin red, cubre 
 | P0 | Clave de API | Variable de entorno (`OWNTERM_API_KEY` / `api_key_env`) o Llavero del sistema (macOS Keychain desde Ajustes → Local provider), unificado con `ApiKeyManager` y los endpoints personalizados de Ajustes. Nunca se escribe la clave en `provider.env` | — |
 | P0 | Telemetría y crashes | Los macros no evalúan el evento si el canal no puede transmitir. Sentry no arranca sin DSN. El CI ejecuta `script/test_network_denied.sh` con la red denegada | Quedan los tipos y los literales en el fuente |
 | P1 | Cuenta, Drive, equipos, billing | Servidor, RTC y Oz apuntan a `127.0.0.1:9`. Los flags de nube, compartir sesión, actualizador, changelog e indexado remoto están apagados. Los menús, la paleta y los Ajustes omiten cuenta, Drive, equipos, referidos, feedback y Slack. El modal de login no se abre | El código de esas pantallas sigue en el binario. Compartir bloque sigue visible en el menú contextual del bloque. La lista de conversaciones del panel izquierdo sigue apagada |
-| P1 | IA respaldada por servidor | Sugerencia de siguiente comando, sugerencias de prompt, búsqueda de comandos con IA, mensajes de commit, títulos de bloque y voz están apagados porque llamaban al servidor de Warp. Renombrar una conversación es local | Sus interruptores siguen visibles en Ajustes aunque no hacen nada. Ninguna de esas funciones se ha reimplementado sobre el modelo local |
+| P1 | IA respaldada por servidor | Sugerencia de siguiente comando, sugerencias de prompt, búsqueda de comandos con IA, mensajes de commit, títulos de bloque y voz están apagados porque llamaban al servidor de Warp y sus interruptores se ocultan en Ajustes y la paleta. Renombrar una conversación es local | Ninguna de esas funciones se ha reimplementado sobre el modelo local |
 | P1 | Marca | Título de ventana, menús, Ajustes, textos del agente, TUI, primeros pasos y enlaces de ayuda dicen OwnTerm y apuntan a este repositorio | Quedan unos 300 enlaces «Learn more» a `docs.warp.dev`, el texto `--help` de `crates/warp_cli`, y los nombres `TERM_PROGRAM=WarpTerminal` y `WARP_*`, que se mantienen por compatibilidad |
 | P2 | Actualizaciones | `script/install-ownterm.sh` baja el archivo de GitHub Releases y comprueba `SHA256SUMS`. La app no descarga nada | No hay updater dentro de la app |
 | P3 | Linux y Windows | Aparcados. No hay binarios ni CI de release para ellos | Volver a publicar exige recuperar sus jobs de build. `.deb` y `.rpm` siguen bloqueados: sus scripts registran el repositorio y la clave de Warp |
@@ -23,5 +23,5 @@ El CI de pull request audita la privacidad, prueba el instalador sin red, cubre 
 ## Siguientes huecos
 
 1. Adaptadores nativos de Anthropic y Google (opcional, hoy funcionan vía OpenRouter o proxies OpenAI-compatible).
-2. Ocultar interruptores de IA respaldada por servidor en Ajustes y limpiar código muerto de pantallas de nube.
+2. Limpiar código muerto heredado de pantallas de nube y enlaces `docs.warp.dev` restantes.
 3. Firma y notarización de `OwnTerm.app` para macOS.

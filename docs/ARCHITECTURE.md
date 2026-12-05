@@ -34,7 +34,7 @@ The task's messages are the only conversation state. Each request rebuilds the c
 
 Rules the adapter keeps:
 
-- A tool call runs only when its name is one of OwnTerm's tools and its arguments parse. Unknown names, malformed arguments, and calls cut off by the output limit become a notice in the transcript.
+- A tool call runs only when its name is one of OwnTerm's built-in tools or an advertised local MCP tool and its arguments parse. Unknown names, malformed arguments, and calls cut off by the output limit become a notice in the transcript.
 - The tool calls of one reply share one assistant message, and every call is answered by a tool message, including calls the user cancelled.
 - The system message carries the session's working directory, operating system, shell, and project rule files. Attached blocks, selections, and files travel with the user message.
 - Large tool results, attachments, and old turns are trimmed before the request is sent (`MAX_TOOL_OUTPUT_CHARS`, `MAX_ATTACHMENT_CHARS`, `OWNTERM_MAX_HISTORY_CHARS`).
@@ -49,7 +49,7 @@ Rules the adapter keeps:
 - `agent_tools.rs`: the tool schemas sent to the model and the parser for its tool calls.
 - `form.rs`, `workflows.rs`: the Settings form and local workflow files.
 
-The API key is read from an environment variable and is never written to disk. There are no native Anthropic or Google adapters; any endpoint must speak the OpenAI chat-completions format.
+API keys are read from an environment variable (`api_key_env`, `OWNTERM_<PROVIDER>_API_KEY`, or `OWNTERM_API_KEY`) or macOS Keychain via `OwnTermProviderFormView` / `ApiKeyManager`, and are never written to `provider.env`. There are no native Anthropic or Google adapters; any endpoint must speak the OpenAI chat-completions format.
 
 ## Packaging
 

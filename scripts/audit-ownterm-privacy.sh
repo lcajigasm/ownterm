@@ -128,7 +128,10 @@ if grep -n -E 'releases\.warp\.dev|rudderstack|sentry\.io|segment\.(com|io)|warp
 fi
 
 for flag in Autoupdate Changelog CrashReporting SshRemoteServer CustomModelRouters \
-  CreatingSharedSessions RemoteCodebaseIndexing; do
+  CreatingSharedSessions RemoteCodebaseIndexing SuperGrok ChatGPTSubscription \
+  AgentModeComputerUse VideoRecordingEndCard CreditEquivalentBillingUsage \
+  FactorySkillReferences FactoryDeferredRepositories ManagedMcpCredentialRefresh \
+  CwdScopedCloudSkills SessionAgentMessages RestoreLocalSubtree; do
   require app/src/features.rs "FeatureFlag::${flag},"
 done
 require app/src/settings/ai.rs "fn is_server_backed_ai_available"

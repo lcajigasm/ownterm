@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -332,7 +332,8 @@ fn plan_turn(
             let MessageKind::UserQuery(query) = message.message.as_ref()? else {
                 return None;
             };
-            (!query.query.trim().is_empty()).then(|| query.query.clone())
+            let rendered = render_user_query(query);
+            (!rendered.trim().is_empty()).then_some(rendered)
         })
         .ok_or_else(|| anyhow!("OwnTerm direct inference requires a user prompt"))?;
 
@@ -472,6 +473,7 @@ fn message_tool_result(result: RequestToolResult) -> ToolResult {
         RequestToolResult::WaitForEvents(r) => ToolResult::WaitForEvents(r),
         RequestToolResult::StartRecording(r) => ToolResult::StartRecording(r),
         RequestToolResult::StopRecording(r) => ToolResult::StopRecording(r),
+        RequestToolResult::DeniedByHook(r) => ToolResult::DeniedByHook(r),
     }
 }
 
@@ -491,11 +493,12 @@ pub(super) fn generate(
     if attempts.is_empty() {
         return Err(anyhow!("No model is available for this request").into());
     }
-    let mcp_tools = mcp_tool_definitions(params.mcp_context.as_ref());
+    let (mcp_tools, mcp_servers) = mcp_tool_definitions_with_servers(params.mcp_context.as_ref());
     Ok(stream_turn_with_mcp(
         plan,
         attempts,
         mcp_tools,
+        mcp_servers,
         request_id,
         conversation_id,
         cancellation_rx,
@@ -563,6 +566,7 @@ fn stream_turn(
         plan,
         attempts,
         Vec::new(),
+        HashMap::new(),
         request_id,
         conversation_id,
         cancellation_rx,
@@ -573,6 +577,7 @@ fn stream_turn_with_mcp(
     plan: TurnPlan,
     attempts: Vec<LiveAttempt>,
     mcp_tools: Vec<ToolDefinition>,
+    mcp_tool_servers: HashMap<String, String>,
     request_id: String,
     conversation_id: String,
     cancellation_rx: futures::channel::oneshot::Receiver<()>,
@@ -584,10 +589,6 @@ fn stream_turn_with_mcp(
         routing_prompt: _,
     } = plan;
     let message_id = Uuid::new_v4().to_string();
-    let mcp_tool_names: HashSet<String> = mcp_tools
-        .iter()
-        .map(|tool| tool.function.name.clone())
-        .collect();
     let mut tools = ownterm_tools();
     tools.extend(mcp_tools);
 
@@ -653,10 +654,14 @@ fn stream_turn_with_mcp(
                 match event {
                     Ok(reqwest_eventsource::Event::Open) => {}
                     Ok(reqwest_eventsource::Event::Message(message)) => {
-                        if message.data.trim() == "[DONE]" {
+                        let data = message.data.trim();
+                        if data.is_empty() {
+                            continue;
+                        }
+                        if data == "[DONE]" {
                             break;
                         }
-                        match parse_streaming_chunk(&message.data) {
+                        match parse_streaming_chunk(data) {
                             Ok(Some(parsed)) => {
                                 if let Some(reason) = parsed.finish_reason {
                                     finish_reason = Some(reason);
@@ -734,12 +739,20 @@ fn stream_turn_with_mcp(
                                 status,
                                 sanitize_error_message(body, spec.api_key.as_deref()),
                             ),
+                            AIApiError::Other(err) => AIApiError::Other(anyhow!(
+                                sanitize_error_message(format!("{err:#}"), spec.api_key.as_deref())
+                            )),
                             other => other,
                         };
                         yield Err(Arc::new(sanitized));
                         return;
                     }
                 }
+            }
+            if !committed && attempt_at + 1 < attempts.len() {
+                attempt_at += 1;
+                send_tools = true;
+                continue 'attempts;
             }
             break;
         }
@@ -749,7 +762,7 @@ fn stream_turn_with_mcp(
             finish_reason.as_deref(),
             &task_id,
             &request_id,
-            &mcp_tool_names,
+            &mcp_tool_servers,
         );
         if !notices.is_empty() {
             let separator = if started_message { "\n\n" } else { "" };
@@ -783,7 +796,7 @@ fn finished_tool_calls(
     task_id: &str,
     request_id: &str,
 ) -> (Vec<Message>, Vec<String>) {
-    finished_tool_calls_with_mcp(pending, finish_reason, task_id, request_id, &HashSet::new())
+    finished_tool_calls_with_mcp(pending, finish_reason, task_id, request_id, &HashMap::new())
 }
 
 /// Turns the tool calls a finished stream collected into task messages. A call that cannot be
@@ -793,7 +806,7 @@ fn finished_tool_calls_with_mcp(
     finish_reason: Option<&str>,
     task_id: &str,
     request_id: &str,
-    mcp_tool_names: &HashSet<String>,
+    mcp_tool_servers: &HashMap<String, String>,
 ) -> (Vec<Message>, Vec<String>) {
     let mut messages = Vec::new();
     let mut notices = Vec::new();
@@ -810,7 +823,7 @@ fn finished_tool_calls_with_mcp(
         return (messages, notices);
     }
     for call in pending {
-        match local_tool_call_with_mcp(&call.name, &call.arguments, mcp_tool_names) {
+        match local_tool_call_with_mcp(&call.name, &call.arguments, mcp_tool_servers) {
             Ok(tool) => {
                 let tool_call_id = if call.id.is_empty() {
                     Uuid::new_v4().to_string()
@@ -883,31 +896,48 @@ fn ownterm_tools() -> Vec<ToolDefinition> {
         .collect()
 }
 
+#[cfg(test)]
 fn mcp_tool_definitions(mcp_context: Option<&MCPContext>) -> Vec<ToolDefinition> {
+    mcp_tool_definitions_with_servers(mcp_context).0
+}
+
+fn mcp_tool_definitions_with_servers(
+    mcp_context: Option<&MCPContext>,
+) -> (Vec<ToolDefinition>, HashMap<String, String>) {
     let Some(context) = mcp_context else {
-        return Vec::new();
+        return (Vec::new(), HashMap::new());
     };
     let builtin_names: HashSet<&str> = ownterm_provider::local_agent_tool_specs()
         .into_iter()
         .map(|spec| spec.name)
         .collect();
-    let mut seen = HashSet::new();
+    let mut servers = HashMap::new();
     let mut definitions = Vec::new();
     #[allow(deprecated)]
-    let raw_tools: Vec<&rmcp::model::Tool> = if context.servers.is_empty() {
-        context.tools.iter().collect()
+    let raw_tools: Vec<(String, &rmcp::model::Tool)> = if context.servers.is_empty() {
+        context
+            .tools
+            .iter()
+            .map(|tool| (String::new(), tool))
+            .collect()
     } else {
         context
             .servers
             .iter()
-            .flat_map(|server| server.tools.iter())
+            .flat_map(|server| {
+                server
+                    .tools
+                    .iter()
+                    .map(move |tool| (server.id.clone(), tool))
+            })
             .collect()
     };
-    for tool in raw_tools {
+    for (server_id, tool) in raw_tools {
         let name = tool.name.trim();
-        if name.is_empty() || builtin_names.contains(name) || !seen.insert(name.to_owned()) {
+        if name.is_empty() || builtin_names.contains(name) || servers.contains_key(name) {
             continue;
         }
+        servers.insert(name.to_owned(), server_id);
         let mut schema = tool.input_schema.as_ref().clone();
         schema
             .entry("type".to_owned())
@@ -921,7 +951,7 @@ fn mcp_tool_definitions(mcp_context: Option<&MCPContext>) -> Vec<ToolDefinition>
             },
         });
     }
-    definitions
+    (definitions, servers)
 }
 
 const DEFAULT_SYSTEM_PROMPT: &str = "You are OwnTerm, an open-source, local-first terminal assistant. You assist with coding, debugging, and terminal operations. Use the tools on this machine: run_shell_command, read_files, grep, file_glob, and apply_file_diffs. Search with grep or file_glob. Change a file with apply_file_diffs instead of printing a patch.";
@@ -1018,6 +1048,9 @@ fn chat_completions_url(base_url: &str) -> anyhow::Result<Url> {
 }
 
 fn parse_streaming_chunk(data: &str) -> anyhow::Result<Option<ParsedChunk>> {
+    if data.trim().is_empty() {
+        return Ok(None);
+    }
     let chunk: ChatCompletionsChunk =
         serde_json::from_str(data).context("invalid OpenAI-compatible streaming response")?;
     if let Some(err) = chunk.error {
@@ -1042,7 +1075,7 @@ fn parse_streaming_chunk(data: &str) -> anyhow::Result<Option<ParsedChunk>> {
 
 #[cfg(test)]
 fn local_tool_call(name: &str, arguments_json: &str) -> Result<Tool, String> {
-    local_tool_call_with_mcp(name, arguments_json, &HashSet::new())
+    local_tool_call_with_mcp(name, arguments_json, &HashMap::new())
 }
 
 /// Maps a model tool call to a client tool. The error is a notice for the user: a call with an
@@ -1050,7 +1083,7 @@ fn local_tool_call(name: &str, arguments_json: &str) -> Result<Tool, String> {
 fn local_tool_call_with_mcp(
     name: &str,
     arguments_json: &str,
-    mcp_tool_names: &HashSet<String>,
+    mcp_tool_servers: &HashMap<String, String>,
 ) -> Result<Tool, String> {
     let arguments = arguments_json.trim();
     if (arguments.starts_with('{') || arguments.starts_with('['))
@@ -1060,35 +1093,32 @@ fn local_tool_call_with_mcp(
             "The model sent malformed arguments for `{name}`, so the call was not run."
         ));
     }
-    let Some(tool) = ownterm_provider::parse_local_agent_tool(name, arguments_json) else {
-        if mcp_tool_names.contains(name) {
-            let parsed: serde_json::Value = if arguments.is_empty() {
-                serde_json::Value::Object(serde_json::Map::new())
-            } else {
-                serde_json::from_str(arguments).map_err(|_| {
-                    format!(
-                        "The model sent malformed arguments for `{name}`, so the call was not run."
-                    )
-                })?
-            };
-            let prost_types::Value {
-                kind: Some(prost_types::value::Kind::StructValue(args)),
-            } = serde_json_to_prost(parsed).map_err(|_| {
-                format!(
-                    "The model sent unsupported arguments for `{name}`, so the call was not run."
-                )
+    if let Some(server_id) = mcp_tool_servers.get(name) {
+        let parsed: serde_json::Value = if arguments.is_empty() {
+            serde_json::Value::Object(serde_json::Map::new())
+        } else {
+            serde_json::from_str(arguments).map_err(|_| {
+                format!("The model sent malformed arguments for `{name}`, so the call was not run.")
             })?
-            else {
-                return Err(format!(
-                    "The model sent non-object arguments for `{name}`, so the call was not run."
-                ));
-            };
-            return Ok(Tool::CallMcpTool(CallMcpTool {
-                name: name.to_owned(),
-                args: Some(args),
-                ..Default::default()
-            }));
-        }
+        };
+        let prost_types::Value {
+            kind: Some(prost_types::value::Kind::StructValue(args)),
+        } = serde_json_to_prost(parsed).map_err(|_| {
+            format!("The model sent unsupported arguments for `{name}`, so the call was not run.")
+        })?
+        else {
+            return Err(format!(
+                "The model sent non-object arguments for `{name}`, so the call was not run."
+            ));
+        };
+        return Ok(Tool::CallMcpTool(CallMcpTool {
+            name: name.to_owned(),
+            args: Some(args),
+            server_id: server_id.clone(),
+            ..Default::default()
+        }));
+    }
+    let Some(tool) = ownterm_provider::parse_local_agent_tool(name, arguments_json) else {
         return Err(format!(
             "The model called `{name}`, which is not a tool OwnTerm provides, so the call was not run."
         ));
@@ -1214,11 +1244,17 @@ fn build_chat_messages(history: &[&Message]) -> Vec<ChatMessage> {
 
     for message in history {
         match &message.message {
-            Some(MessageKind::UserQuery(query)) if !query.query.trim().is_empty() => {
-                messages.push(ChatMessage::text("user", render_user_query(query)));
+            Some(MessageKind::UserQuery(query)) => {
+                let rendered = render_user_query(query);
+                if !rendered.trim().is_empty() {
+                    messages.push(ChatMessage::text("user", rendered));
+                }
             }
-            Some(MessageKind::AgentOutput(output)) if !output.text.trim().is_empty() => {
-                messages.push(ChatMessage::text("assistant", output.text.clone()));
+            Some(MessageKind::AgentOutput(output)) => {
+                let text = strip_auto_announcement(&output.text);
+                if !text.trim().is_empty() {
+                    messages.push(ChatMessage::text("assistant", text.to_owned()));
+                }
             }
             Some(MessageKind::ToolCall(tool_call)) => {
                 let (name, arguments) = tool_call_request(tool_call);
@@ -1269,8 +1305,9 @@ fn chat_message_chars(message: &ChatMessage) -> usize {
     content + calls
 }
 
-/// Drops the oldest turns until the history fits `max_chars`. A turn starts at a user message, so
-/// a tool call is never separated from its result; the system message and the latest turn stay.
+/// Drops the oldest turns (and, within a long single-turn tool loop, the oldest assistant + tool
+/// step) until the history fits `max_chars`. A tool call is never separated from its result; the
+/// system message, latest user message, and latest tool exchange stay.
 fn fit_history(mut messages: Vec<ChatMessage>, max_chars: usize) -> Vec<ChatMessage> {
     let mut total: usize = messages.iter().map(chat_message_chars).sum();
     while total > max_chars {
@@ -1280,24 +1317,56 @@ fn fit_history(mut messages: Vec<ChatMessage>, max_chars: usize) -> Vec<ChatMess
             .filter(|(_, message)| message.role == "user")
             .map(|(index, _)| index)
             .collect();
-        let [first, second, ..] = turn_starts[..] else {
+        if let [first, second, ..] = turn_starts[..] {
+            total -= messages
+                .drain(first..second)
+                .map(|message| chat_message_chars(&message))
+                .sum::<usize>();
+            continue;
+        }
+        let Some(&last_user) = turn_starts.last() else {
+            break;
+        };
+        let assistant_steps: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .skip(last_user + 1)
+            .filter(|(_, message)| message.role == "assistant")
+            .map(|(index, _)| index)
+            .collect();
+        let [first_step, second_step, ..] = assistant_steps[..] else {
             break;
         };
         total -= messages
-            .drain(first..second)
+            .drain(first_step..second_step)
             .map(|message| chat_message_chars(&message))
             .sum::<usize>();
     }
     messages
 }
 
+/// Strips OwnTerm's local Auto routing notice line before replaying assistant text to the model.
+fn strip_auto_announcement(text: &str) -> &str {
+    if let Some((first, rest)) = text.split_once('\n')
+        && (first.starts_with("Auto: ")
+            || first.starts_with("Auto fell back to ")
+            || first.starts_with("Session pin: "))
+    {
+        return rest;
+    }
+    text
+}
+
 /// Reorders tool messages to follow the assistant message that made their calls, answers calls
 /// that never got a result, and drops results with no call. Strict servers reject anything else.
 fn pair_tool_calls_with_results(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    let mut results: HashMap<String, String> = HashMap::new();
+    let mut results: HashMap<String, VecDeque<String>> = HashMap::new();
     for message in &messages {
         if let (Some(id), Some(content)) = (&message.tool_call_id, &message.content) {
-            results.insert(id.clone(), content.clone());
+            results
+                .entry(id.clone())
+                .or_default()
+                .push_back(content.clone());
         }
     }
     let mut paired = Vec::with_capacity(messages.len());
@@ -1313,9 +1382,12 @@ fn pair_tool_calls_with_results(messages: Vec<ChatMessage>) -> Vec<ChatMessage> 
             .collect();
         paired.push(message);
         for id in call_ids {
-            let content = results.remove(&id).unwrap_or_else(|| {
-                "No result: the call was cancelled before it finished.".to_owned()
-            });
+            let content = results
+                .get_mut(&id)
+                .and_then(VecDeque::pop_front)
+                .unwrap_or_else(|| {
+                    "No result: the call was cancelled before it finished.".to_owned()
+                });
             paired.push(ChatMessage::tool_result(id, content));
         }
     }
@@ -1464,6 +1536,14 @@ fn render_tool_result(result: &ToolCallResult) -> String {
         Some(ToolResult::FileGlobV2(result)) => format_glob_result(result),
         Some(ToolResult::ApplyFileDiffs(result)) => format_diff_result(result),
         Some(ToolResult::CallMcpTool(result)) => format_mcp_result(result),
+        Some(ToolResult::DeniedByHook(denied)) => {
+            let reason = denied.reason.trim();
+            if reason.is_empty() {
+                "A local agent hook denied this tool call. Do not retry it unless asked.".to_owned()
+            } else {
+                format!("A local agent hook denied this tool call: {reason}")
+            }
+        }
         Some(ToolResult::Cancel(())) | None => {
             "The user cancelled this tool call. Do not retry it unless asked.".to_owned()
         }

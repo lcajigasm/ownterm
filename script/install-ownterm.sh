@@ -160,13 +160,13 @@ ownterm_reject_provider_value() {
   local value="$2"
   local lower
   # `[[ == ]]` globs do not treat an embedded newline as a match.
-  if [[ "$value" == *"="* ]] || printf '%s' "$value" | grep -q '[[:cntrl:]]'; then
+  if [[ "$value" == *"="* ]] || printf '%s' "$value" | grep -q '[[:space:][:cntrl:]]'; then
     echo "$key must be a single token" >&2
     return 1
   fi
   lower="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')"
   case "$lower" in
-    *api_key* | *apikey* | *token* | *secret*)
+    *api_key* | *apikey* | *token* | *secret* | sk-* | sk_* | xai-* | gsk_*)
       echo "$key must not carry a secret; set OWNTERM_API_KEY in the environment" >&2
       return 1
       ;;
@@ -186,15 +186,16 @@ ownterm_write_provider() {
       ;;
   esac
   ownterm_reject_provider_value model "$model" || return 1
+  if [[ "$provider" == "compatible" && -z "$base_url" ]]; then
+    echo "compatible provider requires --base-url" >&2
+    return 1
+  fi
   if [[ -n "$base_url" ]]; then
     ownterm_reject_provider_value base_url "$base_url" || return 1
-    case "$base_url" in
-      https://* | http://localhost* | http://127.0.0.1*) ;;
-      *)
-        echo "base_url must use HTTPS, or HTTP on localhost" >&2
-        return 1
-        ;;
-    esac
+    if ! printf '%s' "$base_url" | grep -Eq '^(https://[^/@]+(/.*)?|http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/.*)?)$'; then
+      echo "base_url must use HTTPS, or HTTP on localhost" >&2
+      return 1
+    fi
   fi
   mkdir -p "$(dirname "$dest")"
   (

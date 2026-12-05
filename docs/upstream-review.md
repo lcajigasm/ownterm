@@ -20,6 +20,8 @@ Checked again later on 2026-11-02. The upstream default branch still ends at `d5
 
 Checked again on 2026-11-04. The upstream default branch now ends at `2d5398a4f10aac2efb914b71104e518e83594d16` (#16727). Seven commits landed after `d57d976`. None of them belong in this tree. The Auto rules in this pass are local.
 
+Merged `warpdotdev/warp` up to `2bc200cbec3370e6941d671ff2a0a485d3328167` (#17062, 184 commits) on 2026-12-05 via `script/sync-upstream.sh`. This brings local agent hooks (Cursor `.cursor/hooks.json` compatibility), Mermaid diagram Lightbox scroll & zoom (`LightboxZoom` enabled in OSS), improved API key secret redaction, post-quantum `rustls` (`aws-lc-rs`), Rust 1.94 & Candle 0.11.1, security dependency updates (`zip` 9, `aws-smithy-json`, `shell-quote`, GraphQL deps), and compile-time optimizations. New cloud/billing/Warp-branded flags (`VideoRecordingEndCard`, `CwdScopedCloudSkills`, `RestoreLocalSubtree`, `SessionAgentMessages`, `FactorySkillReferences`, `CreditEquivalentBillingUsage`, `ManagedMcpCredentialRefresh`, `FactoryDeferredRepositories`) and `GetGitAccessJwt` are disabled on `Channel::Oss`.
+
 ## Brought
 
 | Change | Why |
