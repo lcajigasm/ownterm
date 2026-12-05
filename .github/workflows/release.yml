@@ -38,27 +38,41 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.arch }}, ${{ matrix.bin }})
-    # The free standard macOS image. An account runs five macOS jobs at once, so this matrix has
-    # to stay at four or the fifth job waits for a slot.
-    runs-on: macos-15
+    name: Build (${{ matrix.artifact_name }}, ${{ matrix.bin }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - arm64
-          - x86_64
+        # Four macOS jobs fit within GitHub's five-concurrent-macOS limit; Linux and Windows
+        # build in parallel on their own runner pools.
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-pc-windows-msvc
         # The TUI enables other features of the `warp` crate, so building it after the GUI in
         # one job recompiles that crate from scratch. Separate jobs do the two builds at once.
         bin:
           - ownterm
           - ownterm-tui
         include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
+          - target: aarch64-apple-darwin
+            os: macos-15
+            artifact_name: ownterm-macos-arm64
+          - target: x86_64-apple-darwin
+            os: macos-15
+            artifact_name: ownterm-macos-x86_64
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            artifact_name: ownterm-linux-x86_64
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            artifact_name: ownterm-linux-arm64
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact_name: ownterm-windows-x86_64
           - bin: ownterm
             build_args: -p warp --bin ownterm
           - bin: ownterm-tui
@@ -85,20 +99,56 @@ jobs:
           sparse-checkout: script/ci
 
       - name: Install Protoc
+        shell: bash
         run: bash ci-tools/script/ci/install-protoc.sh
 
       - name: Skip the Metal shader toolchain
+        if: runner.os == 'macOS'
+        shell: bash
         run: echo "WARP_LOCAL_SKIP_METAL=1" >> "$GITHUB_ENV"
+
+      - name: Ensure Windows build tools
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if ! command -v nasm >/dev/null 2>&1; then
+            choco install nasm --no-progress -y
+          fi
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        # apt once sat on a mirror until the job hit the six-hour limit.
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            pkg-config \
+            g++ \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libgl1-mesa-dev
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.target }}-${{ matrix.bin }}
+          shared-key: release-1.94-${{ matrix.target }}-${{ matrix.bin }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build ${{ matrix.bin }}
+        shell: bash
         env:
           GIT_RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          # build.rs embeds this icon when the package script has no bin name.
+          OWNTERM_WINDOWS_ICON: channels/oss/icon/no-padding/icon.ico
         run: cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.build_args }}
 
       - name: Upload binary
@@ -109,8 +159,10 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: bin-${{ matrix.arch }}-${{ matrix.bin }}
-          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+          name: bin-${{ matrix.artifact_name }}-${{ matrix.bin }}
+          path: |
+            target/${{ matrix.target }}/release/${{ matrix.bin }}
+            target/${{ matrix.target }}/release/${{ matrix.bin }}.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -118,8 +170,10 @@ jobs:
         if: steps.upload.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
-          name: bin-${{ matrix.arch }}-${{ matrix.bin }}
-          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+          name: bin-${{ matrix.artifact_name }}-${{ matrix.bin }}
+          path: |
+            target/${{ matrix.target }}/release/${{ matrix.bin }}
+            target/${{ matrix.target }}/release/${{ matrix.bin }}.exe
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -130,7 +184,7 @@ jobs:
     if: github.ref_type == 'tag' || inputs.tag != ''
     # hdiutil and lipo exist only on macOS.
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
     env:
@@ -156,30 +210,45 @@ jobs:
 
       - name: Generate third-party licenses
         run: |
-          cargo install --locked cargo-about
+          brew install cargo-about || cargo install --locked cargo-about
           cargo about generate --workspace --manifest-path Cargo.toml -c about.toml -o THIRD_PARTY_LICENSES.txt about.hbs
           test -s THIRD_PARTY_LICENSES.txt
 
       - name: Package archives
         run: |
           mkdir -p dist
-          for arch in arm64 x86_64; do
-            stage="staging/$arch"
+          for artifact in \
+            ownterm-macos-arm64 \
+            ownterm-macos-x86_64 \
+            ownterm-linux-x86_64 \
+            ownterm-linux-arm64 \
+            ownterm-windows-x86_64; do
+            stage="staging/$artifact"
             mkdir -p "$stage"
-            cp "bins/bin-$arch-ownterm/ownterm" "bins/bin-$arch-ownterm-tui/ownterm-tui" "$stage/"
-            test -s "$stage/ownterm"
-            test -s "$stage/ownterm-tui"
-            # Artifacts do not keep the executable bit.
-            chmod 755 "$stage/ownterm" "$stage/ownterm-tui"
+            if [[ "$artifact" == ownterm-windows-* ]]; then
+              cp "bins/bin-$artifact-ownterm/ownterm.exe" "bins/bin-$artifact-ownterm-tui/ownterm-tui.exe" "$stage/"
+              test -s "$stage/ownterm.exe"
+              test -s "$stage/ownterm-tui.exe"
+              chmod 755 "$stage/ownterm.exe" "$stage/ownterm-tui.exe"
+            else
+              cp "bins/bin-$artifact-ownterm/ownterm" "bins/bin-$artifact-ownterm-tui/ownterm-tui" "$stage/"
+              test -s "$stage/ownterm"
+              test -s "$stage/ownterm-tui"
+              # Artifacts do not keep the executable bit.
+              chmod 755 "$stage/ownterm" "$stage/ownterm-tui"
+            fi
             cp README.md LICENSE-AGPL LICENSE-MIT THIRD_PARTY_LICENSES.txt "$stage/"
-            tar -C "$stage" -czf "dist/ownterm-macos-$arch.tar.gz" .
+            tar -C "$stage" -czf "dist/$artifact.tar.gz" .
+            if [[ "$artifact" == ownterm-windows-* ]]; then
+              (cd "$stage" && zip -q -r "../../dist/$artifact.zip" .)
+            fi
           done
 
       - name: Build OwnTerm.app disk image
         run: |
           bash script/package-macos-dmg.sh \
-            --arm64 staging/arm64/ownterm \
-            --x86_64 staging/x86_64/ownterm \
+            --arm64 staging/ownterm-macos-arm64/ownterm \
+            --x86_64 staging/ownterm-macos-x86_64/ownterm \
             --icon app/channels/oss/icon/no-padding/512x512.png \
             --licenses THIRD_PARTY_LICENSES.txt \
             --version "${TAG#v}" \
@@ -196,7 +265,7 @@ jobs:
       - name: Write SHA256SUMS
         working-directory: dist
         run: |
-          shasum -a 256 -- *.tar.gz *.dmg > SHA256SUMS
+          shasum -a 256 -- *.tar.gz *.zip *.dmg > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish release
@@ -206,11 +275,13 @@ jobs:
           cat > notes.md <<EOF
           OwnTerm $TAG
 
-          Open-source, local-first terminal for macOS. No Warp account, no telemetry upload.
+          Open-source, local-first terminal for macOS, Linux, and Windows. No Warp account, no telemetry upload.
 
-          \`ownterm-macos-universal.dmg\` holds \`OwnTerm.app\` for Apple Silicon and Intel. Homebrew installs the same image: \`brew install lcajigasm/tap/ownterm\`.
-          The \`.tar.gz\` archives hold \`ownterm\` and \`ownterm-tui\` for each architecture, for the installer script.
-          Verify downloads with \`SHA256SUMS\`.
+          - **macOS**: \`ownterm-macos-universal.dmg\` (\`OwnTerm.app\` for Apple Silicon and Intel; also via \`brew install lcajigasm/tap/ownterm\`), plus \`ownterm-macos-arm64.tar.gz\` and \`ownterm-macos-x86_64.tar.gz\`.
+          - **Linux**: \`ownterm-linux-x86_64.tar.gz\` and \`ownterm-linux-arm64.tar.gz\`.
+          - **Windows**: \`ownterm-windows-x86_64.zip\` and \`ownterm-windows-x86_64.tar.gz\`.
+
+          All archives include \`ownterm\`, \`ownterm-tui\`, and third-party license notices. Verify downloads with \`SHA256SUMS\`.
           EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

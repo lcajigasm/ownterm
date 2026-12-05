@@ -53,4 +53,4 @@ API keys are read from an environment variable (`api_key_env`, `OWNTERM_<PROVIDE
 
 ## Packaging
 
-`.github/workflows/release.yml` builds `ownterm` and `ownterm-tui` for macOS (arm64 and x86_64) on a version tag and publishes the archives, the universal disk image, and `SHA256SUMS`. The Homebrew tap follows that release. Linux and Windows are not built. Nothing is code-signed. `script/bump-version.sh` keeps `app/Cargo.toml`, `Cargo.lock`, and the bundle metadata on the same version.
+`.github/workflows/release.yml` builds `ownterm` and `ownterm-tui` for macOS (`arm64` and `x86_64`), Linux (`x86_64` and `arm64`), and Windows (`x86_64`) on a version tag and publishes all archives (`.tar.gz`, Windows `.zip`), the macOS universal disk image, third-party licenses, and `SHA256SUMS`. The Homebrew tap follows that release. Nothing is code-signed. `script/bump-version.sh` keeps `app/Cargo.toml`, `crates/warp_tui/Cargo.toml`, `Cargo.lock`, Windows installer manifests, and the bundle metadata on the same version.

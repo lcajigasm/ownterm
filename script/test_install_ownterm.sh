@@ -31,16 +31,32 @@ assert_eq \
   "$(ownterm_asset_name Darwin x86_64)" \
   "ownterm-macos-x86_64.tar.gz" \
   "macos x86_64 asset"
-if ownterm_asset_name Linux x86_64 >/dev/null 2>&1; then
-  fail "a Linux asset was offered"
+assert_eq \
+  "$(ownterm_asset_name Linux x86_64)" \
+  "ownterm-linux-x86_64.tar.gz" \
+  "linux x86_64 asset"
+assert_eq \
+  "$(ownterm_asset_name Linux aarch64)" \
+  "ownterm-linux-arm64.tar.gz" \
+  "linux arm64 asset"
+assert_eq \
+  "$(ownterm_asset_name MINGW64_NT-10.0 x86_64)" \
+  "ownterm-windows-x86_64.tar.gz" \
+  "windows x86_64 asset"
+if ownterm_asset_name FreeBSD x86_64 >/dev/null 2>&1; then
+  fail "an unsupported OS asset was offered"
 fi
-if ownterm_release_url lcajigasm/ownterm latest ownterm-linux-x86_64.tar.gz >/dev/null 2>&1; then
-  fail "a Linux asset URL was accepted"
+if ownterm_release_url lcajigasm/ownterm latest ownterm-freebsd-x86_64.tar.gz >/dev/null 2>&1; then
+  fail "an unknown asset URL was accepted"
 fi
+assert_eq \
+  "$(ownterm_release_url lcajigasm/ownterm v0.2.0 ownterm-linux-x86_64.tar.gz)" \
+  "https://github.com/lcajigasm/ownterm/releases/download/v0.2.0/ownterm-linux-x86_64.tar.gz" \
+  "tagged linux release url"
 assert_eq \
   "$(ownterm_release_url lcajigasm/ownterm v0.2.0 ownterm-macos-x86_64.tar.gz)" \
   "https://github.com/lcajigasm/ownterm/releases/download/v0.2.0/ownterm-macos-x86_64.tar.gz" \
-  "tagged release url"
+  "tagged macos release url"
 assert_eq \
   "$(ownterm_release_url lcajigasm/ownterm latest SHA256SUMS)" \
   "https://github.com/lcajigasm/ownterm/releases/latest/download/SHA256SUMS" \

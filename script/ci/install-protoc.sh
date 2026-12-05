@@ -5,18 +5,36 @@
 set -euo pipefail
 
 version="25.8"
+os="$(uname -s)"
+arch="$(uname -m)"
 
-case "$(uname -s)" in
+case "$os" in
   Darwin)
     asset="protoc-${version}-osx-universal_binary.zip"
     sha256="ca1a4ec682e3ee6d64c6d4b50e9dd24374f863cd4727fe0d36316b3f2580456c"
     ;;
   Linux)
-    asset="protoc-${version}-linux-x86_64.zip"
-    sha256="f7873a2b57811575c661faffa847e0e9b1bb06a1aea5021eccb05e8c04b260d5"
+    case "$arch" in
+      x86_64 | amd64)
+        asset="protoc-${version}-linux-x86_64.zip"
+        sha256="f7873a2b57811575c661faffa847e0e9b1bb06a1aea5021eccb05e8c04b260d5"
+        ;;
+      aarch64 | arm64)
+        asset="protoc-${version}-linux-aarch_64.zip"
+        sha256="b5aac7934dcdc5e51a7b06d21b75078c53eb1bab13505140f43a9059ac31722f"
+        ;;
+      *)
+        echo "unsupported Linux architecture: $arch" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  MINGW* | MSYS* | CYGWIN*)
+    asset="protoc-${version}-win64.zip"
+    sha256="a04c32f7ad5dc6bc1d33b6e3092c367fe5b638a809d4c290ee59c6f5252fee74"
     ;;
   *)
-    echo "unsupported runner: $(uname -s)" >&2
+    echo "unsupported runner: $os ($arch)" >&2
     exit 1
     ;;
 esac
@@ -44,6 +62,10 @@ unzip -q "$archive" -d "$dest"
 rm -f "$archive"
 
 if [[ -n "${GITHUB_PATH:-}" ]]; then
-  printf '%s\n' "$dest/bin" >>"$GITHUB_PATH"
+  bin_dir="$dest/bin"
+  if command -v cygpath >/dev/null 2>&1; then
+    bin_dir="$(cygpath -w "$bin_dir")"
+  fi
+  printf '%s\n' "$bin_dir" >>"$GITHUB_PATH"
 fi
 "$dest/bin/protoc" --version

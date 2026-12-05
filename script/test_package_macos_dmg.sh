@@ -43,7 +43,11 @@ fi
 
 release_yml="$root/.github/workflows/release.yml"
 for needle in \
-  'ownterm-macos-$arch.tar.gz' \
+  "ownterm-macos-arm64" \
+  "ownterm-macos-x86_64" \
+  "ownterm-linux-x86_64" \
+  "ownterm-linux-arm64" \
+  "ownterm-windows-x86_64" \
   "script/package-macos-dmg.sh" \
   "ownterm-macos-universal.dmg" \
   "-p warp --bin ownterm" \

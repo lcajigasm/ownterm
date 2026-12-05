@@ -24,7 +24,7 @@ curl -fsSL -o ownterm-macos-arm64.tar.gz https://github.com/lcajigasm/ownterm/re
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-Use the asset name for your Mac: `ownterm-macos-arm64` on Apple Silicon or `ownterm-macos-x86_64` on Intel. Releases are macOS only.
+Use the asset name for your machine: `ownterm-macos-arm64.tar.gz` (Apple Silicon), `ownterm-macos-x86_64.tar.gz` (Intel Mac), `ownterm-linux-x86_64.tar.gz`, `ownterm-linux-arm64.tar.gz`, or `ownterm-windows-x86_64.zip` / `ownterm-windows-x86_64.tar.gz`.
 
 You can also open `ownterm-macos-universal.dmg` and drag `OwnTerm.app` to Applications. That app is the `ownterm` binary for both Apple Silicon and Intel. If the two builds cannot be combined, the release has `ownterm-macos-arm64.dmg` and `ownterm-macos-x86_64.dmg` instead. The `.tar.gz` archives stay on the release for this installer and for Homebrew. The disk image is not code-signed.
 

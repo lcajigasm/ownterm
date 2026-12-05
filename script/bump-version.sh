@@ -88,6 +88,26 @@ with open('app/src/bin/oss.rs', 'w') as f:
 "
 fi
 
+# 3. Update Windows installer manifests
+for iss in script/windows/windows-installer.iss script/windows/tui-installer.iss; do
+  if [ -f "$iss" ]; then
+    echo "Updating ${iss}..."
+    python3 -c "
+import re, sys
+path = sys.argv[1]
+with open(path, 'r') as f:
+    content = f.read()
+updated = re.sub(
+    r'(#define MyAppVersion \")[^\"]+(\")',
+    rf'\g<1>${VERSION}\g<2>',
+    content
+)
+with open(path, 'w') as f:
+    f.write(updated)
+" "$iss"
+  fi
+done
+
 # 3. Update README.md download links and version labels
 if [ -f "README.md" ]; then
   echo "Updating README.md download links..."
@@ -127,11 +147,11 @@ with open('docs/index.html', 'w') as f:
 fi
 
 echo "==> Version bump complete!"
-git status --short app/Cargo.toml crates/warp_tui/Cargo.toml Cargo.lock app/src/bin/oss.rs README.md docs/index.html
+git status --short app/Cargo.toml crates/warp_tui/Cargo.toml Cargo.lock app/src/bin/oss.rs script/windows/ README.md docs/index.html
 
 if [ "$TAG_FLAG" = true ]; then
   echo "==> Creating commit and git tag v${VERSION}..."
-  git add app/Cargo.toml crates/warp_tui/Cargo.toml Cargo.lock app/src/bin/oss.rs README.md docs/index.html
+  git add app/Cargo.toml crates/warp_tui/Cargo.toml Cargo.lock app/src/bin/oss.rs script/windows/windows-installer.iss script/windows/tui-installer.iss README.md docs/index.html
   git commit -m "chore: bump version to v${VERSION}"
   git tag "v${VERSION}"
   echo "==> Created git tag: v${VERSION}"
@@ -151,5 +171,5 @@ else
     echo "  3. Create tag:     git tag \"v${VERSION}\""
   fi
   echo "  4. Push to GitHub: git push origin master --tags"
-  echo "     (This triggers .github/workflows/release.yml to build and publish the macOS release)"
+  echo "     (This triggers .github/workflows/release.yml to compile and publish macOS, Linux, and Windows releases)"
 fi

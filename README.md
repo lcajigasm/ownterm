@@ -50,7 +50,7 @@ The macOS disk image opens the desktop app, `OwnTerm.app`, with the same termina
 
 ## Install
 
-OwnTerm is released for macOS only, on Apple Silicon and Intel. The Linux and Windows code inherited from Warp is still in the tree, but it is not built, tested, or published.
+OwnTerm publishes prebuilt releases for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64), and Windows (x86_64).
 
 ### Homebrew
 
@@ -73,6 +73,10 @@ If a release cannot combine the two Mac builds, it publishes `ownterm-macos-arm6
 | macOS, both architectures | [ownterm-macos-universal.dmg](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-macos-universal.dmg) |
 | macOS Apple Silicon | [ownterm-macos-arm64.tar.gz](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-macos-arm64.tar.gz) |
 | macOS Intel | [ownterm-macos-x86_64.tar.gz](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-macos-x86_64.tar.gz) |
+| Linux x86_64 | [ownterm-linux-x86_64.tar.gz](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-linux-x86_64.tar.gz) |
+| Linux ARM64 | [ownterm-linux-arm64.tar.gz](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-linux-arm64.tar.gz) |
+| Windows x86_64 (zip) | [ownterm-windows-x86_64.zip](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-windows-x86_64.zip) |
+| Windows x86_64 (tar.gz) | [ownterm-windows-x86_64.tar.gz](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-windows-x86_64.tar.gz) |
 
 Check `SHA256SUMS` on the release before you open an unsigned archive. From a checkout, `bash script/install-ownterm.sh` downloads the archive for this machine, checks the sum, and copies `ownterm` and `ownterm-tui` to `~/.local/bin`.
 
