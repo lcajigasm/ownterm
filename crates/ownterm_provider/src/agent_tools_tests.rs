@@ -122,3 +122,45 @@ fn an_unknown_tool_is_not_rewritten() {
         None
     );
 }
+
+#[test]
+fn edit_preserves_leading_and_trailing_indentation_in_search() {
+    assert_eq!(
+        parse_local_agent_tool(
+            "apply_file_diffs",
+            r#"{"diffs":[{"file_path":"src/lib.rs","search":"    let x = 1;\n","replace":"    let x = 2;\n"}]}"#,
+        ),
+        Some(LocalAgentTool::Edit {
+            summary: String::new(),
+            replacements: vec![SearchReplace {
+                file_path: "src/lib.rs".to_owned(),
+                search: "    let x = 1;\n".to_owned(),
+                replace: "    let x = 2;\n".to_owned(),
+            }],
+            new_files: vec![],
+            deleted_files: vec![],
+        })
+    );
+}
+
+#[test]
+fn json_array_raw_arguments_are_not_treated_as_paths() {
+    assert_eq!(
+        parse_local_agent_tool("read_files", r#"["a.rs"]"#),
+        Some(LocalAgentTool::ReadFiles { files: vec![] })
+    );
+    assert_eq!(
+        parse_local_agent_tool("grep", r#"["TODO"]"#),
+        Some(LocalAgentTool::Grep {
+            queries: vec![],
+            path: ".".to_owned(),
+        })
+    );
+    assert_eq!(
+        parse_local_agent_tool("file_glob", r#"["*.rs"]"#),
+        Some(LocalAgentTool::Glob {
+            patterns: vec![],
+            search_dir: String::new(),
+        })
+    );
+}

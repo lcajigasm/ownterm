@@ -1,17 +1,20 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Map, Value, json};
-use tempfile::Builder;
+use tempfile::{Builder, NamedTempFile, TempDir};
 use warp_core::safe_info;
 use warp_managed_secrets::ManagedSecretValue;
 
-use super::JSONMCPServer;
 use super::json_utils::{read_json_file_or_default, write_json_file};
 use super::skill_dirs_publish::{HarnessSupportSkills, publish_skills_for_harness};
+use super::{HarnessMcpSettings, JSONMCPServer, ResolvedMCPServers};
 use crate::ai::ambient_agents::task::HarnessModelConfig;
 use crate::ai::mcp::JSONTransportType;
 
@@ -19,26 +22,35 @@ use crate::ai::mcp::JSONTransportType;
 /// same adapter the sidecar ships.
 const PI_MCP_ADAPTER_PACKAGE: &str = "npm:pi-mcp-adapter@5.2.0";
 pub(super) const PI_CODING_AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
+/// The MCP servers in the agent directory, in the format Pi itself defines.
+const PI_MCP_CONFIG_FILE: &str = "mcp.json";
+/// The adapter's own configuration in the agent directory. The adapter reads it after
+/// [`PI_MCP_CONFIG_FILE`] and merges each server's fields over the entry of the same name, so it
+/// holds the adapter settings that Pi's format has no place for.
+const PI_MCP_ADAPTER_CONFIG_FILE: &str = "mcp-adapter.json";
 
-/// Allocates Pi's private per-run agent directory. Whether the adapter package is already
-/// present under it is up to whatever launches Pi: a sidecar seeds it from its own image,
-/// while a Pi found on `PATH` installs it on first launch.
-pub(super) fn pi_env_vars() -> Result<HashMap<OsString, OsString>> {
+/// Allocates Pi's private per-run agent directory, returned alongside the env vars so it lives
+/// exactly as long as the run. Whether the adapter package is already present under it is up to
+/// whatever launches Pi: a sidecar seeds it from its own image, while a Pi found on `PATH`
+/// installs it on first launch.
+pub(super) fn pi_env_vars() -> Result<(HashMap<OsString, OsString>, TempDir)> {
     let agent_dir = Builder::new().prefix("oz-pi-").tempdir()?;
+    #[cfg(unix)]
+    fs::set_permissions(agent_dir.path(), fs::Permissions::from_mode(0o700))?;
     let session_dir = agent_dir.path().join("sessions");
     fs::create_dir_all(&session_dir)?;
-    let agent_dir = agent_dir.keep();
-    Ok(HashMap::from([
+    let env_vars = HashMap::from([
         (
             OsString::from(PI_CODING_AGENT_DIR_ENV),
-            agent_dir.into_os_string(),
+            agent_dir.path().as_os_str().to_owned(),
         ),
         (
             OsString::from("PI_CODING_AGENT_SESSION_DIR"),
             session_dir.into_os_string(),
         ),
         (OsString::from("PI_SKIP_VERSION_CHECK"), OsString::from("1")),
-    ]))
+    ]);
+    Ok((env_vars, agent_dir))
 }
 
 /// The startup notice pi-acp attaches to `session/new`, when it has one. pi-acp also streams
@@ -60,7 +72,7 @@ pub(super) fn prepare_pi_environment_config(
     harness_working_dir: &Path,
     system_prompt: Option<&str>,
     resolved_env_vars: &HashMap<OsString, OsString>,
-    resolved_mcp_servers: &HashMap<String, JSONMCPServer>,
+    resolved_mcp_servers: &ResolvedMCPServers,
     resolved_secrets: &HashMap<String, ManagedSecretValue>,
     third_party_harness_model_config: Option<&HarnessModelConfig>,
 ) -> Result<PathBuf> {
@@ -69,13 +81,9 @@ pub(super) fn prepare_pi_environment_config(
         && !config
             .model_id
             .split_once('/')
-            .is_some_and(|(provider, model)| {
-                matches!(provider, "anthropic" | "openai") && !model.is_empty()
-            })
+            .is_some_and(|(provider, model)| valid_provider_id(provider) && !model.is_empty())
     {
-        return Err(anyhow!(
-            "Pi models must use anthropic/model or openai/model"
-        ));
+        return Err(anyhow!("Pi models must use provider/model"));
     }
     let agent_dir = resolved_env_vars
         .get(OsStr::new(PI_CODING_AGENT_DIR_ENV))
@@ -86,22 +94,69 @@ pub(super) fn prepare_pi_environment_config(
         prepare_pi_system_prompt(&agent_dir, harness_working_dir, prompt)?;
     }
     write_json_file(
-        &agent_dir.join("mcp.json"),
-        &pi_mcp_config(resolved_mcp_servers),
+        &agent_dir.join(PI_MCP_CONFIG_FILE),
+        &pi_mcp_config(&resolved_mcp_servers.configs),
         "Failed to serialize Pi MCP configuration",
     )?;
-    let mut providers = Map::new();
+    if let Some(overrides) = pi_mcp_adapter_overrides(resolved_mcp_servers) {
+        write_json_file(
+            &agent_dir.join(PI_MCP_ADAPTER_CONFIG_FILE),
+            &overrides,
+            "Failed to serialize Pi MCP adapter configuration",
+        )?;
+    }
+    prepare_pi_credentials(&agent_dir, resolved_env_vars, resolved_secrets)?;
+    Ok(agent_dir)
+}
 
-    // TODO: Generalize Pi authentication beyond the existing Anthropic/OpenAI secret types.
+fn valid_provider_id(provider: &str) -> bool {
+    !provider.is_empty()
+        && provider.len() <= 128
+        && !matches!(provider, "__proto__" | "constructor" | "prototype")
+        && provider.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}
+
+fn prepare_pi_credentials(
+    agent_dir: &Path,
+    resolved_env_vars: &HashMap<OsString, OsString>,
+    resolved_secrets: &HashMap<String, ManagedSecretValue>,
+) -> Result<()> {
+    let mut credentials = HashMap::new();
     for secret in resolved_secrets.values() {
-        let ManagedSecretValue::OpenaiApiKey {
-            api_key,
-            base_url: Some(base_url),
-        } = secret
-        else {
+        if !matches!(secret, ManagedSecretValue::LlmProviderApiKey { .. }) {
+            continue;
+        }
+        let Some((provider, api_key, base_url)) = provider_credential(secret) else {
             continue;
         };
-        let env_name = "OPENAI_API_KEY";
+        if !valid_provider_id(provider) || api_key.is_empty() {
+            return Err(anyhow!("Invalid LLM provider API key credential"));
+        }
+        if credentials
+            .insert(provider, (api_key, base_url))
+            .is_some_and(|previous| previous != (api_key, base_url))
+        {
+            return Err(anyhow!("Conflicting Pi credentials for the same provider"));
+        }
+    }
+    // Anthropic and OpenAI key secrets only reach Pi when they are the env value the run actually
+    // resolved, so a worker-injected key keeps precedence over them.
+    for secret in resolved_secrets.values() {
+        let Some((provider, api_key, base_url)) = provider_credential(secret) else {
+            continue;
+        };
+        if matches!(secret, ManagedSecretValue::LlmProviderApiKey { .. })
+            || credentials.contains_key(provider)
+        {
+            continue;
+        }
+        let env_name = match provider {
+            "anthropic" => "ANTHROPIC_API_KEY",
+            "openai" => "OPENAI_API_KEY",
+            _ => continue,
+        };
         let active_key = std::env::var(env_name)
             .ok()
             .filter(|value| !value.is_empty())
@@ -111,19 +166,61 @@ pub(super) fn prepare_pi_environment_config(
                     .and_then(|value| value.to_str())
                     .map(str::to_owned)
             });
-        if active_key.as_deref() != Some(api_key.as_str()) {
-            continue;
+        if active_key.as_deref() == Some(api_key) {
+            credentials.insert(provider, (api_key, base_url));
         }
-        providers.insert("openai".to_owned(), json!({"baseUrl": base_url}));
     }
+    let mut auth = Map::new();
+    let mut providers = Map::new();
+    for (provider, (api_key, base_url)) in credentials {
+        // Pi interprets !commands and $variables in keys; managed values must stay literal.
+        let key = api_key.replace('$', "$$");
+        let key = if let Some(command) = key.strip_prefix('!') {
+            format!("$!{command}")
+        } else {
+            key
+        };
+        auth.insert(provider.to_owned(), json!({"type": "api_key", "key": key}));
+        if let Some(base_url) = base_url {
+            providers.insert(provider.to_owned(), json!({"baseUrl": base_url}));
+        }
+    }
+    write_private_pi_json(agent_dir, "auth.json", &Value::Object(auth))?;
     if !providers.is_empty() {
-        write_json_file(
-            &agent_dir.join("models.json"),
-            &json!({"providers": providers}),
-            "Failed to serialize Pi model endpoint overrides",
-        )?;
+        write_private_pi_json(agent_dir, "models.json", &json!({"providers": providers}))?;
     }
-    Ok(agent_dir)
+    Ok(())
+}
+
+/// The `(provider, api_key, base_url)` a secret authenticates, if it is an LLM provider key.
+fn provider_credential(secret: &ManagedSecretValue) -> Option<(&str, &str, Option<&str>)> {
+    match secret {
+        ManagedSecretValue::AnthropicApiKey { api_key } => Some(("anthropic", api_key, None)),
+        ManagedSecretValue::OpenaiApiKey { api_key, base_url } => {
+            Some(("openai", api_key, base_url.as_deref()))
+        }
+        ManagedSecretValue::LlmProviderApiKey {
+            provider_id,
+            api_key,
+            base_url,
+        } => Some((provider_id, api_key, base_url.as_deref())),
+        ManagedSecretValue::RawValue { .. }
+        | ManagedSecretValue::AnthropicBedrockAccessKey { .. }
+        | ManagedSecretValue::AnthropicBedrockApiKey { .. }
+        | ManagedSecretValue::DockerRegistry { .. }
+        | ManagedSecretValue::AwsEcrCredential { .. } => None,
+    }
+}
+
+fn write_private_pi_json(agent_dir: &Path, name: &str, value: &Value) -> Result<()> {
+    let mut file =
+        NamedTempFile::new_in(agent_dir).context("Failed to create Pi credential file")?;
+    serde_json::to_writer(&mut file, value).context("Failed to serialize Pi credentials")?;
+    file.flush().context("Failed to flush Pi credentials")?;
+    file.persist(agent_dir.join(name))
+        .map_err(|error| error.error)
+        .context("Failed to persist Pi credentials")?;
+    Ok(())
 }
 
 /// Publishes configured and bundled skills under `<agent_dir>/skills`, Pi's agent-level skill
@@ -208,6 +305,39 @@ fn pi_mcp_config(servers: &HashMap<String, JSONMCPServer>) -> Value {
         })
         .collect();
     json!({"mcpServers": servers})
+}
+
+/// The adapter configuration that applies each configured server's harness settings, or `None`
+/// when no server has any.
+fn pi_mcp_adapter_overrides(servers: &ResolvedMCPServers) -> Option<Value> {
+    let overrides: Map<String, Value> = servers
+        .harness_settings
+        .iter()
+        .filter(|(name, _)| servers.configs.contains_key(*name))
+        .map(|(name, settings)| (name.clone(), pi_mcp_adapter_override(settings)))
+        .collect();
+    (!overrides.is_empty()).then(|| json!({"mcpServers": overrides}))
+}
+
+fn pi_mcp_adapter_override(settings: &HarnessMcpSettings) -> Value {
+    let mut entry = Map::new();
+    // A run has no one to answer the adapter's approval prompt: a call that needed approval would
+    // fail instead.
+    entry.insert("approveTools".to_owned(), json!(false));
+    if let Some(timeout) = settings.tool_timeout {
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        entry.insert("requestTimeoutMs".to_owned(), json!(timeout_ms));
+    }
+    if settings.stateful {
+        // By default the adapter connects on first use and closes a connection idle for ten
+        // minutes, which would end the server process and the state it holds.
+        entry.insert("lifecycle".to_owned(), json!("keep-alive"));
+        entry.insert("idleTimeout".to_owned(), json!(0));
+        // The run's instructions tell the model to rely on the server's tools only when its tool
+        // list has them, and the adapter's default proxy tool keeps them out of that list.
+        entry.insert("directTools".to_owned(), json!(true));
+    }
+    Value::Object(entry)
 }
 
 #[cfg(test)]

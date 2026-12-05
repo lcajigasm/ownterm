@@ -23,6 +23,7 @@ ownterm_asset_name() {
     Linux)
       case "$arch" in
         x86_64 | amd64) printf '%s\n' ownterm-linux-x86_64.tar.gz ;;
+        aarch64 | arm64) printf '%s\n' ownterm-linux-arm64.tar.gz ;;
         *)
           echo "unsupported architecture: $arch" >&2
           return 1
@@ -54,7 +55,7 @@ ownterm_release_url() {
     return 1
   fi
   case "$asset" in
-    SHA256SUMS | ownterm-macos-arm64.tar.gz | ownterm-macos-x86_64.tar.gz | ownterm-linux-x86_64.tar.gz | ownterm-windows-x86_64.tar.gz) ;;
+    SHA256SUMS | ownterm-macos-arm64.tar.gz | ownterm-macos-x86_64.tar.gz | ownterm-linux-x86_64.tar.gz | ownterm-linux-arm64.tar.gz | ownterm-windows-x86_64.tar.gz) ;;
     *)
       echo "refusing release asset: $asset" >&2
       return 1
@@ -178,13 +179,13 @@ ownterm_reject_provider_value() {
   local value="$2"
   local lower
   # `[[ == ]]` globs do not treat an embedded newline as a match.
-  if [[ "$value" == *"="* ]] || printf '%s' "$value" | grep -q '[[:cntrl:]]'; then
+  if [[ "$value" == *"="* ]] || printf '%s' "$value" | grep -q '[[:space:][:cntrl:]]'; then
     echo "$key must be a single token" >&2
     return 1
   fi
   lower="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')"
   case "$lower" in
-    *api_key* | *apikey* | *token* | *secret*)
+    *api_key* | *apikey* | *token* | *secret* | sk-* | sk_* | xai-* | gsk_*)
       echo "$key must not carry a secret; set OWNTERM_API_KEY in the environment" >&2
       return 1
       ;;
@@ -204,15 +205,16 @@ ownterm_write_provider() {
       ;;
   esac
   ownterm_reject_provider_value model "$model" || return 1
+  if [[ "$provider" == "compatible" && -z "$base_url" ]]; then
+    echo "compatible provider requires --base-url" >&2
+    return 1
+  fi
   if [[ -n "$base_url" ]]; then
     ownterm_reject_provider_value base_url "$base_url" || return 1
-    case "$base_url" in
-      https://* | http://localhost* | http://127.0.0.1*) ;;
-      *)
-        echo "base_url must use HTTPS, or HTTP on localhost" >&2
-        return 1
-        ;;
-    esac
+    if ! printf '%s' "$base_url" | grep -Eq '^(https://[^/@]+(/.*)?|http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/.*)?)$'; then
+      echo "base_url must use HTTPS, or HTTP on localhost" >&2
+      return 1
+    fi
   fi
   mkdir -p "$(dirname "$dest")"
   (

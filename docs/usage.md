@@ -14,19 +14,19 @@ That downloads the archive for this machine from GitHub Releases, checks it agai
 
 Add `~/.local/bin` to `PATH` if it is not already there, then run `ownterm` or `ownterm-tui`.
 
-The archives are not code-signed. macOS may ask you to allow the app in Privacy & Security the first time you open it. Windows SmartScreen may show a warning. Check `SHA256SUMS` on the release before you bypass either prompt.
+The archives are not code-signed. macOS may ask you to allow the app in Privacy & Security the first time you open it. Check `SHA256SUMS` on the release before you bypass that prompt.
 
 To verify by hand:
 
 ```bash
 curl -fsSL -o SHA256SUMS https://github.com/lcajigasm/ownterm/releases/latest/download/SHA256SUMS
-curl -fsSL -o ownterm-linux-x86_64.tar.gz https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-linux-x86_64.tar.gz
-sha256sum -c SHA256SUMS --ignore-missing
+curl -fsSL -o ownterm-macos-arm64.tar.gz https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-macos-arm64.tar.gz
+shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-Use the asset name for your machine: `ownterm-macos-arm64`, `ownterm-macos-x86_64`, `ownterm-linux-x86_64`, or `ownterm-windows-x86_64`.
+Use the asset name for your machine: `ownterm-macos-arm64.tar.gz` (Apple Silicon), `ownterm-macos-x86_64.tar.gz` (Intel Mac), `ownterm-linux-x86_64.tar.gz`, `ownterm-linux-arm64.tar.gz`, or `ownterm-windows-x86_64.zip` / `ownterm-windows-x86_64.tar.gz`.
 
-On a Mac you can also open `ownterm-macos-universal.dmg` and drag `OwnTerm.app` to Applications. That app is the `ownterm` binary for both Apple Silicon and Intel. If the two builds cannot be combined, the release has `ownterm-macos-arm64.dmg` and `ownterm-macos-x86_64.dmg` instead. The `.tar.gz` archives stay on the release for this installer and for Homebrew. The disk image is not code-signed.
+You can also open `ownterm-macos-universal.dmg` and drag `OwnTerm.app` to Applications. That app is the `ownterm` binary for both Apple Silicon and Intel. If the two builds cannot be combined, the release has `ownterm-macos-arm64.dmg` and `ownterm-macos-x86_64.dmg` instead. The `.tar.gz` archives stay on the release for this installer and for Homebrew. The disk image is not code-signed.
 
 ## First launch
 
@@ -57,9 +57,9 @@ model=llama3.3
 ownterm-tui configure-provider --provider ollama --model llama3.3
 ```
 
-Settings does the same write. Open Settings, stay on Warp Agent, and use **Local provider**. The provider and model lists are the ones `ownterm-tui models` prints. Base URL can stay on the preset default. The API key field is only the environment variable name (`OWNTERM_API_KEY` unless you set another). A different name is stored as `api_key_env`. The key itself is never written. Validation errors stay on that form.
+Settings does the same write. Open Settings, stay on Agent, and use **Local provider**. Click **Fetch models** to query the endpoint's live `/models` catalog, or pick from the static list. Base URL can stay on the preset default. You can optionally paste an API key to store it in the macOS Keychain (useful when launching `OwnTerm.app` from Finder or the Dock without shell environment variables); the key is never written to `provider.env`. The environment variable field (`OWNTERM_API_KEY` unless you set another, saved as `api_key_env`) overrides Keychain when set. Validation errors stay on that form.
 
-`ownterm-tui models --provider ollama` prints suggested model ids and the catalog URL for that endpoint (`/models`). It does not download the catalog. Pass `--base-url` when the preset needs one, or to point at your own server.
+`ownterm-tui models --provider ollama` prints suggested model ids and the catalog URL for that endpoint (`/models`) without touching the network. Pass `--live` to fetch `/models` from the endpoint, and `--base-url` when the preset needs one or to point at your own server.
 
 | `provider` | Default base URL | Key |
 | :--- | :--- | :--- |
@@ -77,7 +77,7 @@ HTTP is accepted only for localhost and loopback. Other endpoints must be HTTPS.
 
 ## Agent tools
 
-With a model configured, the assistant can run a shell command, read files, grep, glob, and apply a search-and-replace diff. Those calls stay on this machine. Grep is not Warp's cloud code index. A diff still waits for the confirmation the terminal already shows.
+With a model configured, the assistant can run a shell command, read files, grep, glob, and apply a search-and-replace diff. Each result goes back to the model, which continues until it has an answer. Those calls stay on this machine. Grep is not Warp's cloud code index. A diff still waits for the confirmation the terminal already shows.
 
 ## Local workflows
 

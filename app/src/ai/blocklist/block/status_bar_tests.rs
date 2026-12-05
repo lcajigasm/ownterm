@@ -1,10 +1,104 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use warp_core::features::FeatureFlag;
+use warpui::{App, EntityId, SingletonEntity};
 
 use super::{
-    ModelInUse, UNNAMED_FALLBACK_MODEL_WARPING_TEXT, WarpingModelInputs, WarpingModelMessage,
-    warping_model_message,
+    BlocklistAIStatusBarEvent, ModelInUse, UNNAMED_FALLBACK_MODEL_WARPING_TEXT, WarpingModelInputs,
+    WarpingModelMessage, warping_model_message,
 };
 use crate::ai::agent::OutputModelInfo;
+use crate::ai::agent::conversation::{AIConversation, AIConversationId};
+use crate::ai::blocklist::{BlocklistAIHistoryEvent, BlocklistAIHistoryModel};
+use crate::test_util::ai_agent_tasks::{create_api_task, create_message};
+use crate::test_util::terminal::{add_window_with_terminal, initialize_app_for_terminal_view};
+
+#[test]
+fn inactive_exchange_updates_do_not_close_summarization_dialog() {
+    App::test((), |mut app| async move {
+        let _tips = FeatureFlag::AgentTips.override_enabled(false);
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let terminal_surface_id = terminal.id();
+        let status_bar = terminal.read(&app, |terminal, ctx| {
+            terminal.input().as_ref(ctx).agent_status_bar().clone()
+        });
+        let history = app.read(BlocklistAIHistoryModel::handle);
+        let conversation = AIConversation::new_restored(
+            AIConversationId::new(),
+            vec![create_api_task(
+                "root",
+                (0..2)
+                    .map(|index| {
+                        let mut message = create_message(&format!("message-{index}"), "root");
+                        message.request_id = format!("request-{index}");
+                        message
+                    })
+                    .collect(),
+            )],
+            None,
+        )
+        .unwrap();
+        let conversation_id = conversation.id();
+        let task_id = conversation.get_root_task_id().clone();
+        let exchange_ids: Vec<_> = conversation
+            .all_exchanges()
+            .iter()
+            .map(|exchange| exchange.id)
+            .collect();
+        assert_eq!(exchange_ids.len(), 2);
+        history.update(&mut app, |history, ctx| {
+            history.restore_conversations(terminal_surface_id, vec![conversation], ctx);
+        });
+        for exchange_id in &exchange_ids {
+            history.update(&mut app, |_, ctx| {
+                ctx.emit(BlocklistAIHistoryEvent::AppendedExchange {
+                    exchange_id: *exchange_id,
+                    conversation_id,
+                    task_id: task_id.clone(),
+                    terminal_surface_id,
+                    is_hidden: false,
+                    response_stream_id: None,
+                });
+            });
+        }
+        let dialog_events = Rc::new(RefCell::new(Vec::new()));
+        let observed_dialog_events = dialog_events.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&status_bar, move |_, event, _| {
+                if let BlocklistAIStatusBarEvent::SummarizationCancelDialogToggled { is_open } =
+                    event
+                {
+                    observed_dialog_events.borrow_mut().push(*is_open);
+                }
+            });
+        });
+        status_bar.update(&mut app, |bar, ctx| {
+            bar.open_summarization_cancel_dialog(ctx);
+        });
+
+        history.update(&mut app, |_, ctx| {
+            ctx.emit(BlocklistAIHistoryEvent::UpdatedStreamingExchange {
+                exchange_id: exchange_ids[0],
+                conversation_id,
+                terminal_surface_id,
+                is_hidden: false,
+            });
+        });
+        assert_eq!(*dialog_events.borrow(), vec![true]);
+
+        history.update(&mut app, |_, ctx| {
+            ctx.emit(BlocklistAIHistoryEvent::UpdatedStreamingExchange {
+                exchange_id: exchange_ids[1],
+                conversation_id,
+                terminal_surface_id: EntityId::new(),
+                is_hidden: false,
+            });
+        });
+        assert_eq!(*dialog_events.borrow(), vec![true, false]);
+    });
+}
 
 fn named(display_name: &str) -> ModelInUse {
     ModelInUse {
@@ -49,7 +143,7 @@ fn reads_a_reported_model_off_the_exchange_output() {
 }
 
 /// An empty display name is an absent one, not a name: carrying it through would
-/// render "Warping with ...".
+/// render "Working with ...".
 #[test]
 fn treats_an_empty_display_name_as_no_name() {
     assert_eq!(ModelInUse::from(&model_info("", false)).display_name, None);
@@ -62,7 +156,7 @@ fn names_the_model_reported_for_the_exchange() {
     assert_eq!(
         warping_model_message(for_current(Some(named("Claude Sonnet 4.5")))),
         Some(WarpingModelMessage {
-            text: "Warping with Claude Sonnet 4.5...".to_owned(),
+            text: "Working with Claude Sonnet 4.5...".to_owned(),
             model_display_name: Some("Claude Sonnet 4.5".to_owned()),
             show_fallback_explanation: false,
         })
@@ -116,7 +210,7 @@ fn names_a_fallback_model_without_the_naming_flag() {
     assert_eq!(
         warping_model_message(for_current(Some(fallback("Claude Haiku 4.5")))),
         Some(WarpingModelMessage {
-            text: "Warping with Claude Haiku 4.5.".to_owned(),
+            text: "Working with Claude Haiku 4.5.".to_owned(),
             model_display_name: None,
             show_fallback_explanation: true,
         })
@@ -137,11 +231,11 @@ fn ends_the_fallback_message_in_a_period_and_the_named_message_in_an_ellipsis() 
 
     assert_eq!(
         fallback_text.as_deref(),
-        Some("Warping with Claude Haiku 4.5.")
+        Some("Working with Claude Haiku 4.5.")
     );
     assert_eq!(
         named_text.as_deref(),
-        Some("Warping with Claude Haiku 4.5...")
+        Some("Working with Claude Haiku 4.5...")
     );
 }
 
@@ -157,7 +251,7 @@ fn names_a_fallback_model_without_the_explanation_line() {
     assert_eq!(
         warping_model_message(for_current(Some(fallback("Claude Haiku 4.5")))),
         Some(WarpingModelMessage {
-            text: "Warping with Claude Haiku 4.5...".to_owned(),
+            text: "Working with Claude Haiku 4.5...".to_owned(),
             model_display_name: Some("Claude Haiku 4.5".to_owned()),
             show_fallback_explanation: false,
         })
@@ -165,7 +259,7 @@ fn names_a_fallback_model_without_the_explanation_line() {
 }
 
 /// Goes through the conversion rather than hand-building the input, so this also
-/// covers what an empty display name renders as: "Warping with ." before the
+/// covers what an empty display name renders as: "Working with ." before the
 /// normalization, this afterwards. No name means no name for the other status
 /// messages either.
 #[test]
@@ -223,7 +317,7 @@ fn names_the_previous_exchanges_fallback_model_on_agent_follow_ups() {
             is_new_user_query: false,
         }),
         Some(WarpingModelMessage {
-            text: "Warping with Claude Haiku 4.5.".to_owned(),
+            text: "Working with Claude Haiku 4.5.".to_owned(),
             // Borrowed, so it stays out of the row's other messages: the lookback
             // was justified for this one sentence, not for five more.
             model_display_name: None,

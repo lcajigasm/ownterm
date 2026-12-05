@@ -1,7 +1,7 @@
 use super::{
-    Access, AttemptFailure, CatalogModel, TaskClass, catalog_models, classify, classify_failure,
-    loopback_port_open, next_candidate, normalize_pin, priced_on, rank, reason_line, select,
-    should_fallback,
+    Access, AttemptFailure, CatalogModel, TaskClass, access_from_environment_with_keys,
+    catalog_models, classify, classify_failure, loopback_port_open, next_candidate, normalize_pin,
+    priced_on, rank, reason_line, select, should_fallback, stored_key,
 };
 
 fn model(provider: &str, id: &str, input: i64, output: i64) -> CatalogModel {
@@ -360,4 +360,21 @@ fn pin_parses_a_unique_id_and_rejects_ambiguity() {
             .contains("more than one")
     );
     assert!(normalize_pin("nope").is_err());
+}
+
+#[test]
+fn stored_keys_unlock_provider_access_without_env() {
+    let mut keys = std::collections::HashMap::new();
+    keys.insert("OpenAI".to_owned(), "sk-keychain-test".to_owned());
+    let access = access_from_environment_with_keys(&keys);
+    let openai = access
+        .iter()
+        .find(|item| item.provider == "openai")
+        .expect("openai should be in catalog");
+    assert!(openai.key_present);
+    assert_eq!(
+        stored_key("openai", &keys).as_deref(),
+        Some("sk-keychain-test")
+    );
+    assert_eq!(stored_key("groq", &keys), None);
 }

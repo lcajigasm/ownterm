@@ -43,6 +43,8 @@ use crate::auth::auth_view_modal::AuthViewVariant;
 use crate::auth::{AuthStateProvider, UserUid};
 use crate::autoupdate::{self, AutoupdateStage, AutoupdateState};
 use crate::server::ids::ServerId;
+#[cfg(not(target_family = "wasm"))]
+use crate::settings::IapRoutingSettings;
 use crate::settings::cloud_preferences::CloudPreferencesSettings;
 use crate::workspace::WorkspaceAction;
 use crate::workspaces::update_manager::TeamUpdateManager;
@@ -51,7 +53,7 @@ use crate::workspaces::workspace::CustomerType;
 use crate::{TelemetryEvent, send_telemetry_from_ctx};
 
 const PHOTO_SIZE: f32 = 40.;
-const REFERRAL_CTA: &str = "Earn rewards by sharing Warp with friends & colleagues";
+const REFERRAL_CTA: &str = "Earn rewards by sharing OwnTerm with friends & colleagues";
 const REGULAR_TEXT_FONT_SIZE: f32 = 12.;
 const VERTICAL_MARGIN: f32 = 24.;
 const LOG_OUT_TEXT: &str = "Log out";
@@ -93,9 +95,10 @@ fn maybe_add_settings_sync_toggle_binding<T: Action + Clone>(
                 flags::SETTINGS_SYNC_FLAG,
             )
             .is_supported_on_current_platform(
-                CloudPreferencesSettings::as_ref(app)
-                    .settings_sync_enabled
-                    .is_supported_on_current_platform(),
+                ChannelState::channel() != warp_core::channel::Channel::Oss
+                    && CloudPreferencesSettings::as_ref(app)
+                        .settings_sync_enabled
+                        .is_supported_on_current_platform(),
             ),
         );
     }
@@ -129,6 +132,8 @@ pub enum MainPageAction {
     OpenUrl(String),
     #[cfg(not(target_family = "wasm"))]
     RefreshIapCredentials,
+    #[cfg(not(target_family = "wasm"))]
+    ToggleIapRouting,
 }
 
 impl MainPageAction {
@@ -244,6 +249,15 @@ impl TypedActionView for MainSettingsPageView {
                 IapManager::handle(ctx).update(ctx, |manager, ctx| manager.start_refresh(ctx));
                 ctx.notify();
             }
+            #[cfg(not(target_family = "wasm"))]
+            MainPageAction::ToggleIapRouting => {
+                if IapManager::as_ref(ctx).is_enabled() {
+                    IapRoutingSettings::handle(ctx).update(ctx, |settings, ctx| {
+                        report_if_error!(settings.routing_enabled.toggle_and_save_value(ctx));
+                    });
+                    ctx.notify();
+                }
+            }
         }
     }
 }
@@ -289,6 +303,10 @@ impl MainSettingsPageView {
         #[cfg(not(target_family = "wasm"))]
         if IapManager::as_ref(ctx).is_enabled() {
             widgets.push(Box::new(IapCredentialsWidget::default()));
+            widgets.push(Box::new(IapRoutingWidget::default()));
+            ctx.subscribe_to_model(&IapRoutingSettings::handle(ctx), |_, _, _, ctx| {
+                ctx.notify();
+            });
             let iap_manager_handle = IapManager::handle(ctx);
             ctx.subscribe_to_model(&iap_manager_handle, |_, _, e, ctx| {
                 if matches!(e, IapManagerEvent::StateChanged) {
@@ -887,7 +905,7 @@ impl VersionInfoWidget {
                             color: ansi_red,
                         }),
                         Some(CallToActionContent {
-                            text: "Relaunch Warp",
+                            text: "Relaunch OwnTerm",
                             action: MainPageAction::Relaunch,
                         }),
                     ),
@@ -904,28 +922,28 @@ impl VersionInfoWidget {
                             color: faded_text_color,
                         }),
                         Some(CallToActionContent {
-                            text: "Relaunch Warp",
+                            text: "Relaunch OwnTerm",
                             action: MainPageAction::Relaunch,
                         }),
                     ),
                     AutoupdateStage::UnableToUpdateToNewVersion { .. } => (
                         Some(StatusContent {
-                            text: "A new version of Warp is available but can't be installed",
+                            text: "A new version of OwnTerm is available but can't be installed",
                             color: ansi_red,
                         }),
                         Some(CallToActionContent {
-                            text: "Update Warp manually",
+                            text: "Update OwnTerm manually",
                             // note: the handler for this action is a no-op
                             action: MainPageAction::DownloadUpdate,
                         }),
                     ),
                     AutoupdateStage::UnableToLaunchNewVersion { .. } => (
                         Some(StatusContent {
-                            text: "A new version of Warp is installed but can't be launched.",
+                            text: "A new version of OwnTerm is installed but can't be launched.",
                             color: ansi_red,
                         }),
                         Some(CallToActionContent {
-                            text: "Update Warp manually",
+                            text: "Update OwnTerm manually",
                             // note: the handler for this action is a no-op
                             action: MainPageAction::DownloadUpdate,
                         }),
@@ -1118,10 +1136,7 @@ impl SettingsWidget for IapCredentialsWidget {
             IapCredentialsState::Missing => ("Not yet loaded".to_string(), disabled),
             IapCredentialsState::Refreshing { .. } => ("Refreshing…".to_string(), active),
             IapCredentialsState::Loaded(cached) => {
-                let remaining = cached
-                    .expires_at
-                    .saturating_duration_since(instant::Instant::now());
-                let mins = remaining.as_secs() / 60;
+                let mins = cached.remaining().as_secs() / 60;
                 (format!("Loaded (refreshes in ~{mins}m)"), active)
             }
             IapCredentialsState::Failed { message, .. } => (format!("Failed: {message}"), ansi_red),
@@ -1191,6 +1206,48 @@ impl SettingsWidget for IapCredentialsWidget {
                 .finish(),
         )
         .with_margin_top(VERTICAL_MARGIN)
+        .finish()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct IapRoutingWidget {
+    switch_state: SwitchStateHandle,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl SettingsWidget for IapRoutingWidget {
+    type View = MainSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "iap staging routing opt in identity proxy"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        Container::new(render_body_item::<MainPageAction>(
+            "Use IAP for staging requests".to_string(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*IapRoutingSettings::as_ref(app).routing_enabled)
+                .build()
+                .on_click(|ctx, _, _| {
+                    ctx.dispatch_typed_action(MainPageAction::ToggleIapRouting);
+                })
+                .finish(),
+            None,
+        ))
+        .with_margin_top(8.)
         .finish()
     }
 }

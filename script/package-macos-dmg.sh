@@ -137,6 +137,7 @@ assemble_app() {
   local binary="$2"
   local version="$3"
   local icon_png="${4:-}"
+  local licenses_file="${5:-}"
   if [[ ! -f "$binary" ]]; then
     echo "missing binary: $binary" >&2
     return 1
@@ -149,6 +150,16 @@ assemble_app() {
   mkdir -p "$dest_app/Contents/MacOS" "$dest_app/Contents/Resources"
   cp "$binary" "$dest_app/Contents/MacOS/ownterm"
   chmod +x "$dest_app/Contents/MacOS/ownterm"
+  if [[ -n "$licenses_file" && -f "$licenses_file" ]]; then
+    cp "$licenses_file" "$dest_app/Contents/Resources/THIRD_PARTY_LICENSES.txt"
+  fi
+  local repo_root
+  repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  for license in LICENSE-AGPL LICENSE-MIT; do
+    if [[ -f "$repo_root/$license" ]]; then
+      cp "$repo_root/$license" "$dest_app/Contents/Resources/$license"
+    fi
+  done
   local has_icon=0
   if [[ -n "$icon_png" && -f "$icon_png" ]]; then
     if make_icns "$icon_png" "$dest_app/Contents/Resources/AppIcon.icns"; then
@@ -233,7 +244,7 @@ emit_dmg() {
 }
 
 main() {
-  local arm64="" x86_64="" icon="" version="0.1.0" out_dir="" layout_only=0
+  local arm64="" x86_64="" icon="" licenses="" version="0.1.0" out_dir="" layout_only=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --arm64)
@@ -246,6 +257,10 @@ main() {
         ;;
       --icon)
         icon="$2"
+        shift 2
+        ;;
+      --licenses)
+        licenses="$2"
         shift 2
         ;;
       --version)
@@ -291,7 +306,7 @@ main() {
     if [[ "$have_arm" == 0 ]]; then
       source="$x86_64"
     fi
-    assemble_app "$out_dir/$(app_bundle_name)" "$source" "$version" "$icon"
+    assemble_app "$out_dir/$(app_bundle_name)" "$source" "$version" "$icon" "$licenses"
     return 0
   fi
 
@@ -307,18 +322,18 @@ main() {
   mode="$(package_mode "$have_arm" "$have_x86" "$lipo_ok")"
 
   if [[ "$mode" == universal ]]; then
-    assemble_app "$work/$(app_bundle_name)" "$work/ownterm" "$version" "$icon"
+    assemble_app "$work/$(app_bundle_name)" "$work/ownterm" "$version" "$icon" "$licenses"
     emit_dmg "$work/$(app_bundle_name)" universal "$out_dir"
   elif [[ "$mode" == split ]]; then
-    assemble_app "$work/arm/$(app_bundle_name)" "$arm64" "$version" "$icon"
-    assemble_app "$work/x86/$(app_bundle_name)" "$x86_64" "$version" "$icon"
+    assemble_app "$work/arm/$(app_bundle_name)" "$arm64" "$version" "$icon" "$licenses"
+    assemble_app "$work/x86/$(app_bundle_name)" "$x86_64" "$version" "$icon" "$licenses"
     emit_dmg "$work/arm/$(app_bundle_name)" arm64 "$out_dir"
     emit_dmg "$work/x86/$(app_bundle_name)" x86_64 "$out_dir"
   elif [[ "$mode" == arm64 ]]; then
-    assemble_app "$work/$(app_bundle_name)" "$arm64" "$version" "$icon"
+    assemble_app "$work/$(app_bundle_name)" "$arm64" "$version" "$icon" "$licenses"
     emit_dmg "$work/$(app_bundle_name)" arm64 "$out_dir"
   else
-    assemble_app "$work/$(app_bundle_name)" "$x86_64" "$version" "$icon"
+    assemble_app "$work/$(app_bundle_name)" "$x86_64" "$version" "$icon" "$licenses"
     emit_dmg "$work/$(app_bundle_name)" x86_64 "$out_dir"
   fi
   rm -rf "$work"

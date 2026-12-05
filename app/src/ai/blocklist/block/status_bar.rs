@@ -6,7 +6,6 @@ use instant::Instant;
 use markdown_parser::FormattedTextFragment;
 use parking_lot::FairMutex;
 use pathfinder_color::ColorU;
-use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_core::ui::Icon as CoreIcon;
 use warp_core::ui::appearance::Appearance;
@@ -50,9 +49,8 @@ use crate::ai::blocklist::{
     BlocklistAIInputModel, QueuedQueryEvent, QueuedQueryModel, ResponseStreamId, ai_brand_color,
 };
 use crate::ai::llms::LLMPreferences;
-use crate::server::server_api::ServerApiProvider;
 use crate::server::telemetry::TelemetryEvent;
-use crate::settings::{InputModeSettings, InputSettings, PrivacySettings};
+use crate::settings::{InputModeSettings, InputSettings};
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
 use crate::terminal::input::buffer_model::{InputBufferModel, InputBufferUpdateEvent};
 use crate::terminal::input::message_bar::common::render_wrapping_standard_message_bar;
@@ -150,6 +148,27 @@ impl BlocklistAIStatusBar {
     ) -> Self {
         let history_model = BlocklistAIHistoryModel::handle(ctx);
         ctx.subscribe_to_model(&history_model, move |me, _, event, ctx| {
+            match event {
+                BlocklistAIHistoryEvent::UpdatedStreamingExchange {
+                    exchange_id,
+                    conversation_id,
+                    ..
+                } => {
+                    if let Some(model) = me.active_exchange_model.as_ref() {
+                        if model.exchange_id(ctx) == Some(*exchange_id) {
+                            me.on_updated_active_exchange_output(ctx);
+                        } else if model.conversation_id(ctx) == Some(*conversation_id) {
+                            ctx.notify();
+                        }
+                    }
+                    return;
+                }
+                BlocklistAIHistoryEvent::ConversationUsageMetadataUpdated { .. } => {
+                    ctx.notify();
+                    return;
+                }
+                _ => (),
+            }
             if event
                 .terminal_surface_id()
                 .is_some_and(|id| id != terminal_view_id)
@@ -495,13 +514,7 @@ impl BlocklistAIStatusBar {
                     )
                     .ok()
                 })
-                .map(|model| {
-                    model.on_updated_output(
-                        Box::new(|me, ctx| me.on_updated_active_exchange_output(ctx)),
-                        ctx,
-                    );
-                    Box::new(model) as Box<dyn AIBlockModel<View = BlocklistAIStatusBar>>
-                });
+                .map(|model| Box::new(model) as Box<dyn AIBlockModel<View = BlocklistAIStatusBar>>);
             self.is_summarization_cancel_dialog_open = false;
             self.stop_summarization_timer();
 
@@ -752,7 +765,6 @@ impl BlocklistAIStatusBar {
                     },
                     ctx
                 );
-                send_agent_tip_shown_analytics_event(tip.description.clone(), ctx);
             }
         } else {
             self.current_tip = None;
@@ -1147,7 +1159,7 @@ struct WarpingModelInputs {
     is_new_user_query: bool,
 }
 
-const UNNAMED_FALLBACK_MODEL_WARPING_TEXT: &str = "Warping with another model.";
+const UNNAMED_FALLBACK_MODEL_WARPING_TEXT: &str = "Working with another model.";
 
 /// The fallback message's copy. It shipped before model naming existed and keeps
 /// its full stop, where everything named since ends in the row's ellipsis. The
@@ -1163,7 +1175,7 @@ fn fallback_warping_text(display_name: &str) -> String {
     format!("{stem} with {display_name}.")
 }
 
-/// Warping text for the model a response is running on, e.g. "Warping with Claude
+/// Warping text for the model a response is running on, e.g. "Working with Claude
 /// Sonnet 4.5...". `None` keeps the row on its generic copy, which is what `auto`
 /// and custom routers get until routing picks a model and the server reports it.
 ///
@@ -1253,40 +1265,6 @@ fn resolve_warping_model_message<V: View>(
         previous,
         is_new_user_query,
     })
-}
-
-fn should_send_agent_tip_shown_analytics_event(app: &AppContext) -> bool {
-    let privacy_settings_snapshot = PrivacySettings::handle(app).as_ref(app).get_snapshot(app);
-    if privacy_settings_snapshot.should_disable_telemetry() {
-        return false;
-    }
-    if !FeatureFlag::AgentModeAnalytics.is_enabled() || ChannelState::is_release_bundle() {
-        return false;
-    }
-
-    if matches!(
-        ChannelState::channel(),
-        Channel::Dev | Channel::Local | Channel::Integration
-    ) {
-        return true;
-    }
-
-    ChannelState::server_root_url().contains("staging")
-}
-
-fn send_agent_tip_shown_analytics_event(tip: String, app: &AppContext) {
-    if !should_send_agent_tip_shown_analytics_event(app) {
-        return;
-    }
-
-    let server_api = ServerApiProvider::handle(app).as_ref(app).get();
-    app.background_executor()
-        .spawn(async move {
-            if let Err(error) = server_api.send_agent_tip_shown_analytics_event(tip).await {
-                log::warn!("Error occurred with sending AgentTipShown analytics event: {error}");
-            }
-        })
-        .detach();
 }
 
 impl View for BlocklistAIStatusBar {

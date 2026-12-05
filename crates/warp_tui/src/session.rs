@@ -14,10 +14,14 @@ use anyhow::{Context, Result, anyhow};
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use inquire::{InquireError, Password, PasswordDisplayMode};
+use sha2::{Digest, Sha256};
 use warp::settings::{TuiThemeSettings, TuiZeroStateSettings, TuiZeroStateSettingsChangedEvent};
 #[cfg(feature = "voice_input")]
 use warp::settings::{TuiVoiceSettings, TuiVoiceSettingsChangedEvent};
-use warp::tui_export::{AIConversationAutoexecuteMode, Appearance, ServerConversationToken};
+use warp::tui_export::{
+    AIConversationAutoexecuteMode, Appearance, AuthStateProvider, FactoryGitTokenResponse,
+    ServerApiProvider, ServerConversationToken, authenticate_then_execute,
+};
 use warp::{TuiLoginEvent, TuiLoginModel, TuiLoginPhase};
 use warp_core::channel::ChannelState;
 use warp_core::settings::Setting as _;
@@ -27,6 +31,7 @@ use warpui::SingletonEntity as _;
 use warpui_core::platform::{TerminationMode, WindowStyle};
 use warpui_core::runtime::{TuiDriverStartupError, TuiFocusPolicy, spawn_tui_driver};
 use warpui_core::{AddWindowOptions, AppContext, ModelHandle, ViewHandle};
+use warpui_extras::secure_storage::AppContextExt as _;
 
 use crate::clipboard::copy_to_clipboard;
 use crate::orchestration_model::TuiOrchestrationModel;
@@ -42,20 +47,20 @@ use crate::terminal_session_view::{
 use crate::voice_input::requires_modifier_key_reporting;
 
 /// Version string printed by `--version`. Release builds get `GIT_RELEASE_TAG`;
-/// local cargo builds fall back to a numeric placeholder.
+/// local cargo builds fall back to the crate version.
 const CLI_VERSION: &str = match option_env!("GIT_RELEASE_TAG") {
-    Some(version) => version,
-    None => "v0.0.0.0.0.0",
+    Some(version) if !version.is_empty() => version,
+    _ => concat!("v", env!("CARGO_PKG_VERSION")),
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "warp", version = CLI_VERSION)]
+#[command(name = "ownterm-tui", version = CLI_VERSION)]
 struct TuiArgs {
     #[command(subcommand)]
     command: Option<TuiCommand>,
 
     /// Resume an Oz/Warp conversation by server token.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     resume: Option<String>,
 
     /// Enable auto-approve by default for new conversations.
@@ -63,10 +68,10 @@ struct TuiArgs {
     auto_approve: bool,
 
     /// API key for non-interactive authentication.
-    #[arg(long, env = "WARP_API_KEY")]
+    #[arg(long, env = "WARP_API_KEY", hide = true)]
     api_key: Option<String>,
 
-    /// Securely store a model-provider API key for Warp Agent CLI.
+    /// Securely store a model-provider API key for OwnTerm Agent CLI.
     #[arg(
         long,
         value_name = LLMProvider::API_KEY_PROVIDER_VALUE_NAME,
@@ -75,7 +80,7 @@ struct TuiArgs {
     )]
     set_provider_api_key: Option<LLMProvider>,
 
-    /// Remove a securely stored model-provider API key from Warp Agent CLI.
+    /// Remove a securely stored model-provider API key from OwnTerm Agent CLI.
     #[arg(
         long,
         value_name = LLMProvider::API_KEY_PROVIDER_VALUE_NAME,
@@ -131,7 +136,7 @@ enum TuiCommand {
         /// `provider/model`, a unique model id, or `auto` to clear.
         model: String,
     },
-    /// Print suggested model ids and the OpenAI `/models` URL. Does not download it.
+    /// Print suggested model ids and the OpenAI `/models` URL. Pass `--live` to fetch `/models`.
     #[command(name = "models")]
     ListModels {
         #[arg(long)]
@@ -139,12 +144,19 @@ enum TuiCommand {
         /// Override the preset endpoint used to build the catalog URL.
         #[arg(long)]
         base_url: Option<String>,
+        /// Fetch the live `/models` list from the endpoint.
+        #[arg(long)]
+        live: bool,
     },
     /// Save or list command workflows in `~/.ownterm/workflows`.
     Workflow {
         #[command(subcommand)]
         action: WorkflowAction,
     },
+    /// Generate a new Git access token for warp-hosted factory definitions
+    /// for the current user.
+    #[command(hide = true)]
+    GetGitAccessJwt { factory_id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -172,7 +184,7 @@ enum WorkflowAction {
     },
 }
 
-fn run_provider_command(command: TuiCommand) -> Result<()> {
+fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()> {
     match command {
         TuiCommand::DumpSettingsSchema { output_path } => {
             warp::features::init_feature_flags();
@@ -209,17 +221,117 @@ fn run_provider_command(command: TuiCommand) -> Result<()> {
             }
             Ok(())
         }
-        TuiCommand::ListModels { provider, base_url } => {
+        TuiCommand::ListModels {
+            provider,
+            base_url,
+            live,
+        } => {
             let url =
                 ownterm_provider::models_list_url_for_provider(&provider, base_url.as_deref())?;
-            for id in ownterm_provider::suggested_models(&provider) {
-                println!("{id}");
+            if live {
+                let ids = fetch_live_model_ids(&provider, url.as_str())?;
+                for id in ids {
+                    println!("{id}");
+                }
+            } else {
+                for id in ownterm_provider::suggested_models(&provider) {
+                    println!("{id}");
+                }
             }
             println!("# {url}");
             Ok(())
         }
         TuiCommand::Workflow { action } => run_workflow_command(action),
+        TuiCommand::GetGitAccessJwt { factory_id } => {
+            if ChannelState::channel() == warp_core::channel::Channel::Oss {
+                return Err(anyhow!(
+                    "Warp Factory Git access tokens are disabled in OwnTerm."
+                ));
+            }
+            let cached_factory_id = factory_id.clone();
+            let has_api_key = api_key.is_some();
+            warp::run_tui_cli_command(Box::new(move |ctx| {
+                if let Some(token) = read_cached_git_jwt(ctx, &cached_factory_id) {
+                    println!("{token}");
+                    ctx.terminate_app(TerminationMode::ForceTerminate, None);
+                    return;
+                }
+                let login_hint = if has_api_key {
+                    "Git access requires browser login and does not support \
+                     API-key authentication. Unset WARP_API_KEY, restart Warp \
+                     Agent CLI without --api-key, and sign in again using your browser."
+                } else {
+                    "Please open Warp Agent CLI to log in again."
+                };
+                if let Err(error) = authenticate_then_execute(None, login_hint, ctx, move |ctx| {
+                    let factory = ServerApiProvider::as_ref(ctx).get_factory_client();
+                    let app = ctx.weak_app();
+                    ctx.foreground_executor()
+                        .spawn(async move {
+                            let result = factory.get_factory_git_token(factory_id.clone()).await;
+                            let Some(mut app) = app.upgrade() else {
+                                return;
+                            };
+                            app.update(|ctx| match result {
+                                Ok(response) => {
+                                    let _ = cache_git_jwt_response(ctx, &response, &factory_id);
+                                    println!("{}", response.token);
+                                    ctx.terminate_app(TerminationMode::ForceTerminate, None);
+                                }
+                                Err(error) => {
+                                    ctx.terminate_app(
+                                        TerminationMode::ForceTerminate,
+                                        Some(Err(error)),
+                                    );
+                                }
+                            });
+                        })
+                        .detach();
+                    Ok(())
+                }) {
+                    ctx.terminate_app(TerminationMode::ForceTerminate, Some(Err(error)));
+                }
+            }))
+        }
     }
+}
+
+fn fetch_live_model_ids(provider: &str, url: &str) -> Result<Vec<String>> {
+    let provider_env = format!("OWNTERM_{}_API_KEY", provider.trim().to_ascii_uppercase());
+    let api_key = std::env::var(&provider_env)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var(ownterm_provider::ENV_API_KEY)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to initialize async runtime for /models request")?;
+    let body = runtime.block_on(async {
+        let client = http_client::Client::new_external();
+        let mut req = client.get(url);
+        if let Some(key) = api_key {
+            req = req.bearer_auth(key);
+        }
+        let response = req
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .with_context(|| format!("failed to reach {url}"))?;
+        if !response.status().is_success() {
+            anyhow::bail!("{url} returned HTTP {}", response.status());
+        }
+        response
+            .text()
+            .await
+            .with_context(|| format!("failed to read {url}"))
+    })?;
+    ownterm_provider::parse_model_ids(&body)
 }
 
 fn workflow_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
@@ -300,6 +412,52 @@ fn parse_resume_token(token: String) -> Result<ServerConversationToken> {
     Ok(ServerConversationToken::new(token))
 }
 
+fn build_jwt_cache_key(ctx: &AppContext, factory_id: &str) -> Result<String> {
+    let server = ChannelState::server_root_url().to_string();
+    let user_uid = AuthStateProvider::as_ref(ctx)
+        .get()
+        .user_id()
+        .ok_or_else(|| anyhow!("Authenticated user has no user ID"))?
+        .as_string();
+    let permission = "read";
+
+    let input = serde_json::to_vec(&(server, user_uid, factory_id, permission))?;
+    let key = hex::encode(Sha256::digest(input));
+    Ok(format!("factory-git-token-v1-{key}"))
+}
+
+fn read_cached_git_jwt(ctx: &AppContext, factory_id: &str) -> Option<String> {
+    if !AuthStateProvider::as_ref(ctx).get().is_logged_in() {
+        return None;
+    }
+    let cache_key = build_jwt_cache_key(ctx, factory_id).ok()?;
+
+    let cached = ctx
+        .secure_storage()
+        .read_value(&cache_key)
+        .map(|cached_str| serde_json::from_str::<FactoryGitTokenResponse>(&cached_str).ok())
+        .ok()
+        .flatten()?;
+
+    // Request a new token if the cached one is expired or expiring soon.
+    if cached.expires_in(chrono::TimeDelta::seconds(30)) {
+        return None;
+    }
+
+    Some(cached.token)
+}
+
+fn cache_git_jwt_response(
+    ctx: &AppContext,
+    response: &FactoryGitTokenResponse,
+    factory_id: &str,
+) -> Result<()> {
+    let cache_key = build_jwt_cache_key(ctx, factory_id)?;
+    let serialized = serde_json::to_string(response)?;
+    ctx.secure_storage().write_value(&cache_key, &serialized)?;
+    Ok(())
+}
+
 /// Boots the headless Warp app and mounts the transcript-capable TUI session.
 pub fn run() -> Result<()> {
     // Protect this managed version before any worker dispatch or resource
@@ -325,7 +483,7 @@ pub fn run() -> Result<()> {
         Err(error) => return Err(anyhow::Error::new(error)),
     };
     if let Some(command) = args.command {
-        return run_provider_command(command);
+        return run_provider_command(command, args.api_key.as_deref());
     }
     let provider_api_key_command = if let Some(provider) = args.set_provider_api_key {
         if !provider.supports_pasted_api_key() {

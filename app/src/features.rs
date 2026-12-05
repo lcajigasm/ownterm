@@ -31,21 +31,57 @@ const OWNTERM_OSS_DISABLED_FEATURES: &[FeatureFlag] = &[
     FeatureFlag::ConversationApi,
     FeatureFlag::DriveObjectsAsContext,
     FeatureFlag::FactoryMcp,
+    FeatureFlag::FactoryDeferredRepositories,
+    FeatureFlag::FactorySkillReferences,
     FeatureFlag::PreviewUrlsMcp,
+    FeatureFlag::ManagedMcpCredentialRefresh,
     FeatureFlag::HandoffLocalCloud,
     FeatureFlag::HandoffCloudCloud,
     FeatureFlag::OzPlatformSkills,
     FeatureFlag::OzIdentityFederation,
     FeatureFlag::OzLaunchModal,
+    FeatureFlag::OpenWarpLaunchModal,
+    FeatureFlag::OrchestrationLaunchModal,
+    FeatureFlag::AgentCliLaunchModal,
+    FeatureFlag::CodeLaunchModal,
     FeatureFlag::OzHandoff,
+    FeatureFlag::RestoreLocalSubtree,
+    FeatureFlag::CwdScopedCloudSkills,
+    FeatureFlag::SessionAgentMessages,
     FeatureFlag::SyncAmbientPlans,
     FeatureFlag::TeamApiKeys,
     FeatureFlag::NamedAgents,
     FeatureFlag::UsageBasedPricing,
     FeatureFlag::BillingAndUsagePageV2,
+    FeatureFlag::CreditEquivalentBillingUsage,
     FeatureFlag::WarpManagedSecrets,
+    FeatureFlag::SuperGrok,
+    FeatureFlag::ChatGPTSubscription,
+    FeatureFlag::GeminiEnterprise,
+    FeatureFlag::AgentModeComputerUse,
+    FeatureFlag::BackgroundComputerUse,
+    FeatureFlag::VideoRecordingEndCard,
+    FeatureFlag::SuggestedRules,
     FeatureFlag::AgentOnboarding,
     FeatureFlag::AccountFirstOnboarding,
+    FeatureFlag::Autoupdate,
+    FeatureFlag::Changelog,
+    FeatureFlag::OzChangelogUpdates,
+    FeatureFlag::CrashReporting,
+    FeatureFlag::SshRemoteServer,
+    FeatureFlag::RemoteCodebaseIndexing,
+    FeatureFlag::FullSourceCodeEmbedding,
+    FeatureFlag::CustomModelRouters,
+    FeatureFlag::CreatingSharedSessions,
+    FeatureFlag::ViewingSharedSessions,
+    FeatureFlag::SessionSharingAcls,
+    FeatureFlag::AgentSharedSessions,
+    FeatureFlag::SharedSessionWriteToLongRunningCommands,
+    FeatureFlag::HOARemoteControl,
+    FeatureFlag::SharedBlockTitleGeneration,
+    FeatureFlag::PredictAMQueries,
+    FeatureFlag::GlobalAIAnalyticsCollection,
+    FeatureFlag::PeriodicHandoffCheckpoints,
 ];
 
 const OWNTERM_OSS_ENABLED_FEATURES: &[FeatureFlag] = &[
@@ -53,6 +89,7 @@ const OWNTERM_OSS_ENABLED_FEATURES: &[FeatureFlag] = &[
     FeatureFlag::APIKeyManagement,
     FeatureFlag::SoloUserByok,
     FeatureFlag::CommandPaletteFileSearch,
+    FeatureFlag::LightboxZoom,
 ];
 
 /// Mark all features which should be enabled on the current channel as enabled.
@@ -143,6 +180,8 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::CloudAgentRunners,
         #[cfg(feature = "cloud_agent_execution_config")]
         FeatureFlag::CloudAgentExecutionConfig,
+        #[cfg(feature = "session_agent_messages")]
+        FeatureFlag::SessionAgentMessages,
         #[cfg(feature = "account_first_onboarding")]
         FeatureFlag::AccountFirstOnboarding,
         #[cfg(all(feature = "simulate_github_unauthed", debug_assertions))]
@@ -367,6 +406,8 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::MCPGroupedServerContext,
         #[cfg(feature = "well_known_mcp_ids")]
         FeatureFlag::WellKnownMcpIds,
+        #[cfg(feature = "managed_mcp_credential_refresh")]
+        FeatureFlag::ManagedMcpCredentialRefresh,
         #[cfg(feature = "factory_mcp")]
         FeatureFlag::FactoryMcp,
         #[cfg(feature = "preview_urls_mcp")]
@@ -413,6 +454,8 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::LocalComputerUse,
         #[cfg(feature = "background_computer_use")]
         FeatureFlag::BackgroundComputerUse,
+        #[cfg(feature = "computer_use_mcp")]
+        FeatureFlag::ComputerUseMcp,
         #[cfg(feature = "local_claude_codex_child_harnesses")]
         FeatureFlag::LocalClaudeCodexChildHarnesses,
         #[cfg(feature = "team_api_keys")]
@@ -521,6 +564,8 @@ fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::AgentHarness,
         #[cfg(feature = "oz_handoff")]
         FeatureFlag::OzHandoff,
+        #[cfg(feature = "restore_local_subtree")]
+        FeatureFlag::RestoreLocalSubtree,
         #[cfg(feature = "handoff_local_cloud")]
         FeatureFlag::HandoffLocalCloud,
         #[cfg(feature = "hoa_notifications")]

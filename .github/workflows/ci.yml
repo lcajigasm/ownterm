@@ -18,9 +18,10 @@ jobs:
   privacy-audit:
     name: Privacy audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Audit telemetry and login gates
         run: bash scripts/audit-ownterm-privacy.sh
@@ -28,16 +29,19 @@ jobs:
   provider:
     name: Provider crate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.92.0
+        uses: dtolnay/rust-toolchain@1.94.0
         with:
           components: rustfmt, clippy
 
       - name: Install system libraries
+        # apt once sat on a mirror until the job hit the six-hour limit.
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev
@@ -61,25 +65,51 @@ jobs:
         run: bash script/test_package_macos_dmg.sh
 
   client-check:
-    name: Client compile
-    runs-on: ubuntu-22.04
+    name: Client compile (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-22.04
+          - name: macOS arm64
+            os: macos-15
+          - name: Windows x86_64
+            os: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.92.0
+        uses: dtolnay/rust-toolchain@1.94.0
 
       - name: Install Protoc
-        uses: arduino/setup-protoc@v3
-        with:
-          version: "25.x"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: bash script/ci/install-protoc.sh
+
+      - name: Skip the Metal shader toolchain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "WARP_LOCAL_SKIP_METAL=1" >> "$GITHUB_ENV"
+
+      - name: Ensure Windows build tools
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if ! command -v nasm >/dev/null 2>&1; then
+            choco install nasm --no-progress -y
+          fi
 
       - name: Install system libraries
+        if: runner.os == 'Linux'
+        # apt once sat on a mirror until the job hit the six-hour limit.
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            cmake \
             pkg-config \
             g++ \
             libasound2-dev \
@@ -97,9 +127,67 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: client-check-1.92
+          key: client-check-1.94-${{ matrix.os }}
 
       - name: Typecheck OwnTerm GUI and TUI
+        shell: bash
+        env:
+          OWNTERM_WINDOWS_ICON: channels/oss/icon/no-padding/icon.ico
         run: |
           cargo check -p warp --bin ownterm
           cargo check -p warp_tui --bin ownterm-tui
+
+  agent-tests:
+    name: Local agent tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      # The client's test binary does not fit the runner's disk with debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      - name: Install Protoc
+        run: bash script/ci/install-protoc.sh
+
+      - name: Install system libraries
+        # apt once sat on a mirror until the job hit the six-hour limit.
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            pkg-config \
+            g++ \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libgl1-mesa-dev
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: agent-tests-1.94
+
+      - name: Test the agent loop, feature policy, and TUI start
+        run: |
+          cargo test -p warp --lib --features tui -- \
+            ai::agent::api::ownterm_openai \
+            features::tests \
+            tui::tests
+
+      - name: Run ownterm-tui with network denied
+        run: |
+          cargo build -p warp_tui --bin ownterm-tui
+          bash script/test_network_denied.sh target/debug/ownterm-tui

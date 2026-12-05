@@ -62,7 +62,18 @@ pub fn provider_form_to_text(form: &ProviderForm) -> Result<String, String> {
     if env_name != ENV_API_KEY {
         text.push_str(&format!("api_key_env={env_name}\n"));
     }
-    if text.contains("sk-") || text.lines().any(|line| line.starts_with("api_key=")) {
+    if text.lines().any(|line| {
+        let Some((key, val)) = line.split_once('=') else {
+            return false;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let val = val.trim().to_ascii_lowercase();
+        key == "api_key"
+            || val.starts_with("sk-")
+            || val.starts_with("sk_")
+            || val.starts_with("xai-")
+            || val.starts_with("gsk_")
+    }) {
         return Err("The provider file must not contain an API key.".to_owned());
     }
     Ok(text)
@@ -70,8 +81,13 @@ pub fn provider_form_to_text(form: &ProviderForm) -> Result<String, String> {
 
 pub fn provider_form_from_text(text: &str) -> Result<ProviderForm, String> {
     let file = parse_provider_file(text).map_err(|err| err.to_string())?;
+    let provider = match file.provider {
+        Some(provider) => provider,
+        None if file.base_url.is_some() => "compatible".to_owned(),
+        None => String::new(),
+    };
     let form = ProviderForm {
-        provider: file.provider.unwrap_or_default(),
+        provider,
         model: file.model.unwrap_or_default(),
         base_url: file.base_url.unwrap_or_default(),
         api_key_env: file.api_key_env.unwrap_or_else(|| ENV_API_KEY.to_owned()),
@@ -202,5 +218,21 @@ mod tests {
         );
         assert!(provider_form_from_text("api_key=sk-secret\n").is_err());
         assert!(load_provider_form(Path::new("/tmp/ownterm-form-missing-provider.env")).is_ok());
+
+        // Legitimate model names containing "sk-" inside a word must not be rejected.
+        let model_with_sk = ProviderForm {
+            provider: "ollama".into(),
+            model: "task-7b".into(),
+            base_url: String::new(),
+            api_key_env: ENV_API_KEY.into(),
+        };
+        assert!(provider_form_to_text(&model_with_sk).is_ok());
+
+        // Partial provider.env with base_url + model defaults provider to compatible.
+        let partial =
+            provider_form_from_text("base_url=http://127.0.0.1:11434/v1\nmodel=llama3.3\n")
+                .unwrap();
+        assert_eq!(partial.provider, "compatible");
+        assert_eq!(partial.model, "llama3.3");
     }
 }

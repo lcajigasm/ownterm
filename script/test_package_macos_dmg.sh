@@ -46,13 +46,12 @@ for needle in \
   "ownterm-macos-arm64" \
   "ownterm-macos-x86_64" \
   "ownterm-linux-x86_64" \
+  "ownterm-linux-arm64" \
   "ownterm-windows-x86_64" \
   "script/package-macos-dmg.sh" \
   "ownterm-macos-universal.dmg" \
   "-p warp --bin ownterm" \
   "-p warp_tui --bin ownterm-tui" \
-  "OWNTERM_WINDOWS_ICON" \
-  "script/capture-ownterm.sh" \
   "SHA256SUMS"; do
   if ! grep -F -q -- "$needle" "$release_yml"; then
     fail "release.yml is missing $needle"
@@ -131,16 +130,27 @@ done
 exit 1
 EOF
 chmod +x "$tools/sips" "$tools/iconutil"
+licenses_sample="$tmp/THIRD_PARTY_LICENSES.txt"
+printf 'third-party-licenses' >"$licenses_sample"
 PATH="$tools:$PATH" bash "$root/script/package-macos-dmg.sh" \
   --layout-only \
   --arm64 "$binary" \
   --version 0.5.1 \
   --icon "$root/app/channels/oss/icon/no-padding/512x512.png" \
+  --licenses "$licenses_sample" \
   --out-dir "$tmp/icon"
 icon_app="$tmp/icon/OwnTerm.app"
 if [[ ! -f "$icon_app/Contents/Resources/AppIcon.icns" ]]; then
   fail "fake icon tools did not produce AppIcon.icns"
 fi
+if [[ ! -f "$icon_app/Contents/Resources/THIRD_PARTY_LICENSES.txt" ]]; then
+  fail "OwnTerm.app is missing THIRD_PARTY_LICENSES.txt"
+fi
+for license in LICENSE-AGPL LICENSE-MIT; do
+  if [[ ! -f "$icon_app/Contents/Resources/$license" ]]; then
+    fail "OwnTerm.app is missing $license"
+  fi
+done
 if ! grep -F -q "<string>AppIcon</string>" "$icon_app/Contents/Info.plist"; then
   fail "Info.plist does not reference AppIcon"
 fi

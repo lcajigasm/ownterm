@@ -15,9 +15,10 @@ pub use agent_tools::{
 };
 pub use auto::{
     AUTO_MODEL, Access, Attempt, AttemptFailure, Candidate, CatalogModel, ModelChoice, TaskClass,
-    catalog_models, choose_model, classify, classify_failure, loopback_port_open, next_candidate,
-    normalize_pin, preview, priced_on, rank, read_session_pin_text, reason_line,
-    record_last_choice, settings_line, should_fallback, write_session_pin,
+    access_from_environment_with_keys, catalog_models, choose_model, choose_model_with_keys,
+    classify, classify_failure, loopback_port_open, next_candidate, normalize_pin, preview,
+    priced_on, rank, read_session_pin_text, reason_line, record_last_choice, settings_line,
+    settings_line_with_keys, should_fallback, write_session_pin,
 };
 pub use form::{ProviderForm, load_provider_form, model_choices, save_provider_form};
 pub use workflows::{
@@ -148,17 +149,27 @@ pub fn direct_inference_configured() -> bool {
     }
 }
 
+pub fn provider_api_key_env(provider: &str) -> String {
+    format!("OWNTERM_{}_API_KEY", provider.trim().to_ascii_uppercase())
+}
+
 pub fn resolve_from_process_env() -> anyhow::Result<Option<ResolvedEndpoint>> {
     let file = read_provider_file()?;
     let api_key_env = file
         .as_ref()
         .and_then(|file| file.api_key_env.clone())
         .unwrap_or_else(|| ENV_API_KEY.to_owned());
+    let provider = env_or(ENV_PROVIDER, file.as_ref().and_then(|f| f.provider.clone()));
+    let api_key = nonempty_owned(std::env::var(&api_key_env).ok()).or_else(|| {
+        provider
+            .as_deref()
+            .and_then(|id| nonempty_owned(std::env::var(provider_api_key_env(id)).ok()))
+    });
     let inputs = ProviderInputs {
-        provider: env_or(ENV_PROVIDER, file.as_ref().and_then(|f| f.provider.clone())),
+        provider,
         base_url: env_or(ENV_BASE_URL, file.as_ref().and_then(|f| f.base_url.clone())),
         model: env_or(ENV_MODEL, file.as_ref().and_then(|f| f.model.clone())),
-        api_key: nonempty_owned(std::env::var(&api_key_env).ok()),
+        api_key,
         api_key_env: Some(api_key_env),
     };
     if inputs.provider.is_none() && inputs.base_url.is_none() && inputs.model.is_none() {
@@ -208,12 +219,15 @@ pub fn resolve(inputs: &ProviderInputs) -> anyhow::Result<ResolvedEndpoint> {
 
 pub fn chat_completions_url(base_url: &str) -> anyhow::Result<Url> {
     let mut url = Url::parse(base_url).context("invalid OpenAI-compatible base URL")?;
-    let is_loopback = url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
-    });
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("base_url must not contain credentials; set {ENV_API_KEY} or use the OS keychain");
+    }
+    let is_loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
     if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback) {
         return Err(anyhow!(
             "OwnTerm model endpoints must use HTTPS; HTTP is allowed only for loopback hosts"
@@ -552,7 +566,9 @@ mod tests {
     fn rejects_plain_http_for_remote_hosts() {
         assert!(chat_completions_url("http://example.com/v1").is_err());
         assert!(chat_completions_url("http://127.0.0.1:11434/v1").is_ok());
+        assert!(chat_completions_url("http://[::1]:11434/v1").is_ok());
         assert!(chat_completions_url("http://localhost:1234/v1").is_ok());
+        assert!(chat_completions_url("https://user:pass@api.openai.com/v1").is_err());
     }
 
     #[test]

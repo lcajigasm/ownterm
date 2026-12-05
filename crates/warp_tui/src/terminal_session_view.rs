@@ -214,7 +214,7 @@ fn settings_file_error_hint(error: &SettingsFileError) -> &'static str {
 const STATUS_UNAVAILABLE: &str = "\u{2014}"; // em dash
 const STATUS_UNTITLED_SESSION: &str = "Untitled";
 const STATUS_DEV_BUILD: &str = "dev build";
-const STATUS_NOT_SIGNED_IN: &str = "Not signed in";
+const STATUS_NOT_SIGNED_IN: &str = "No account";
 
 fn status_menu_is_open(mode: TuiInputSuggestionsMode) -> bool {
     matches!(
@@ -383,7 +383,7 @@ const VIM_MODE_DISABLED_HINT: &str = "Vim mode disabled.";
 const VIM_MODE_PERSISTENCE_FAILED_HINT: &str = "Could not save the vim mode setting.";
 const THEME_PERSISTENCE_FAILED_HINT: &str = "Could not save the theme setting.";
 const ZERO_STATE_ASCII_INITIAL_LOAD_FAILED_HINT: &str =
-    "Could not load custom ASCII art. Using the built-in Warp logo.";
+    "Could not load custom ASCII art. Using the built-in logo.";
 const ZERO_STATE_ASCII_RELOAD_FAILED_HINT: &str =
     "Could not reload custom ASCII art. Keeping the current object.";
 #[cfg(feature = "voice_input")]
@@ -1047,32 +1047,6 @@ impl TuiTerminalSessionView {
             },
             ctx
         );
-        if ChannelState::channel().is_dogfood() {
-            let duration = match (serialized_block.start_ts, serialized_block.completed_ts) {
-                (Some(start), Some(completed)) => (completed - start).to_std().unwrap_or_default(),
-                (None, _) | (_, None) => Duration::default(),
-            };
-            warp::send_telemetry_from_ctx!(
-                TelemetryEvent::BlockCompletedOnDogfoodOnly {
-                    block_finished_to_precmd_delay_ms: delay.as_millis() as u64,
-                    honor_ps1_enabled,
-                    num_secrets_redacted: completed.num_secrets_obfuscated,
-                    num_output_lines: user_block.num_output_lines,
-                    num_output_lines_truncated: user_block.num_output_lines_truncated,
-                    command: user_block
-                        .command_with_obfuscated_secrets
-                        .get_with(|compute| {
-                            let model = self.terminal_model.lock();
-                            compute(model.block_list())
-                        })
-                        .to_owned(),
-                    duration,
-                    exit_code: serialized_block.exit_code,
-                    terminal_session_id: serialized_block.session_id,
-                },
-                ctx
-            );
-        }
     }
     fn handle_accepted_mcp_install_action(
         &mut self,
@@ -3047,7 +3021,7 @@ impl TuiTerminalSessionView {
             Some(CloudConversationData::CLIAgent(_)) => {
                 self.fail_conversation_restore(
                     request_id,
-                    "Warp Agent CLI only supports Oz/Warp conversations.".to_owned(),
+                    "OwnTerm Agent CLI only supports Oz/Warp conversations.".to_owned(),
                     ctx,
                 );
                 return;
@@ -5542,7 +5516,7 @@ impl TuiTerminalSessionView {
                     let label = if conversation.is_summarizing() {
                         "Summarizing conversation"
                     } else {
-                        "Warping"
+                        "Working"
                     };
                     content = content.child(
                         TuiContainer::new(self.render_warping_indicator(label, elapsed, ctx))
