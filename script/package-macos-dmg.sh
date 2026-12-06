@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Build OwnTerm.app and a macOS disk image from the release binaries.
 # A universal image is produced when lipo can combine arm64 and x86_64.
-# Otherwise each architecture gets its own image. Nothing here is signed.
+# Otherwise each architecture gets its own image.
+# With MACOS_SIGN_IDENTITY set (the release workflow sets it) the bundle is signed with that
+# Developer ID and each image is notarized, which also needs APPLE_API_KEY_PATH,
+# APPLE_API_KEY_ID and APPLE_API_ISSUER_ID. Without it nothing is signed.
 set -euo pipefail
 
 app_bundle_name() {
@@ -231,6 +234,32 @@ create_dmg() {
   rmdir "$mount"
 }
 
+sign_app() {
+  local app="$1"
+  if [[ -z "${MACOS_SIGN_IDENTITY:-}" ]]; then
+    return 0
+  fi
+  local repo_root
+  repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  codesign --force --options runtime --timestamp \
+    --entitlements "$repo_root/script/Developer-ID-Entitlements.plist" \
+    --sign "$MACOS_SIGN_IDENTITY" "$app"
+  codesign --verify --strict "$app"
+}
+
+# Apple checks the image and the bundle inside it. stapler fails when the notary did not accept
+# them, so a rejected image is never published.
+notarize_dmg() {
+  local dmg="$1"
+  if [[ -z "${MACOS_SIGN_IDENTITY:-}" ]]; then
+    return 0
+  fi
+  codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$dmg"
+  xcrun notarytool submit "$dmg" --wait \
+    --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
+  xcrun stapler staple "$dmg"
+}
+
 emit_dmg() {
   local app="$1"
   local mode="$2"
@@ -238,7 +267,9 @@ emit_dmg() {
   local name
   name="$(dmg_filename "$mode")"
   local dmg="$out_dir/$name"
+  sign_app "$app"
   create_dmg "$app" "$dmg"
+  notarize_dmg "$dmg"
   write_sha256 "$dmg" "$dmg.sha256"
   echo "wrote $dmg"
 }
