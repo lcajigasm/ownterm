@@ -37,9 +37,15 @@ if validate_version "not-a-version" >/dev/null 2>&1; then
 fi
 validate_version "0.5.1"
 
-if grep -E -n 'notarytool|codesign|altool' "$root/script/package-macos-dmg.sh"; then
-  fail "packaging must not sign or notarize"
-fi
+# Signing needs MACOS_SIGN_IDENTITY. Without it both steps do nothing, so a local build never
+# looks for a certificate.
+(
+  unset MACOS_SIGN_IDENTITY
+  codesign() { fail "sign_app signed without MACOS_SIGN_IDENTITY"; }
+  xcrun() { fail "notarize_dmg ran without MACOS_SIGN_IDENTITY"; }
+  sign_app /nonexistent.app
+  notarize_dmg /nonexistent.dmg
+)
 
 release_yml="$root/.github/workflows/release.yml"
 for needle in \
