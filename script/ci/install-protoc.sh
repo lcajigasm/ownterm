@@ -46,10 +46,12 @@ curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
   --output "$archive" \
   "https://github.com/protocolbuffers/protobuf/releases/download/v${version}/${asset}"
 
+# Hashed from stdin: given a Windows path, sha256sum escapes the backslashes and puts one in
+# front of the sum, which then never matches.
 if command -v sha256sum >/dev/null 2>&1; then
-  actual="$(sha256sum "$archive" | awk '{print $1}')"
+  actual="$(sha256sum <"$archive" | awk '{print $1}')"
 else
-  actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+  actual="$(shasum -a 256 <"$archive" | awk '{print $1}')"
 fi
 if [[ "$actual" != "$sha256" ]]; then
   echo "checksum mismatch for $asset" >&2
