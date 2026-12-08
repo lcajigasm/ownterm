@@ -81,10 +81,32 @@ ${icon_keys}    <key>CFBundleShortVersionString</key>
     <string>${version}</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>10.14</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>UIDesignRequiresCompatibility</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>A program in OwnTerm wants to use AppleScript.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>A program in OwnTerm wants to use the camera.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>A program in OwnTerm wants to use your microphone.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>A program in OwnTerm wants to use your contacts.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>A program in OwnTerm wants to use your calendar.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>A program in OwnTerm wants full access to your calendar.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>A program in OwnTerm wants to use your reminders.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>A program in OwnTerm wants full access to your reminders.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>A program in OwnTerm wants to use your location information.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>A program in OwnTerm wants to use your photo library.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -126,7 +148,7 @@ make_icns() {
     sips -z 256 256 "$png" --out "$iconset/icon_256x256.png" >/dev/null
     sips -z 512 512 "$png" --out "$iconset/icon_256x256@2x.png" >/dev/null
     sips -z 512 512 "$png" --out "$iconset/icon_512x512.png" >/dev/null
-    cp "$png" "$iconset/icon_512x512@2x.png"
+    sips -z 1024 1024 "$png" --out "$iconset/icon_512x512@2x.png" >/dev/null
     iconutil -c icns "$iconset" -o "$dest"
   ); then
     rm -rf "$tmp"
@@ -220,8 +242,9 @@ create_dmg() {
   local stage mount
   stage="$(mktemp -d)"
   cp -R "$app" "$stage/$(app_bundle_name)"
+  ln -s /Applications "$stage/Applications"
   rm -f "$dmg"
-  hdiutil create -volname "OwnTerm" -srcfolder "$stage" -ov -format UDZO "$dmg"
+  hdiutil create -volname "OwnTerm" -srcfolder "$stage" -fs APFS -ov -format UDZO "$dmg"
   rm -rf "$stage"
   mount="$(mktemp -d)"
   hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
@@ -241,10 +264,29 @@ sign_app() {
   fi
   local repo_root
   repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-  codesign --force --options runtime --timestamp \
+  codesign --force --deep --options runtime --timestamp \
     --entitlements "$repo_root/script/Developer-ID-Entitlements.plist" \
     --sign "$MACOS_SIGN_IDENTITY" "$app"
-  codesign --verify --strict "$app"
+  codesign --verify --deep --strict --verbose=2 "$app"
+}
+
+# Notarize and staple the app bundle itself before packaging into the DMG so
+# Gatekeeper accepts OwnTerm.app offline after dragging it to /Applications.
+notarize_app() {
+  local app="$1"
+  if [[ -z "${MACOS_SIGN_IDENTITY:-}" ]]; then
+    return 0
+  fi
+  local tmp zip_path
+  tmp="$(mktemp -d)"
+  zip_path="$tmp/$(basename "$app").zip"
+  ditto -c -k --keepParent "$app" "$zip_path"
+  xcrun notarytool submit "$zip_path" --wait \
+    --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
+  rm -rf "$tmp"
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+  spctl -a -vvv -t exec "$app"
 }
 
 # Apple checks the image and the bundle inside it. stapler fails when the notary did not accept
@@ -258,6 +300,8 @@ notarize_dmg() {
   xcrun notarytool submit "$dmg" --wait \
     --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
   xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+  spctl -a -t open --context context:primary-signature -vvv "$dmg"
 }
 
 emit_dmg() {
@@ -268,6 +312,7 @@ emit_dmg() {
   name="$(dmg_filename "$mode")"
   local dmg="$out_dir/$name"
   sign_app "$app"
+  notarize_app "$app"
   create_dmg "$app" "$dmg"
   notarize_dmg "$dmg"
   write_sha256 "$dmg" "$dmg.sha256"

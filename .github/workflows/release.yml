@@ -102,10 +102,15 @@ jobs:
         shell: bash
         run: bash ci-tools/script/ci/install-protoc.sh
 
-      - name: Skip the Metal shader toolchain
+      - name: Verify Metal shader toolchain
         if: runner.os == 'macOS'
         shell: bash
-        run: echo "WARP_LOCAL_SKIP_METAL=1" >> "$GITHUB_ENV"
+        run: |
+          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
+            echo "::error::macOS Metal shader toolchain (xcrun metal / metallib) is missing"
+            exit 1
+          fi
+          xcrun -sdk macosx metal --version
 
       - name: Ensure Windows build tools
         if: runner.os == 'Windows'
@@ -140,7 +145,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-1.94-${{ matrix.target }}-${{ matrix.bin }}
+          shared-key: release-1.94-metal-${{ matrix.target }}-${{ matrix.bin }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build ${{ matrix.bin }}
@@ -214,36 +219,6 @@ jobs:
           cargo about generate --workspace --manifest-path Cargo.toml -c about.toml -o THIRD_PARTY_LICENSES.txt about.hbs
           test -s THIRD_PARTY_LICENSES.txt
 
-      - name: Package archives
-        run: |
-          mkdir -p dist
-          for artifact in \
-            ownterm-macos-arm64 \
-            ownterm-macos-x86_64 \
-            ownterm-linux-x86_64 \
-            ownterm-linux-arm64 \
-            ownterm-windows-x86_64; do
-            stage="staging/$artifact"
-            mkdir -p "$stage"
-            if [[ "$artifact" == ownterm-windows-* ]]; then
-              cp "bins/bin-$artifact-ownterm/ownterm.exe" "bins/bin-$artifact-ownterm-tui/ownterm-tui.exe" "$stage/"
-              test -s "$stage/ownterm.exe"
-              test -s "$stage/ownterm-tui.exe"
-              chmod 755 "$stage/ownterm.exe" "$stage/ownterm-tui.exe"
-            else
-              cp "bins/bin-$artifact-ownterm/ownterm" "bins/bin-$artifact-ownterm-tui/ownterm-tui" "$stage/"
-              test -s "$stage/ownterm"
-              test -s "$stage/ownterm-tui"
-              # Artifacts do not keep the executable bit.
-              chmod 755 "$stage/ownterm" "$stage/ownterm-tui"
-            fi
-            cp README.md LICENSE-AGPL LICENSE-MIT THIRD_PARTY_LICENSES.txt "$stage/"
-            tar -C "$stage" -czf "dist/$artifact.tar.gz" .
-            if [[ "$artifact" == ownterm-windows-* ]]; then
-              (cd "$stage" && zip -q -r "../../dist/$artifact.zip" .)
-            fi
-          done
-
       - name: Developer ID certificate and notary key
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -273,6 +248,42 @@ jobs:
             echo "MACOS_SIGN_IDENTITY=Developer ID Application"
             echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8"
           } >> "$GITHUB_ENV"
+
+      - name: Package archives
+        run: |
+          mkdir -p dist
+          for artifact in \
+            ownterm-macos-arm64 \
+            ownterm-macos-x86_64 \
+            ownterm-linux-x86_64 \
+            ownterm-linux-arm64 \
+            ownterm-windows-x86_64; do
+            stage="staging/$artifact"
+            mkdir -p "$stage"
+            if [[ "$artifact" == ownterm-windows-* ]]; then
+              cp "bins/bin-$artifact-ownterm/ownterm.exe" "bins/bin-$artifact-ownterm-tui/ownterm-tui.exe" "$stage/"
+              test -s "$stage/ownterm.exe"
+              test -s "$stage/ownterm-tui.exe"
+              chmod 755 "$stage/ownterm.exe" "$stage/ownterm-tui.exe"
+            else
+              cp "bins/bin-$artifact-ownterm/ownterm" "bins/bin-$artifact-ownterm-tui/ownterm-tui" "$stage/"
+              test -s "$stage/ownterm"
+              test -s "$stage/ownterm-tui"
+              # Artifacts do not keep the executable bit.
+              chmod 755 "$stage/ownterm" "$stage/ownterm-tui"
+              if [[ "$artifact" == ownterm-macos-* ]]; then
+                codesign --force --options runtime --timestamp \
+                  --entitlements script/Developer-ID-Entitlements.plist \
+                  --sign "$MACOS_SIGN_IDENTITY" "$stage/ownterm" "$stage/ownterm-tui"
+                codesign --verify --strict "$stage/ownterm" "$stage/ownterm-tui"
+              fi
+            fi
+            cp README.md LICENSE-AGPL LICENSE-MIT THIRD_PARTY_LICENSES.txt "$stage/"
+            tar -C "$stage" -czf "dist/$artifact.tar.gz" .
+            if [[ "$artifact" == ownterm-windows-* ]]; then
+              (cd "$stage" && zip -q -r "../../dist/$artifact.zip" .)
+            fi
+          done
 
       - name: Build OwnTerm.app disk image
         env:

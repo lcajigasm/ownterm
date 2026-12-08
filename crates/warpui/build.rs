@@ -79,9 +79,16 @@ fn compile_metal_shaders() {
     let lib_path = out_path.join("shaders.metallib");
     let lib_path = lib_path.to_str().unwrap();
 
-    // LOCAL VERIFICATION ONLY (never commit): this machine has no Metal
-    // toolchain; an empty library satisfies `include_bytes!` for `cargo check`.
+    println!("cargo:rerun-if-env-changed=WARP_LOCAL_SKIP_METAL");
+
+    // LOCAL VERIFICATION ONLY (never use for release builds): allows `cargo check`
+    // or unit tests on machines without a Metal toolchain. Release builds must
+    // always compile real Metal shaders, or the macOS GUI panics on startup.
     if env::var("WARP_LOCAL_SKIP_METAL").is_ok() {
+        assert!(
+            env::var("PROFILE").as_deref() != Ok("release"),
+            "WARP_LOCAL_SKIP_METAL cannot be set for release builds; macOS GUI requires compiled shaders.metallib"
+        );
         std::fs::write(lib_path, b"").expect("write empty metallib");
         return;
     }

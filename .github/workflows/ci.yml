@@ -89,10 +89,15 @@ jobs:
         shell: bash
         run: bash script/ci/install-protoc.sh
 
-      - name: Skip the Metal shader toolchain
+      - name: Verify Metal shader toolchain
         if: runner.os == 'macOS'
         shell: bash
-        run: echo "WARP_LOCAL_SKIP_METAL=1" >> "$GITHUB_ENV"
+        run: |
+          if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
+            echo "::error::macOS Metal shader toolchain (xcrun metal / metallib) is missing"
+            exit 1
+          fi
+          xcrun -sdk macosx metal --version
 
       - name: Ensure Windows build tools
         if: runner.os == 'Windows'

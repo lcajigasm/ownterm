@@ -37,17 +37,23 @@ if validate_version "not-a-version" >/dev/null 2>&1; then
 fi
 validate_version "0.5.1"
 
-# Signing needs MACOS_SIGN_IDENTITY. Without it both steps do nothing, so a local build never
+# Signing needs MACOS_SIGN_IDENTITY. Without it these steps do nothing, so a local build never
 # looks for a certificate.
 (
   unset MACOS_SIGN_IDENTITY
   codesign() { fail "sign_app signed without MACOS_SIGN_IDENTITY"; }
-  xcrun() { fail "notarize_dmg ran without MACOS_SIGN_IDENTITY"; }
+  ditto() { fail "notarize_app archived without MACOS_SIGN_IDENTITY"; }
+  xcrun() { fail "notarize ran without MACOS_SIGN_IDENTITY"; }
+  spctl() { fail "spctl ran without MACOS_SIGN_IDENTITY"; }
   sign_app /nonexistent.app
+  notarize_app /nonexistent.app
   notarize_dmg /nonexistent.dmg
 )
 
 release_yml="$root/.github/workflows/release.yml"
+if grep -F -q -- "WARP_LOCAL_SKIP_METAL" "$release_yml"; then
+  fail "release.yml must never set WARP_LOCAL_SKIP_METAL (causes macOS startup panic)"
+fi
 for needle in \
   "ownterm-macos-arm64" \
   "ownterm-macos-x86_64" \
@@ -89,6 +95,9 @@ for needle in \
   "<string>ownterm</string>" \
   "<string>OwnTerm</string>" \
   "<string>0.5.1</string>" \
+  "LSMinimumSystemVersion" \
+  "NSAppleEventsUsageDescription" \
+  "NSMicrophoneUsageDescription" \
   "APPL"; do
   if ! grep -F -q -- "$needle" "$plist"; then
     fail "Info.plist is missing $needle"

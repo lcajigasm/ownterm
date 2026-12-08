@@ -1,6 +1,6 @@
 [package]
 name = "warp_tui"
-version = "0.12.0"
+version = "0.12.1"
 edition = "2024"
 description = "OwnTerm Headless TUI and Agent CLI"
 authors.workspace = true
@@ -8,8 +8,8 @@ publish.workspace = true
 license.workspace = true
 autobins = false
 default-run = "ownterm-tui"
-homepage = "https://lcajigasm.github.io/ownterm/"
-repository = "https://github.com/lcajigasm/ownterm"
+homepage.workspace = true
+repository.workspace = true
 
 # One binary per channel, mirroring the GUI app's `app/src/bin/*` layout. The
 # OSS bin is the `default-run` so bare `cargo run -p warp_tui` builds without
