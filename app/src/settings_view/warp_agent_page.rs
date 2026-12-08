@@ -2433,7 +2433,7 @@ impl WarpAgentPageView {
         if ChannelState::channel() == warp_core::channel::Channel::Oss {
             categories.insert(
                 0,
-                Category::new("Local provider", vec![Box::new(OwnTermProviderFormWidget)]),
+                Category::new("Model provider", vec![Box::new(OwnTermProviderFormWidget)]),
             );
         }
 
@@ -3322,24 +3322,18 @@ fn render_global_ai_toggle(
         {
             row.add_child(
                 Container::new(
-                    ConstrainedBox::new(
-                        Text::new_inline(
-                            "No AI provider configured. Use Local provider on this page, or run ownterm-tui configure-provider.",
-                            appearance.ui_font_family(),
-                            14.,
-                        )
-                        .with_color(
-                            appearance
-                                .theme()
-                                .sub_text_color(appearance.theme().surface_2())
-                                .into_solid(),
-                        )
+                    Text::new_inline("No provider configured", appearance.ui_font_family(), 12.)
+                        .with_color(appearance.theme().ui_warning_color())
                         .finish(),
-                    )
-                    .with_max_width(420.)
-                    .finish(),
                 )
-                .with_margin_right(16.)
+                .with_horizontal_padding(10.)
+                .with_vertical_padding(4.)
+                .with_background(internal_colors::fg_overlay_1(appearance.theme()))
+                .with_border(
+                    Border::all(1.).with_border_fill(appearance.theme().ui_warning_color()),
+                )
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(12.)))
+                .with_margin_right(12.)
                 .finish(),
             );
         }
@@ -3438,7 +3432,7 @@ impl SettingsWidget for OwnTermProviderFormWidget {
     type View = WarpAgentPageView;
 
     fn search_terms(&self) -> &str {
-        "local provider model base url environment variable ownterm"
+        "model provider local external anthropic claude token oauth openai gemini google openrouter xai grok groq deepseek mistral together fireworks perplexity azure ollama lmstudio llamacpp vllm mlx localai jan base url api key keychain environment variable ownterm"
     }
 
     fn render(
@@ -5493,11 +5487,17 @@ impl ApiKeysWidget {
         is_enabled: bool,
         app: &AppContext,
     ) -> Box<dyn Element> {
+        let is_oss = ChannelState::channel() == warp_core::channel::Channel::Oss;
         let mut column = Flex::column().with_spacing(16.);
         for provider_editor in &self.provider_api_key_editors {
+            let label = if is_oss && provider_editor.provider == LLMProvider::Anthropic {
+                "Anthropic / Claude API key or OAuth token".to_owned()
+            } else {
+                format!("{} API key", provider_editor.provider.display_name())
+            };
             column.add_child(self.render_api_key_input(
                 appearance,
-                format!("{} API key", provider_editor.provider.display_name()),
+                label,
                 provider_editor.provider,
                 provider_editor.team_key_info_tooltip.clone(),
                 provider_editor.editor.clone(),

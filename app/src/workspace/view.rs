@@ -8861,7 +8861,7 @@ impl Workspace {
             is_focused: true,
             custom_vertical_tabs_title: None,
             contents: LeafContents::Settings(SettingsPaneSnapshot::Local {
-                current_page: page.unwrap_or_default(),
+                current_page: page.unwrap_or_else(SettingsView::default_section_for_channel),
                 search_query: search_query.map(|s| s.to_owned()),
             }),
         })));

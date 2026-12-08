@@ -27,7 +27,7 @@ pub use workflows::{
 };
 
 use anyhow::{Context, anyhow, bail};
-use url::Url;
+pub use url::Url;
 
 pub const ENV_PROVIDER: &str = "OWNTERM_PROVIDER";
 pub const ENV_BASE_URL: &str = "OWNTERM_BASE_URL";
@@ -36,74 +36,247 @@ pub const ENV_SESSION_MODEL: &str = "OWNTERM_SESSION_MODEL";
 pub const ENV_API_KEY: &str = "OWNTERM_API_KEY";
 pub const ENV_PROVIDER_FILE: &str = "OWNTERM_PROVIDER_FILE";
 
+pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_OAUTH_BETA: &str = "oauth-2025-04-20";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApiProtocol {
+    #[default]
+    OpenAiChatCompletions,
+    OpenAiResponses,
+    AnthropicMessages,
+}
+
+impl ApiProtocol {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::OpenAiChatCompletions => "OpenAI Chat Completions",
+            Self::OpenAiResponses => "OpenAI Responses",
+            Self::AnthropicMessages => "Anthropic Messages",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderPreset {
     pub id: &'static str,
     pub display_name: &'static str,
     pub default_base_url: Option<&'static str>,
     pub requires_api_key: bool,
+    pub protocol: ApiProtocol,
+    pub is_local: bool,
+    pub standard_env_vars: &'static [&'static str],
 }
 
 const PRESETS: &[ProviderPreset] = &[
     ProviderPreset {
-        id: "ollama",
-        display_name: "Ollama",
-        default_base_url: Some("http://127.0.0.1:11434/v1"),
-        requires_api_key: false,
-    },
-    ProviderPreset {
-        id: "lmstudio",
-        display_name: "LM Studio",
-        default_base_url: Some("http://127.0.0.1:1234/v1"),
-        requires_api_key: false,
-    },
-    ProviderPreset {
-        id: "vllm",
-        display_name: "vLLM",
-        default_base_url: Some("http://127.0.0.1:8000/v1"),
-        requires_api_key: false,
-    },
-    ProviderPreset {
-        id: "localai",
-        display_name: "LocalAI",
-        default_base_url: Some("http://127.0.0.1:8080/v1"),
-        requires_api_key: false,
+        id: "anthropic",
+        display_name: "Anthropic (Claude)",
+        default_base_url: Some("https://api.anthropic.com/v1"),
+        requires_api_key: true,
+        protocol: ApiProtocol::AnthropicMessages,
+        is_local: false,
+        standard_env_vars: &[
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_AUTH_TOKEN",
+        ],
     },
     ProviderPreset {
         id: "openai",
         display_name: "OpenAI",
         default_base_url: Some("https://api.openai.com/v1"),
         requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["OPENAI_API_KEY"],
     },
     ProviderPreset {
-        id: "xai",
-        display_name: "xAI",
-        default_base_url: Some("https://api.x.ai/v1"),
+        id: "gemini",
+        display_name: "Google Gemini",
+        default_base_url: Some("https://generativelanguage.googleapis.com/v1beta/openai"),
         requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     },
     ProviderPreset {
         id: "openrouter",
         display_name: "OpenRouter",
         default_base_url: Some("https://openrouter.ai/api/v1"),
         requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["OPENROUTER_API_KEY"],
+    },
+    ProviderPreset {
+        id: "xai",
+        display_name: "xAI (Grok)",
+        default_base_url: Some("https://api.x.ai/v1"),
+        requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["XAI_API_KEY"],
     },
     ProviderPreset {
         id: "groq",
         display_name: "Groq",
         default_base_url: Some("https://api.groq.com/openai/v1"),
         requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["GROQ_API_KEY"],
+    },
+    ProviderPreset {
+        id: "deepseek",
+        display_name: "DeepSeek",
+        default_base_url: Some("https://api.deepseek.com/v1"),
+        requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["DEEPSEEK_API_KEY"],
+    },
+    ProviderPreset {
+        id: "mistral",
+        display_name: "Mistral AI",
+        default_base_url: Some("https://api.mistral.ai/v1"),
+        requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["MISTRAL_API_KEY"],
+    },
+    ProviderPreset {
+        id: "together",
+        display_name: "Together AI",
+        default_base_url: Some("https://api.together.xyz/v1"),
+        requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["TOGETHER_API_KEY"],
+    },
+    ProviderPreset {
+        id: "fireworks",
+        display_name: "Fireworks AI",
+        default_base_url: Some("https://api.fireworks.ai/inference/v1"),
+        requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["FIREWORKS_API_KEY"],
+    },
+    ProviderPreset {
+        id: "perplexity",
+        display_name: "Perplexity",
+        default_base_url: Some("https://api.perplexity.ai"),
+        requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["PERPLEXITY_API_KEY"],
+    },
+    ProviderPreset {
+        id: "azure",
+        display_name: "Azure OpenAI",
+        default_base_url: None,
+        requires_api_key: true,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &["AZURE_OPENAI_API_KEY"],
+    },
+    ProviderPreset {
+        id: "ollama",
+        display_name: "Ollama (Local)",
+        default_base_url: Some("http://127.0.0.1:11434/v1"),
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: true,
+        standard_env_vars: &[],
+    },
+    ProviderPreset {
+        id: "lmstudio",
+        display_name: "LM Studio (Local)",
+        default_base_url: Some("http://127.0.0.1:1234/v1"),
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: true,
+        standard_env_vars: &[],
+    },
+    ProviderPreset {
+        id: "llamacpp",
+        display_name: "llama.cpp (Local)",
+        default_base_url: Some("http://127.0.0.1:8080/v1"),
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: true,
+        standard_env_vars: &[],
+    },
+    ProviderPreset {
+        id: "vllm",
+        display_name: "vLLM (Local)",
+        default_base_url: Some("http://127.0.0.1:8000/v1"),
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: true,
+        standard_env_vars: &[],
+    },
+    ProviderPreset {
+        id: "mlx",
+        display_name: "MLX Server (Local)",
+        default_base_url: Some("http://127.0.0.1:8080/v1"),
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: true,
+        standard_env_vars: &[],
+    },
+    ProviderPreset {
+        id: "localai",
+        display_name: "LocalAI (Local)",
+        default_base_url: Some("http://127.0.0.1:8080/v1"),
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: true,
+        standard_env_vars: &[],
+    },
+    ProviderPreset {
+        id: "jan",
+        display_name: "Jan (Local)",
+        default_base_url: Some("http://127.0.0.1:1337/v1"),
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: true,
+        standard_env_vars: &[],
     },
     ProviderPreset {
         id: "compatible",
-        display_name: "OpenAI-compatible",
+        display_name: "Custom OpenAI-compatible",
         default_base_url: None,
         requires_api_key: false,
+        protocol: ApiProtocol::OpenAiChatCompletions,
+        is_local: false,
+        standard_env_vars: &[],
+    },
+    ProviderPreset {
+        id: "anthropic-compatible",
+        display_name: "Custom Anthropic-compatible",
+        default_base_url: None,
+        requires_api_key: false,
+        protocol: ApiProtocol::AnthropicMessages,
+        is_local: false,
+        standard_env_vars: &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+    },
+    ProviderPreset {
+        id: "openai-responses",
+        display_name: "Custom OpenAI Responses",
+        default_base_url: None,
+        requires_api_key: false,
+        protocol: ApiProtocol::OpenAiResponses,
+        is_local: false,
+        standard_env_vars: &["OPENAI_API_KEY"],
     },
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedEndpoint {
     pub provider_id: String,
+    pub protocol: ApiProtocol,
     pub endpoint: Url,
     pub model: String,
     pub api_key: Option<String>,
@@ -125,9 +298,144 @@ pub fn presets() -> &'static [ProviderPreset] {
 
 pub fn find_preset(id: &str) -> Option<&'static ProviderPreset> {
     let id = id.trim();
+    let canonical = match id.to_ascii_lowercase().as_str() {
+        "claude" => "anthropic",
+        "google" | "google-gemini" => "gemini",
+        "llama.cpp" | "llama-cpp" | "llama-server" => "llamacpp",
+        "lm-studio" => "lmstudio",
+        "anthropic-compat" => "anthropic-compatible",
+        "openai-compat" => "compatible",
+        _ => id,
+    };
     PRESETS
         .iter()
-        .find(|preset| preset.id.eq_ignore_ascii_case(id))
+        .find(|preset| preset.id.eq_ignore_ascii_case(canonical))
+}
+
+/// True when `token` is a Claude OAuth / setup token (`sk-ant-oat...`) or explicitly prefixed with
+/// `Bearer `. Standard Anthropic API keys (`sk-ant-api...`) use `x-api-key` instead.
+pub fn is_claude_oauth_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("sk-ant-oat") || lower.starts_with("bearer ")
+}
+
+/// Strips a redundant leading `Bearer ` prefix when a user pastes a full authorization header.
+pub fn normalize_api_token(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+        trimmed[7..].trim()
+    } else {
+        trimmed
+    };
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+/// True when `endpoint` targets an Azure OpenAI deployment host.
+pub fn is_azure_openai_endpoint(provider_id: &str, endpoint: &Url) -> bool {
+    if provider_id.eq_ignore_ascii_case("azure") {
+        return true;
+    }
+    endpoint.host_str().is_some_and(|host| {
+        let lower = host.to_ascii_lowercase();
+        lower.ends_with(".openai.azure.com") || lower.ends_with(".cognitiveservices.azure.com")
+    })
+}
+
+/// Builds the HTTP authentication and provider-specific headers for a request.
+pub fn request_headers_for(
+    provider_id: &str,
+    protocol: ApiProtocol,
+    endpoint: &Url,
+    api_key: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut headers = Vec::new();
+    let raw_key = api_key.map(str::trim).filter(|value| !value.is_empty());
+    let token = raw_key.and_then(normalize_api_token);
+
+    match protocol {
+        ApiProtocol::AnthropicMessages => {
+            headers.push(("anthropic-version", ANTHROPIC_API_VERSION.to_owned()));
+            if let (Some(raw), Some(tok)) = (raw_key, token) {
+                if is_claude_oauth_token(raw) {
+                    headers.push(("authorization", format!("Bearer {tok}")));
+                    headers.push(("anthropic-beta", ANTHROPIC_OAUTH_BETA.to_owned()));
+                } else {
+                    headers.push(("x-api-key", tok.to_owned()));
+                }
+            }
+        }
+        ApiProtocol::OpenAiChatCompletions | ApiProtocol::OpenAiResponses => {
+            if let Some(tok) = token {
+                if is_azure_openai_endpoint(provider_id, endpoint) {
+                    headers.push(("api-key", tok.to_owned()));
+                } else {
+                    headers.push(("authorization", format!("Bearer {tok}")));
+                }
+            }
+            if provider_id.eq_ignore_ascii_case("openrouter")
+                || endpoint
+                    .host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
+            {
+                headers.push((
+                    "http-referer",
+                    "https://github.com/lcajigasm/ownterm".to_owned(),
+                ));
+                headers.push(("x-title", "OwnTerm".to_owned()));
+            }
+        }
+    }
+    headers
+}
+
+/// Resolves a provider's API key from environment variables, returning `(env_var_name, value)`.
+pub fn resolve_provider_env_key(
+    provider_id: &str,
+    configured_env: Option<&str>,
+) -> Option<(String, String)> {
+    let configured_env = configured_env
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    if let Some(name) = configured_env
+        && name != ENV_API_KEY
+        && let Some(value) = nonempty_owned(std::env::var(name).ok())
+    {
+        return Some((name.to_owned(), value));
+    }
+    let provider_env = provider_api_key_env(provider_id);
+    if let Some(value) = nonempty_owned(std::env::var(&provider_env).ok()) {
+        return Some((provider_env, value));
+    }
+    if let Some(preset) = find_preset(provider_id) {
+        for name in preset.standard_env_vars {
+            if let Some(value) = nonempty_owned(std::env::var(name).ok()) {
+                return Some(((*name).to_owned(), value));
+            }
+        }
+    }
+    let fallback_env = configured_env.unwrap_or(ENV_API_KEY);
+    if let Some(value) = nonempty_owned(std::env::var(fallback_env).ok()) {
+        return Some((fallback_env.to_owned(), value));
+    }
+    None
+}
+
+/// True when any standard provider environment variable is populated in the current process.
+pub fn any_standard_provider_env_key_present() -> bool {
+    if env_nonempty(ENV_API_KEY) {
+        return true;
+    }
+    PRESETS.iter().any(|preset| {
+        env_nonempty(&provider_api_key_env(preset.id))
+            || preset
+                .standard_env_vars
+                .iter()
+                .any(|name| env_nonempty(name))
+    })
 }
 
 /// True when process environment or a provider file names a direct endpoint.
@@ -150,7 +458,11 @@ pub fn direct_inference_configured() -> bool {
 }
 
 pub fn provider_api_key_env(provider: &str) -> String {
-    format!("OWNTERM_{}_API_KEY", provider.trim().to_ascii_uppercase())
+    let normalized = find_preset(provider)
+        .map(|preset| preset.id)
+        .unwrap_or_else(|| provider.trim())
+        .replace('-', "_");
+    format!("OWNTERM_{}_API_KEY", normalized.to_ascii_uppercase())
 }
 
 pub fn resolve_from_process_env() -> anyhow::Result<Option<ResolvedEndpoint>> {
@@ -160,11 +472,10 @@ pub fn resolve_from_process_env() -> anyhow::Result<Option<ResolvedEndpoint>> {
         .and_then(|file| file.api_key_env.clone())
         .unwrap_or_else(|| ENV_API_KEY.to_owned());
     let provider = env_or(ENV_PROVIDER, file.as_ref().and_then(|f| f.provider.clone()));
-    let api_key = nonempty_owned(std::env::var(&api_key_env).ok()).or_else(|| {
-        provider
-            .as_deref()
-            .and_then(|id| nonempty_owned(std::env::var(provider_api_key_env(id)).ok()))
-    });
+    let api_key = provider
+        .as_deref()
+        .and_then(|id| resolve_provider_env_key(id, Some(&api_key_env)).map(|(_, val)| val))
+        .or_else(|| nonempty_owned(std::env::var(&api_key_env).ok()));
     let inputs = ProviderInputs {
         provider,
         base_url: env_or(ENV_BASE_URL, file.as_ref().and_then(|f| f.base_url.clone())),
@@ -190,6 +501,9 @@ pub fn resolve(inputs: &ProviderInputs) -> anyhow::Result<ResolvedEndpoint> {
         }
         None => None,
     };
+    let protocol = preset
+        .map(|preset| preset.protocol)
+        .unwrap_or(ApiProtocol::OpenAiChatCompletions);
     let base_url = nonempty(inputs.base_url.as_deref())
         .map(str::to_owned)
         .or_else(|| preset.and_then(|preset| preset.default_base_url.map(str::to_owned)))
@@ -205,54 +519,99 @@ pub fn resolve(inputs: &ProviderInputs) -> anyhow::Result<ResolvedEndpoint> {
             .as_deref()
             .filter(|name| !name.is_empty())
             .unwrap_or(ENV_API_KEY);
-        bail!("set {env_name} in the environment for the {id} provider; the key is not stored");
+        let hint = preset
+            .and_then(|preset| preset.standard_env_vars.first().copied())
+            .map(|std_env| format!(" (or {std_env})"))
+            .unwrap_or_default();
+        bail!(
+            "set {env_name}{hint} in the environment or save a key in Keychain for the {id} provider; the key is not stored in provider.env"
+        );
     }
     Ok(ResolvedEndpoint {
         provider_id: preset
             .map(|preset| preset.id.to_owned())
             .unwrap_or_else(|| "compatible".to_owned()),
-        endpoint: chat_completions_url(&base_url)?,
+        protocol,
+        endpoint: endpoint_url_for_protocol(&base_url, protocol)?,
         model,
         api_key,
     })
 }
 
-pub fn chat_completions_url(base_url: &str) -> anyhow::Result<Url> {
-    let mut url = Url::parse(base_url).context("invalid OpenAI-compatible base URL")?;
+/// True when `url` targets loopback (`localhost`, `127.0.0.0/8`, `::1`) or a private LAN host
+/// (RFC 1918, ULA, link-local, `.local`).
+pub fn is_local_or_private_url(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => {
+            host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".local")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        None => false,
+    }
+}
+
+fn validate_endpoint_url(base_url: &str) -> anyhow::Result<Url> {
+    let url = Url::parse(base_url).context("invalid model provider base URL")?;
     if !url.username().is_empty() || url.password().is_some() {
         bail!("base_url must not contain credentials; set {ENV_API_KEY} or use the OS keychain");
     }
-    let is_loopback = match url.host() {
-        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback) {
+    if url.scheme() != "https" && !(url.scheme() == "http" && is_local_or_private_url(&url)) {
         return Err(anyhow!(
-            "OwnTerm model endpoints must use HTTPS; HTTP is allowed only for loopback hosts"
+            "OwnTerm model endpoints must use HTTPS; HTTP is allowed only for local or private LAN hosts"
         ));
-    }
-    if !url
-        .path()
-        .trim_end_matches('/')
-        .ends_with("/chat/completions")
-    {
-        let path = format!("{}/chat/completions", url.path().trim_end_matches('/'));
-        url.set_path(&path);
     }
     Ok(url)
 }
 
-/// OpenAI `/models` URL for a chat base URL. Does not contact the network.
+pub fn endpoint_url_for_protocol(base_url: &str, protocol: ApiProtocol) -> anyhow::Result<Url> {
+    let mut url = validate_endpoint_url(base_url)?;
+    let trimmed_path = url.path().trim_end_matches('/').to_owned();
+    match protocol {
+        ApiProtocol::OpenAiChatCompletions => {
+            if !trimmed_path.ends_with("/chat/completions") {
+                url.set_path(&format!("{trimmed_path}/chat/completions"));
+            }
+        }
+        ApiProtocol::OpenAiResponses => {
+            if !trimmed_path.ends_with("/responses") {
+                url.set_path(&format!("{trimmed_path}/responses"));
+            }
+        }
+        ApiProtocol::AnthropicMessages => {
+            if !trimmed_path.ends_with("/messages") {
+                if trimmed_path.is_empty() {
+                    url.set_path("/v1/messages");
+                } else {
+                    url.set_path(&format!("{trimmed_path}/messages"));
+                }
+            }
+        }
+    }
+    Ok(url)
+}
+
+pub fn chat_completions_url(base_url: &str) -> anyhow::Result<Url> {
+    endpoint_url_for_protocol(base_url, ApiProtocol::OpenAiChatCompletions)
+}
+
+/// `/models` URL for a base URL. Does not contact the network.
 pub fn models_list_url(base_url: &str) -> anyhow::Result<Url> {
-    let mut url = chat_completions_url(base_url)?;
+    let mut url = validate_endpoint_url(base_url)?;
     let path = url.path().trim_end_matches('/').to_owned();
     let prefix = path
         .strip_suffix("/chat/completions")
+        .or_else(|| path.strip_suffix("/responses"))
+        .or_else(|| path.strip_suffix("/messages"))
         .unwrap_or(path.as_str())
         .trim_end_matches('/');
-    url.set_path(&format!("{prefix}/models"));
+    if prefix.is_empty() {
+        url.set_path("/v1/models");
+    } else {
+        url.set_path(&format!("{prefix}/models"));
+    }
     Ok(url)
 }
 
@@ -269,37 +628,89 @@ pub fn models_list_url_for_provider(provider: &str, base_url: Option<&str>) -> a
 /// Static model ids a user can pass to `OWNTERM_MODEL`. Not a live catalog.
 pub fn suggested_models(provider_id: &str) -> &'static [&'static str] {
     match find_preset(provider_id).map(|preset| preset.id) {
+        Some("anthropic") => &[
+            "claude-sonnet-4-6",
+            "claude-opus-4-6",
+            "claude-haiku-4-5",
+            "claude-sonnet-4-5",
+        ],
+        Some("openai") => &[
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "o4-mini",
+        ],
+        Some("gemini") => &["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
+        Some("openrouter") => &[
+            "openai/gpt-4o-mini",
+            "anthropic/claude-sonnet-4.6",
+            "google/gemini-2.5-flash",
+            "deepseek/deepseek-chat",
+        ],
+        Some("xai") => &["grok-3", "grok-3-mini"],
+        Some("groq") => &["llama-3.3-70b-versatile", "qwen-qwq-32b"],
+        Some("deepseek") => &["deepseek-chat", "deepseek-reasoner"],
+        Some("mistral") => &[
+            "mistral-large-latest",
+            "codestral-latest",
+            "mistral-small-latest",
+        ],
+        Some("together") => &[
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            "Qwen/Qwen2.5-Coder-32B-Instruct",
+        ],
+        Some("fireworks") => &[
+            "accounts/fireworks/models/deepseek-v3",
+            "accounts/fireworks/models/llama-v3p3-70b-instruct",
+        ],
+        Some("perplexity") => &["sonar-pro", "sonar"],
         Some("ollama") => &["llama3.3", "qwen2.5-coder:7b"],
         Some("lmstudio") => &["qwen2.5-coder-7b-instruct"],
+        Some("llamacpp") => &["local-model"],
         Some("vllm") => &["Qwen/Qwen2.5-Coder-7B-Instruct"],
+        Some("mlx") => &["mlx-community/Qwen2.5-Coder-7B-Instruct-4bit"],
         Some("localai") => &["llama3.3"],
-        Some("openai") => &["gpt-4o", "gpt-4o-mini"],
-        Some("xai") => &["grok-3", "grok-3-mini"],
-        Some("openrouter") => &["openai/gpt-4o-mini"],
-        Some("groq") => &["llama-3.3-70b-versatile"],
+        Some("jan") => &["llama3.3"],
         _ => &[],
     }
 }
 
-/// Model ids from an OpenAI `/models` document (`{"data":[{"id":"..."}]}`).
+/// Model ids from an OpenAI/Anthropic `/models` document (`{"data":[{"id":"..."}]}`),
+/// or Ollama/Gemini `{"models":[{"name":"..."}]}` responses.
 pub fn parse_model_ids(body: &str) -> anyhow::Result<Vec<String>> {
     let value: serde_json::Value =
         serde_json::from_str(body).context("model catalog is not JSON")?;
-    let data = value
-        .get("data")
-        .and_then(|data| data.as_array())
-        .context("model catalog is missing data")?;
     let mut ids = Vec::new();
-    for item in data {
-        let Some(id) = item.get("id").and_then(|id| id.as_str()) else {
-            continue;
-        };
-        let id = id.trim();
-        if !id.is_empty() {
-            ids.push(id.to_owned());
+    if let Some(data) = value.get("data").and_then(|data| data.as_array()) {
+        for item in data {
+            let Some(id) = item.get("id").and_then(|id| id.as_str()) else {
+                continue;
+            };
+            let id = id.trim();
+            if !id.is_empty() {
+                ids.push(id.to_owned());
+            }
         }
+        return Ok(ids);
     }
-    Ok(ids)
+    if let Some(models) = value.get("models").and_then(|models| models.as_array()) {
+        for item in models {
+            let Some(raw) = item
+                .get("id")
+                .or_else(|| item.get("name"))
+                .and_then(|id| id.as_str())
+            else {
+                continue;
+            };
+            let id = raw.trim().strip_prefix("models/").unwrap_or(raw.trim());
+            if !id.is_empty() {
+                ids.push(id.to_owned());
+            }
+        }
+        return Ok(ids);
+    }
+    bail!("model catalog is missing data")
 }
 
 /// `~/.ownterm/provider.env`, or `OWNTERM_PROVIDER_FILE` when that variable is set.
@@ -322,10 +733,10 @@ pub fn format_provider_file(
     let mut text = format!("provider={id}\nmodel={model}\n");
     if let Some(base_url) = nonempty(base_url) {
         let base_url = validate_provider_token("base_url", base_url)?;
-        chat_completions_url(&base_url)?;
+        endpoint_url_for_protocol(&base_url, preset.protocol)?;
         text.push_str(&format!("base_url={base_url}\n"));
     } else if preset.default_base_url.is_none() {
-        bail!("compatible provider requires a base URL");
+        bail!("{} provider requires a base URL", preset.id);
     }
     Ok(text)
 }
@@ -378,6 +789,7 @@ fn validate_provider_token(key: &str, value: &str) -> anyhow::Result<String> {
         || lower.starts_with("sk_")
         || lower.starts_with("xai-")
         || lower.starts_with("gsk_")
+        || lower.starts_with("aiza")
         || lower.starts_with("bearer ")
     {
         bail!("{key} must not carry a secret; set {ENV_API_KEY} in the environment");
@@ -662,6 +1074,88 @@ mod tests {
         );
         let ids = parse_model_ids(r#"{"data":[{"id":"llama3.3"},{"id":"  "},{}]}"#).unwrap();
         assert_eq!(ids, vec!["llama3.3".to_owned()]);
+        let ollama_ids =
+            parse_model_ids(r#"{"models":[{"name":"qwen3:8b"},{"name":"models/gemini-2.5-pro"}]}"#)
+                .unwrap();
+        assert_eq!(
+            ollama_ids,
+            vec!["qwen3:8b".to_owned(), "gemini-2.5-pro".to_owned()]
+        );
         assert!(parse_model_ids("not-json").is_err());
+    }
+
+    #[test]
+    fn anthropic_preset_supports_api_keys_and_claude_oauth_tokens() {
+        let resolved = resolve(&ProviderInputs {
+            provider: Some("claude".into()),
+            model: Some("claude-sonnet-4-6".into()),
+            api_key: Some("sk-ant-api03-test".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(resolved.provider_id, "anthropic");
+        assert_eq!(resolved.protocol, ApiProtocol::AnthropicMessages);
+        assert_eq!(
+            resolved.endpoint.as_str(),
+            "https://api.anthropic.com/v1/messages"
+        );
+
+        let api_headers = request_headers_for(
+            &resolved.provider_id,
+            resolved.protocol,
+            &resolved.endpoint,
+            resolved.api_key.as_deref(),
+        );
+        assert!(api_headers.contains(&("anthropic-version", ANTHROPIC_API_VERSION.to_owned())));
+        assert!(api_headers.contains(&("x-api-key", "sk-ant-api03-test".to_owned())));
+        assert!(!api_headers.iter().any(|(k, _)| *k == "anthropic-beta"));
+
+        let oauth_headers = request_headers_for(
+            "anthropic",
+            ApiProtocol::AnthropicMessages,
+            &resolved.endpoint,
+            Some("sk-ant-oat01-claude-token"),
+        );
+        assert!(oauth_headers.contains(&("anthropic-version", ANTHROPIC_API_VERSION.to_owned())));
+        assert!(oauth_headers.contains(&(
+            "authorization",
+            "Bearer sk-ant-oat01-claude-token".to_owned()
+        )));
+        assert!(oauth_headers.contains(&("anthropic-beta", ANTHROPIC_OAUTH_BETA.to_owned())));
+        assert!(!oauth_headers.iter().any(|(k, _)| *k == "x-api-key"));
+    }
+
+    #[test]
+    fn allows_lan_http_and_azure_and_responses_protocols() {
+        assert!(chat_completions_url("http://192.168.1.42:11434/v1").is_ok());
+        assert!(chat_completions_url("http://10.0.0.5:8080/v1").is_ok());
+        assert!(chat_completions_url("http://mac-studio.local:11434/v1").is_ok());
+        assert!(chat_completions_url("http://example.com/v1").is_err());
+
+        let azure_url = chat_completions_url(
+            "https://my-resource.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-10-21",
+        )
+        .unwrap();
+        let azure_headers = request_headers_for(
+            "azure",
+            ApiProtocol::OpenAiChatCompletions,
+            &azure_url,
+            Some("azure-secret"),
+        );
+        assert_eq!(azure_headers, vec![("api-key", "azure-secret".to_owned())]);
+
+        let responses = resolve(&ProviderInputs {
+            provider: Some("openai-responses".into()),
+            base_url: Some("https://api.openai.com/v1".into()),
+            model: Some("gpt-5".into()),
+            api_key: Some("sk-test".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(responses.protocol, ApiProtocol::OpenAiResponses);
+        assert_eq!(
+            responses.endpoint.as_str(),
+            "https://api.openai.com/v1/responses"
+        );
     }
 }

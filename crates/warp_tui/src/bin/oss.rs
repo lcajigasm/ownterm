@@ -28,6 +28,7 @@ fn main() -> Result<()> {
         state = state.with_additional_features(warp_core::features::DEBUG_FLAGS);
     }
     ChannelState::set(state);
+    ai::api_keys::set_allow_local_custom_endpoints(true);
 
     warp_tui::run()
 }

@@ -25,6 +25,7 @@ fn main() -> Result<()> {
         state = state.with_additional_features(warp_core::features::DEBUG_FLAGS);
     }
     ChannelState::set(state);
+    ai::api_keys::set_allow_local_custom_endpoints(true);
 
     warp::run()
 }
@@ -51,7 +52,7 @@ embed_plist::embed_info_plist_bytes!(r#"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.12.1</string>
+    <string>0.13.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key>

@@ -229,7 +229,7 @@ fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()
             let url =
                 ownterm_provider::models_list_url_for_provider(&provider, base_url.as_deref())?;
             if live {
-                let ids = fetch_live_model_ids(&provider, url.as_str())?;
+                let ids = fetch_live_model_ids(&provider, &url)?;
                 for id in ids {
                     println!("{id}");
                 }
@@ -296,27 +296,25 @@ fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()
     }
 }
 
-fn fetch_live_model_ids(provider: &str, url: &str) -> Result<Vec<String>> {
-    let provider_env = format!("OWNTERM_{}_API_KEY", provider.trim().to_ascii_uppercase());
-    let api_key = std::env::var(&provider_env)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            std::env::var(ownterm_provider::ENV_API_KEY)
-                .ok()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-        });
+fn fetch_live_model_ids(provider: &str, url: &ownterm_provider::Url) -> Result<Vec<String>> {
+    let preset = ownterm_provider::find_preset(provider);
+    let provider_id = preset.map(|preset| preset.id).unwrap_or(provider);
+    let protocol = preset
+        .map(|preset| preset.protocol)
+        .unwrap_or(ownterm_provider::ApiProtocol::OpenAiChatCompletions);
+    let api_key =
+        ownterm_provider::resolve_provider_env_key(provider_id, None).map(|(_, value)| value);
+    let headers =
+        ownterm_provider::request_headers_for(provider_id, protocol, url, api_key.as_deref());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("failed to initialize async runtime for /models request")?;
     let body = runtime.block_on(async {
         let client = http_client::Client::new_external();
-        let mut req = client.get(url);
-        if let Some(key) = api_key {
-            req = req.bearer_auth(key);
+        let mut req = client.get(url.as_str());
+        for (name, value) in headers {
+            req = req.header(name, value);
         }
         let response = req
             .timeout(std::time::Duration::from_secs(10))

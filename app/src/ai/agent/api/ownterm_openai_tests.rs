@@ -613,6 +613,8 @@ fn sse(chunks: &[&str]) -> String {
 
 fn attempt(server: &mockito::ServerGuard) -> LiveAttempt {
     LiveAttempt {
+        provider_id: "compatible".to_owned(),
+        protocol: ownterm_provider::ApiProtocol::OpenAiChatCompletions,
         endpoint: chat_completions_url(&format!("{}/v1", server.url())).unwrap(),
         model: "test-model".to_owned(),
         api_key: None,
@@ -940,4 +942,201 @@ fn empty_sse_keepalive_is_ignored_and_single_turn_tool_loop_trims() {
         denied,
         "A local agent hook denied this tool call: blocked by policy"
     );
+}
+
+#[tokio::test]
+async fn anthropic_messages_streams_text_and_tool_use_with_claude_oauth_token() {
+    let mut server = mockito::Server::new_async().await;
+    let body = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Checking files.\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"run_shell_command\",\"input\":{}}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"ls\" }}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\" -la\\\"}\"}}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let mock = server
+        .mock("POST", "/v1/messages")
+        .match_header("authorization", "Bearer sk-ant-oat01-test-token")
+        .match_header("anthropic-version", ownterm_provider::ANTHROPIC_API_VERSION)
+        .match_header("anthropic-beta", ownterm_provider::ANTHROPIC_OAUTH_BETA)
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(body)
+        .create_async()
+        .await;
+
+    let plan = plan_turn(&[], vec![user_query("list files")], "req-claude").unwrap();
+    let (_tx, cancel) = futures::channel::oneshot::channel();
+    let actions = collect_actions(stream_turn(
+        plan,
+        vec![LiveAttempt {
+            provider_id: "anthropic".to_owned(),
+            protocol: ownterm_provider::ApiProtocol::AnthropicMessages,
+            endpoint: ownterm_provider::endpoint_url_for_protocol(
+                &format!("{}/v1", server.url()),
+                ownterm_provider::ApiProtocol::AnthropicMessages,
+            )
+            .unwrap(),
+            model: "claude-sonnet-4-6".to_owned(),
+            api_key: Some("sk-ant-oat01-test-token".to_owned()),
+            reason: String::new(),
+            announce: false,
+        }],
+        "req-claude".to_owned(),
+        "conv-claude".to_owned(),
+        cancel,
+    ))
+    .await;
+
+    mock.assert_async().await;
+    let added: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::AddMessagesToTask(batch) => Some(batch.messages.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(added.iter().any(|msg| matches!(
+        &msg.message,
+        Some(MessageKind::AgentOutput(output)) if output.text == "Checking files."
+    )));
+    assert!(added.iter().any(|msg| matches!(
+        &msg.message,
+        Some(MessageKind::ToolCall(call))
+            if call.tool_call_id == "toolu_1"
+                && matches!(
+                    &call.tool,
+                    Some(Tool::RunShellCommand(cmd)) if cmd.command == "ls -la"
+                )
+    )));
+}
+
+#[tokio::test]
+async fn openai_responses_streams_text_and_function_call() {
+    let mut server = mockito::Server::new_async().await;
+    let body = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Running now.\"}\n\n",
+        "event: response.output_item.added\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_resp_1\",\"name\":\"run_shell_command\"}}\n\n",
+        "event: response.function_call_arguments.delta\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"command\\\":\\\"pwd\\\"}\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\"}\n\n",
+    );
+    let mock = server
+        .mock("POST", "/v1/responses")
+        .match_header("authorization", "Bearer sk-resp-test")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(body)
+        .create_async()
+        .await;
+
+    let plan = plan_turn(&[], vec![user_query("print cwd")], "req-resp").unwrap();
+    let (_tx, cancel) = futures::channel::oneshot::channel();
+    let actions = collect_actions(stream_turn(
+        plan,
+        vec![LiveAttempt {
+            provider_id: "openai-responses".to_owned(),
+            protocol: ownterm_provider::ApiProtocol::OpenAiResponses,
+            endpoint: ownterm_provider::endpoint_url_for_protocol(
+                &format!("{}/v1", server.url()),
+                ownterm_provider::ApiProtocol::OpenAiResponses,
+            )
+            .unwrap(),
+            model: "gpt-5".to_owned(),
+            api_key: Some("sk-resp-test".to_owned()),
+            reason: String::new(),
+            announce: false,
+        }],
+        "req-resp".to_owned(),
+        "conv-resp".to_owned(),
+        cancel,
+    ))
+    .await;
+
+    mock.assert_async().await;
+    let added: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::AddMessagesToTask(batch) => Some(batch.messages.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(added.iter().any(|msg| matches!(
+        &msg.message,
+        Some(MessageKind::AgentOutput(output)) if output.text == "Running now."
+    )));
+    assert!(added.iter().any(|msg| matches!(
+        &msg.message,
+        Some(MessageKind::ToolCall(call))
+            if call.tool_call_id == "call_resp_1"
+                && matches!(
+                    &call.tool,
+                    Some(Tool::RunShellCommand(cmd)) if cmd.command == "pwd"
+                )
+    )));
+}
+
+#[test]
+fn anthropic_request_merges_tool_results_into_single_user_turn() {
+    let messages = vec![
+        ChatMessage::text("system", "Be concise.".to_owned()),
+        ChatMessage::text("user", "Inspect repo".to_owned()),
+        ChatMessage {
+            role: "assistant".to_owned(),
+            content: Some("Reading two files.".to_owned()),
+            tool_calls: Some(vec![
+                OpenAiToolCall {
+                    id: "t1".to_owned(),
+                    r#type: "function".to_owned(),
+                    function: OpenAiFunctionCall {
+                        name: "read_files".to_owned(),
+                        arguments: r#"{"files":["a.rs"]}"#.to_owned(),
+                    },
+                },
+                OpenAiToolCall {
+                    id: "t2".to_owned(),
+                    r#type: "function".to_owned(),
+                    function: OpenAiFunctionCall {
+                        name: "read_files".to_owned(),
+                        arguments: r#"{"files":["b.rs"]}"#.to_owned(),
+                    },
+                },
+            ]),
+            tool_call_id: None,
+        },
+        ChatMessage::tool_result("t1".to_owned(), "content a".to_owned()),
+        ChatMessage::tool_result("t2".to_owned(), "content b".to_owned()),
+    ];
+
+    let req = build_anthropic_messages_request("claude-sonnet-4-6", &messages, &[]);
+    assert_eq!(req["system"], "Be concise.");
+    assert_eq!(req["max_tokens"], ANTHROPIC_DEFAULT_MAX_TOKENS);
+    let turns = req["messages"].as_array().unwrap();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0]["role"], "user");
+    assert_eq!(turns[1]["role"], "assistant");
+    assert_eq!(turns[1]["content"].as_array().unwrap().len(), 3);
+    assert_eq!(turns[2]["role"], "user");
+    let tool_results = turns[2]["content"].as_array().unwrap();
+    assert_eq!(tool_results.len(), 2);
+    assert_eq!(tool_results[0]["type"], "tool_result");
+    assert_eq!(tool_results[1]["tool_use_id"], "t2");
 }

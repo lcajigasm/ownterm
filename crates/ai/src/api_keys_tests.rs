@@ -350,6 +350,46 @@ fn custom_endpoint_url_requires_public_https() {
 }
 
 #[test]
+fn local_custom_endpoint_url_allows_loopback_and_lan_http() {
+    for valid_local in [
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:1234/v1",
+        "http://[::1]:8000/v1",
+        "http://192.168.1.50:8080/v1",
+        "http://10.0.0.5:11434/v1",
+        "http://172.16.0.12:8000/v1",
+        "http://mac-studio.local:8080/v1",
+    ] {
+        assert_eq!(validate_local_custom_endpoint_url(valid_local), Ok(()));
+        assert!(
+            is_local_custom_endpoint_url(valid_local),
+            "{valid_local} should be detected as local"
+        );
+    }
+    for valid_remote in [
+        "https://api.anthropic.com/v1",
+        "https://openrouter.ai/api/v1",
+    ] {
+        assert_eq!(validate_local_custom_endpoint_url(valid_remote), Ok(()));
+        assert!(
+            !is_local_custom_endpoint_url(valid_remote),
+            "{valid_remote} should not be detected as local"
+        );
+    }
+    for invalid in [
+        "http://api.example.com/v1",
+        "https://user:pass@api.example.com/v1",
+        "ftp://127.0.0.1:11434/v1",
+        "not a url",
+    ] {
+        assert!(
+            validate_local_custom_endpoint_url(invalid).is_err(),
+            "{invalid} should be rejected"
+        );
+    }
+}
+
+#[test]
 fn legacy_endpoint_ids_are_deterministic_and_preserve_config_keys() {
     let legacy = vec![endpoint_with_keys(
         "Endpoint",

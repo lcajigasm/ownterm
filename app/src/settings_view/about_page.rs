@@ -104,17 +104,43 @@ impl SettingsWidget for AboutPageWidget {
             ]);
 
         if is_oss {
-            let header = ui_builder
-                .span("OwnTerm")
-                .build()
-                .with_margin_top(20.)
-                .finish();
+            let icon = Container::new(
+                ConstrainedBox::new(
+                    warpui::elements::Icon::new(
+                        "bundled/svg/terminal.svg",
+                        theme.accent().into_solid(),
+                    )
+                    .finish(),
+                )
+                .with_width(48.)
+                .with_height(48.)
+                .finish(),
+            )
+            .with_margin_top(24.)
+            .finish();
 
-            let subtitle = ui_builder
-                .span("Open-source, local-first terminal")
-                .build()
-                .with_margin_top(6.)
-                .finish();
+            let header = Container::new(
+                warpui::elements::Text::new_inline("OwnTerm", appearance.ui_font_family(), 24.)
+                    .with_style(
+                        warpui::fonts::Properties::default().weight(warpui::fonts::Weight::Bold),
+                    )
+                    .with_color(theme.active_ui_text_color().into())
+                    .finish(),
+            )
+            .with_margin_top(12.)
+            .finish();
+
+            let subtitle = Container::new(
+                warpui::elements::Text::new_inline(
+                    "Open-source, local-first terminal with native AI agent support",
+                    appearance.ui_font_family(),
+                    13.,
+                )
+                .with_color(theme.sub_text_color(theme.background()).into_solid())
+                .finish(),
+            )
+            .with_margin_top(6.)
+            .finish();
 
             let repo_link = ui_builder
                 .link(
@@ -125,27 +151,46 @@ impl SettingsWidget for AboutPageWidget {
                 )
                 .soft_wrap(false)
                 .build()
-                .with_margin_top(12.)
+                .with_margin_top(14.)
                 .finish();
 
-            let attribution = ui_builder
-                .span(
-                    "OwnTerm is derived from the Warp client, © Denver Technologies, Inc. \
-                     (Warp), licensed AGPL-3.0 / MIT.",
+            let attribution = ConstrainedBox::new(
+                Container::new(
+                    warpui::elements::Text::new(
+                        "OwnTerm is derived from the Warp client, © Denver Technologies, Inc. \
+                         (Warp), licensed AGPL-3.0 / MIT.",
+                        appearance.ui_font_family(),
+                        12.,
+                    )
+                    .with_color(theme.sub_text_color(theme.background()).into_solid())
+                    .finish(),
                 )
-                .build()
-                .with_margin_top(16.)
-                .finish();
+                .with_margin_top(20.)
+                .finish(),
+            )
+            .with_max_width(480.)
+            .finish();
 
-            let disclaimer = ui_builder
-                .span("Independent community project; not affiliated with or endorsed by Warp Services, Inc.")
-                .build()
-                .with_margin_top(4.)
-                .finish();
+            let disclaimer = ConstrainedBox::new(
+                Container::new(
+                    warpui::elements::Text::new(
+                        "Independent community project; not affiliated with or endorsed by Warp Services, Inc.",
+                        appearance.ui_font_family(),
+                        12.,
+                    )
+                    .with_color(theme.disabled_ui_text_color().into())
+                    .finish(),
+                )
+                .with_margin_top(6.)
+                .finish(),
+            )
+            .with_max_width(480.)
+            .finish();
 
             Align::new(
                 Flex::column()
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(icon)
                     .with_child(header)
                     .with_child(subtitle)
                     .with_child(version_row.finish())

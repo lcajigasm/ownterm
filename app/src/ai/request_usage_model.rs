@@ -967,10 +967,30 @@ pub(crate) fn oss_direct_provider_ready(app: &AppContext) -> bool {
     if ChannelState::channel() != Channel::Oss {
         return false;
     }
-    if ownterm_provider::direct_inference_configured() {
+    if ownterm_provider::direct_inference_configured()
+        || ownterm_provider::any_standard_provider_env_key_present()
+    {
         return true;
     }
-    ApiKeyManager::as_ref(app)
+    if !crate::settings_view::ownterm_provider_form::load_ownterm_provider_keys(app).is_empty() {
+        return true;
+    }
+    let manager = ApiKeyManager::as_ref(app);
+    let keys = manager.keys();
+    if keys.openai.as_deref().is_some_and(|k| !k.trim().is_empty())
+        || keys
+            .anthropic
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+        || keys.google.as_deref().is_some_and(|k| !k.trim().is_empty())
+        || keys
+            .open_router
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+    {
+        return true;
+    }
+    manager
         .custom_endpoints()
         .iter()
         .any(|endpoint| !endpoint.url.trim().is_empty())

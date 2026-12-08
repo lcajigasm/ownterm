@@ -1,6 +1,6 @@
 # Using OwnTerm
 
-OwnTerm is a local terminal. The shell works without an account. Agent requests go only to the OpenAI-compatible endpoint you configure. Nothing in this guide signs you into Warp or sends a usage report.
+OwnTerm is a local terminal. The shell works without an account. Agent requests go only to the external or local model provider you configure (Anthropic Messages, OpenAI Chat Completions, or OpenAI Responses). Nothing in this guide signs you into Warp or sends a usage report.
 
 ## Install or update
 
@@ -57,23 +57,36 @@ model=llama3.3
 ownterm-tui configure-provider --provider ollama --model llama3.3
 ```
 
-Settings does the same write. Open Settings, stay on Agent, and use **Local provider**. Click **Fetch models** to query the endpoint's live `/models` catalog, or pick from the static list. Base URL can stay on the preset default. You can optionally paste an API key to store it in the macOS Keychain (useful when launching `OwnTerm.app` from Finder or the Dock without shell environment variables); the key is never written to `provider.env`. The environment variable field (`OWNTERM_API_KEY` unless you set another, saved as `api_key_env`) overrides Keychain when set. Validation errors stay on that form.
+Settings does the same write. Open Settings, stay on **Agent**, and use **Model provider**. Click **Fetch models** to query the endpoint's live `/models` catalog, **Test connection** to verify credentials, or pick from the static list. Base URL can stay on the preset default. You can optionally paste an API key or Claude OAuth / setup token (`sk-ant-api...` or `sk-ant-oat...`) to store it in the macOS Keychain (useful when launching `OwnTerm.app` from Finder or the Dock without shell environment variables); credentials are never written to `provider.env`. The environment variable field (`OWNTERM_API_KEY` unless you set another, saved as `api_key_env`) and standard provider variables (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc.) override Keychain when set. Validation errors stay on that form.
 
 `ownterm-tui models --provider ollama` prints suggested model ids and the catalog URL for that endpoint (`/models`) without touching the network. Pass `--live` to fetch `/models` from the endpoint, and `--base-url` when the preset needs one or to point at your own server.
 
-| `provider` | Default base URL | Key |
-| :--- | :--- | :--- |
-| `ollama` | `http://127.0.0.1:11434/v1` | no |
-| `lmstudio` | `http://127.0.0.1:1234/v1` | no |
-| `vllm` | `http://127.0.0.1:8000/v1` | no |
-| `localai` | `http://127.0.0.1:8080/v1` | no |
-| `openai` | `https://api.openai.com/v1` | `OWNTERM_API_KEY` |
-| `xai` | `https://api.x.ai/v1` | `OWNTERM_API_KEY` |
-| `openrouter` | `https://openrouter.ai/api/v1` | `OWNTERM_API_KEY` |
-| `groq` | `https://api.groq.com/openai/v1` | `OWNTERM_API_KEY` |
-| `compatible` | set `base_url` | optional |
+| `provider` | Protocol | Default base URL | Key / Token |
+| :--- | :--- | :--- | :--- |
+| `anthropic` (`claude`) | Anthropic Messages | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OWNTERM_API_KEY`, or Keychain |
+| `openai` | OpenAI Chat | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `gemini` (`google`) | OpenAI Chat | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or Keychain |
+| `openrouter` | OpenAI Chat | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `xai` | OpenAI Chat | `https://api.x.ai/v1` | `XAI_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `groq` | OpenAI Chat | `https://api.groq.com/openai/v1` | `GROQ_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `deepseek` | OpenAI Chat | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `mistral` | OpenAI Chat | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `together` | OpenAI Chat | `https://api.together.xyz/v1` | `TOGETHER_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `fireworks` | OpenAI Chat | `https://api.fireworks.ai/inference/v1` | `FIREWORKS_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `perplexity` | OpenAI Chat | `https://api.perplexity.ai` | `PERPLEXITY_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `azure` | OpenAI Chat | set `base_url` | `AZURE_OPENAI_API_KEY`, `OWNTERM_API_KEY`, or Keychain |
+| `ollama` | OpenAI Chat | `http://127.0.0.1:11434/v1` | no |
+| `lmstudio` | OpenAI Chat | `http://127.0.0.1:1234/v1` | no |
+| `llamacpp` | OpenAI Chat | `http://127.0.0.1:8080/v1` | no |
+| `vllm` | OpenAI Chat | `http://127.0.0.1:8000/v1` | no |
+| `mlx` | OpenAI Chat | `http://127.0.0.1:8080/v1` | no |
+| `localai` | OpenAI Chat | `http://127.0.0.1:8080/v1` | no |
+| `jan` | OpenAI Chat | `http://127.0.0.1:1337/v1` | no |
+| `compatible` | OpenAI Chat | set `base_url` | optional |
+| `anthropic-compatible` | Anthropic Messages | set `base_url` | optional |
+| `openai-responses` | OpenAI Responses | set `base_url` | optional |
 
-HTTP is accepted only for localhost and loopback. Other endpoints must be HTTPS.
+HTTP is accepted for localhost, loopback, and private LAN hosts (such as `192.168.x.x` or `*.local`). Public remote endpoints must use HTTPS.
 
 ## Agent tools
 

@@ -1232,6 +1232,14 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
+    pub fn default_section_for_channel() -> SettingsSection {
+        if ChannelState::channel() == Channel::Oss {
+            SettingsSection::WarpAgent
+        } else {
+            SettingsSection::default()
+        }
+    }
+
     pub fn new(page: Option<SettingsSection>, ctx: &mut ViewContext<Self>) -> Self {
         let pane_configuration = ctx.add_model(|_ctx| PaneConfiguration::new("Settings"));
 
@@ -2084,6 +2092,12 @@ impl SettingsView {
         allow_steal_focus: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        let section =
+            if ChannelState::channel() == Channel::Oss && !oss_settings_section_visible(section) {
+                SettingsSection::WarpAgent
+            } else {
+                section
+            };
         // Every nav target owns its backing page. Check it exists.
         if self.settings_page(section).is_none() {
             return;
@@ -2525,6 +2539,7 @@ impl View for SettingsView {
             match settings_pages
                 .iter()
                 .find(|(page, _)| page.section == self.current_settings_page)
+                .or_else(|| settings_pages.first())
             {
                 None => (Empty::new().finish(), None),
                 Some((page, _)) => (page.view_handle.child_view(), Some(&page.view_handle)),

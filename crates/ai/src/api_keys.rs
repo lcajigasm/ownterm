@@ -237,8 +237,13 @@ impl CustomEndpointDefinition {
     }
 
     fn is_valid(&self) -> bool {
+        let url_ok = if allow_local_custom_endpoints() {
+            validate_local_custom_endpoint_url(&self.base_url).is_ok()
+        } else {
+            validate_custom_endpoint_url(&self.base_url).is_ok()
+        };
         !self.name.trim().is_empty()
-            && validate_custom_endpoint_url(&self.base_url).is_ok()
+            && url_ok
             && !self.models.is_empty()
             && self.models.iter().all(|model| {
                 !model.name.trim().is_empty()
@@ -368,6 +373,17 @@ impl schemars::JsonSchema for CustomEndpointDefinitions {
     }
 }
 
+static ALLOW_LOCAL_CUSTOM_ENDPOINTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_allow_local_custom_endpoints(allow: bool) {
+    ALLOW_LOCAL_CUSTOM_ENDPOINTS.store(allow, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn allow_local_custom_endpoints() -> bool {
+    ALLOW_LOCAL_CUSTOM_ENDPOINTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn validate_custom_endpoint_url(value: &str) -> Result<(), &'static str> {
     let parsed = Url::parse(value).map_err(|_| "Invalid URL")?;
     if parsed.scheme() != "https" {
@@ -380,6 +396,34 @@ pub fn validate_custom_endpoint_url(value: &str) -> Result<(), &'static str> {
         return Err("URL must not use a local or private host");
     }
     Ok(())
+}
+
+/// Validates a direct-inference custom endpoint URL (used by OwnTerm OSS).
+/// Allows HTTPS for any host, and plain HTTP for loopback or private LAN hosts.
+pub fn validate_local_custom_endpoint_url(value: &str) -> Result<(), &'static str> {
+    let parsed = Url::parse(value).map_err(|_| "Invalid URL")?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL must not contain credentials");
+    }
+    let Some(host) = parsed.host_str().filter(|host| !host.is_empty()) else {
+        return Err("URL must include a host");
+    };
+    let is_local = is_restricted_host(host) || host.to_ascii_lowercase().ends_with(".local");
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_local) {
+        return Err("URL must use HTTPS (HTTP is allowed only for local or LAN hosts)");
+    }
+    Ok(())
+}
+
+pub fn is_local_custom_endpoint_url(value: &str) -> bool {
+    Url::parse(value)
+        .ok()
+        .and_then(|parsed| {
+            parsed.host_str().map(|host| {
+                is_restricted_host(host) || host.to_ascii_lowercase().ends_with(".local")
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn is_restricted_host(host: &str) -> bool {

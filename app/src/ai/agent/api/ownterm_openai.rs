@@ -53,8 +53,12 @@ const DEFAULT_MAX_HISTORY_CHARS: usize = 240_000;
 /// Largest attached block, selection, file, or rule file, in characters.
 const MAX_ATTACHMENT_CHARS: usize = 12_000;
 
+const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 8192;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OpenAiCompatibleConfig {
+    provider_id: String,
+    protocol: ownterm_provider::ApiProtocol,
     endpoint: Url,
     model: String,
     api_key: Option<String>,
@@ -132,7 +136,11 @@ struct ChatChoice {
 #[derive(Deserialize, Default)]
 struct ChatDelta {
     #[serde(default)]
-    content: Option<String>,
+    content: Option<serde_json::Value>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<ChatDeltaToolCall>>,
 }
@@ -173,6 +181,8 @@ struct ParsedChunk {
 }
 
 struct LiveAttempt {
+    provider_id: String,
+    protocol: ownterm_provider::ApiProtocol,
     endpoint: Url,
     model: String,
     api_key: Option<String>,
@@ -185,6 +195,12 @@ fn unified_stored_keys(params: &RequestParams) -> HashMap<String, String> {
     if let Some(api_keys) = &params.api_keys {
         if !api_keys.openai.trim().is_empty() {
             keys.insert("openai".to_owned(), api_keys.openai.trim().to_owned());
+        }
+        if !api_keys.anthropic.trim().is_empty() {
+            keys.insert("anthropic".to_owned(), api_keys.anthropic.trim().to_owned());
+        }
+        if !api_keys.google.trim().is_empty() {
+            keys.insert("gemini".to_owned(), api_keys.google.trim().to_owned());
         }
         if !api_keys.open_router.trim().is_empty() {
             keys.insert(
@@ -218,16 +234,108 @@ fn unified_stored_keys(params: &RequestParams) -> HashMap<String, String> {
     for (provider, key) in &params.ownterm_provider_keys {
         let trimmed = key.trim();
         if !trimmed.is_empty() {
-            keys.insert(provider.to_ascii_lowercase(), trimmed.to_owned());
+            let normalized = ownterm_provider::find_preset(provider)
+                .map(|preset| preset.id.to_owned())
+                .unwrap_or_else(|| provider.to_ascii_lowercase());
+            keys.insert(normalized, trimmed.to_owned());
         }
     }
     keys
 }
 
+fn attempt_from_explicit_picker_selection(
+    params: &RequestParams,
+    stored_keys: &HashMap<String, String>,
+) -> anyhow::Result<Option<LiveAttempt>> {
+    let selected = params.model.as_str().trim();
+    if let Some(rest) = selected.strip_prefix("ownterm:")
+        && let Some((provider, model)) = rest.split_once('/')
+    {
+        let preset = ownterm_provider::find_preset(provider)
+            .with_context(|| format!("unknown provider '{provider}'"))?;
+        let api_key = ownterm_provider::resolve_provider_env_key(preset.id, None)
+            .map(|(_, value)| value)
+            .or_else(|| stored_keys.get(preset.id).cloned());
+        let resolved = ownterm_provider::resolve(&ownterm_provider::ProviderInputs {
+            provider: Some(preset.id.to_owned()),
+            base_url: None,
+            model: Some(model.to_owned()),
+            api_key,
+            api_key_env: None,
+        })?;
+        return Ok(Some(LiveAttempt {
+            provider_id: resolved.provider_id,
+            protocol: resolved.protocol,
+            endpoint: resolved.endpoint,
+            model: resolved.model,
+            api_key: resolved.api_key,
+            reason: String::new(),
+            announce: false,
+        }));
+    }
+    if let Some(config) = OpenAiCompatibleConfig::from_exact_custom_endpoint(params) {
+        return Ok(Some(LiveAttempt {
+            provider_id: config.provider_id,
+            protocol: config.protocol,
+            endpoint: config.endpoint,
+            model: config.model,
+            api_key: config.api_key,
+            reason: String::new(),
+            announce: false,
+        }));
+    }
+    Ok(None)
+}
+
+fn attempt_from_available_byok_keys(
+    stored_keys: &HashMap<String, String>,
+) -> anyhow::Result<Option<LiveAttempt>> {
+    const FALLBACK_ORDER: &[(&str, &str)] = &[
+        ("anthropic", "claude-sonnet-4-6"),
+        ("openai", "gpt-4o"),
+        ("gemini", "gemini-2.5-flash"),
+        ("openrouter", "openai/gpt-4o-mini"),
+        ("xai", "grok-3"),
+        ("groq", "llama-3.3-70b-versatile"),
+        ("deepseek", "deepseek-chat"),
+        ("mistral", "mistral-large-latest"),
+    ];
+    for (provider_id, default_model) in FALLBACK_ORDER {
+        let api_key = ownterm_provider::resolve_provider_env_key(provider_id, None)
+            .map(|(_, value)| value)
+            .or_else(|| stored_keys.get(*provider_id).cloned());
+        let Some(api_key) = api_key else {
+            continue;
+        };
+        let resolved = ownterm_provider::resolve(&ownterm_provider::ProviderInputs {
+            provider: Some((*provider_id).to_owned()),
+            base_url: None,
+            model: Some((*default_model).to_owned()),
+            api_key: Some(api_key),
+            api_key_env: None,
+        })?;
+        return Ok(Some(LiveAttempt {
+            provider_id: resolved.provider_id,
+            protocol: resolved.protocol,
+            endpoint: resolved.endpoint,
+            model: resolved.model,
+            api_key: resolved.api_key,
+            reason: String::new(),
+            announce: false,
+        }));
+    }
+    Ok(None)
+}
+
 fn live_attempts(params: &RequestParams, prompt: &str) -> anyhow::Result<Vec<LiveAttempt>> {
     let stored_keys = unified_stored_keys(params);
+    if let Some(explicit) = attempt_from_explicit_picker_selection(params, &stored_keys)? {
+        return Ok(vec![explicit]);
+    }
     match ownterm_provider::choose_model_with_keys(prompt, &stored_keys)? {
         Some(ownterm_provider::ModelChoice::Explicit(endpoint)) => Ok(vec![LiveAttempt {
+            provider_id: endpoint.provider_id,
+            protocol: endpoint.protocol,
             endpoint: endpoint.endpoint,
             model: endpoint.model,
             api_key: endpoint.api_key,
@@ -237,6 +345,8 @@ fn live_attempts(params: &RequestParams, prompt: &str) -> anyhow::Result<Vec<Liv
         Some(ownterm_provider::ModelChoice::Routed(attempts)) => Ok(attempts
             .into_iter()
             .map(|attempt| LiveAttempt {
+                provider_id: attempt.provider,
+                protocol: attempt.protocol,
                 endpoint: attempt.endpoint,
                 model: attempt.model,
                 api_key: attempt.api_key,
@@ -245,18 +355,23 @@ fn live_attempts(params: &RequestParams, prompt: &str) -> anyhow::Result<Vec<Liv
             })
             .collect()),
         None => {
-            let config = OpenAiCompatibleConfig::from_custom_endpoint(params).ok_or_else(|| {
-                anyhow!(
-                    "Configure a provider in Settings → Agent → Local provider, or set OWNTERM_BASE_URL and OWNTERM_MODEL"
-                )
-            })?;
-            Ok(vec![LiveAttempt {
-                endpoint: config.endpoint,
-                model: config.model,
-                api_key: config.api_key,
-                reason: String::new(),
-                announce: false,
-            }])
+            if let Some(config) = OpenAiCompatibleConfig::from_custom_endpoint(params) {
+                return Ok(vec![LiveAttempt {
+                    provider_id: config.provider_id,
+                    protocol: config.protocol,
+                    endpoint: config.endpoint,
+                    model: config.model,
+                    api_key: config.api_key,
+                    reason: String::new(),
+                    announce: false,
+                }]);
+            }
+            if let Some(byok) = attempt_from_available_byok_keys(&stored_keys)? {
+                return Ok(vec![byok]);
+            }
+            Err(anyhow!(
+                "Configure a provider in Settings → Agent → Model provider, or set OWNTERM_BASE_URL and OWNTERM_MODEL"
+            ))
         }
     }
 }
@@ -621,19 +736,30 @@ fn stream_turn_with_mcp(
             let spec = &attempts[attempt_at];
             pending_tool_calls.clear();
             finish_reason = None;
-            let request = ChatCompletionsRequest {
-                model: spec.model.clone(),
-                messages: messages.clone(),
-                tools: if send_tools { tools.clone() } else { Vec::new() },
-                tool_choice: None,
-                stream: true,
+            let active_tools = if send_tools {
+                tools.as_slice()
+            } else {
+                &[]
             };
-            let mut builder = client.post(spec.endpoint.clone()).json(&request);
-            if let Some(ref api_key) = spec.api_key {
-                builder = builder.bearer_auth(api_key);
+            let request_body = build_protocol_request_body(
+                spec.protocol,
+                &spec.model,
+                &messages,
+                active_tools,
+            );
+            let mut builder = client.post(spec.endpoint.clone()).json(&request_body);
+            for (header_name, header_value) in ownterm_provider::request_headers_for(
+                &spec.provider_id,
+                spec.protocol,
+                &spec.endpoint,
+                spec.api_key.as_deref(),
+            ) {
+                builder = builder.header(header_name, header_value);
             }
             let mut events = builder.eventsource();
             let mut committed = false;
+            let mut anthropic_state = AnthropicStreamState::default();
+            let mut responses_state = OpenAiResponsesStreamState::default();
 
             loop {
                 let Some(event) = next_or_idle(&mut events, STREAM_IDLE_TIMEOUT).await else {
@@ -661,7 +787,22 @@ fn stream_turn_with_mcp(
                         if data == "[DONE]" {
                             break;
                         }
-                        match parse_streaming_chunk(data) {
+                        let parsed_result = match spec.protocol {
+                            ownterm_provider::ApiProtocol::OpenAiChatCompletions => {
+                                parse_streaming_chunk(data)
+                            }
+                            ownterm_provider::ApiProtocol::AnthropicMessages => {
+                                parse_anthropic_sse_event(&message.event, data, &mut anthropic_state)
+                            }
+                            ownterm_provider::ApiProtocol::OpenAiResponses => {
+                                parse_openai_responses_sse_event(
+                                    &message.event,
+                                    data,
+                                    &mut responses_state,
+                                )
+                            }
+                        };
+                        match parsed_result {
                             Ok(Some(parsed)) => {
                                 if let Some(reason) = parsed.finish_reason {
                                     finish_reason = Some(reason);
@@ -718,7 +859,7 @@ fn stream_turn_with_mcp(
                             && matches!(
                                 &error,
                                 reqwest_eventsource::Error::InvalidStatusCode(status, _)
-                                    if status.as_u16() == 400
+                                    if matches!(status.as_u16(), 400 | 422)
                             )
                         {
                             send_tools = false;
@@ -733,7 +874,7 @@ fn stream_turn_with_mcp(
                             continue 'attempts;
                         }
                         let api_error =
-                            AIApiError::from_stream_error("OwnTermOpenAICompatible", error).await;
+                            AIApiError::from_stream_error("OwnTermModelProvider", error).await;
                         let sanitized = match api_error {
                             AIApiError::ErrorStatus(status, body) => AIApiError::ErrorStatus(
                                 status,
@@ -847,32 +988,59 @@ fn finished_tool_calls_with_mcp(
 }
 
 impl OpenAiCompatibleConfig {
-    fn from_custom_endpoint(params: &RequestParams) -> Option<Self> {
+    fn protocol_from_proto(schema: i32) -> ownterm_provider::ApiProtocol {
+        use warp_multi_agent_api::request::settings::custom_model_providers::CustomEndpointSchema as ProtoSchema;
+        if schema == ProtoSchema::AnthropicMessages as i32 {
+            ownterm_provider::ApiProtocol::AnthropicMessages
+        } else if schema == ProtoSchema::OpenaiResponses as i32 {
+            ownterm_provider::ApiProtocol::OpenAiResponses
+        } else {
+            ownterm_provider::ApiProtocol::OpenAiChatCompletions
+        }
+    }
+
+    fn provider_id_for_protocol(protocol: ownterm_provider::ApiProtocol) -> String {
+        match protocol {
+            ownterm_provider::ApiProtocol::AnthropicMessages => "anthropic-compatible".to_owned(),
+            ownterm_provider::ApiProtocol::OpenAiResponses => "openai-responses".to_owned(),
+            ownterm_provider::ApiProtocol::OpenAiChatCompletions => "compatible".to_owned(),
+        }
+    }
+
+    fn from_exact_custom_endpoint(params: &RequestParams) -> Option<Self> {
         let selected_model = params.model.to_string();
         let providers = params.custom_model_providers.as_ref()?;
-        let openai_providers = || {
-            providers.providers.iter().filter(|provider| {
-                provider.schema
-                    == warp_multi_agent_api::request::settings::custom_model_providers::CustomEndpointSchema::OpenaiChatCompletions
-                        as i32
-            })
-        };
-        let exact = openai_providers().find_map(|provider| {
+        providers.providers.iter().find_map(|provider| {
             let model = provider
                 .models
                 .iter()
                 .find(|model| model.config_key == selected_model)?;
+            let protocol = Self::protocol_from_proto(provider.schema);
             Some(Self {
-                endpoint: chat_completions_url(&provider.base_url).ok()?,
+                provider_id: Self::provider_id_for_protocol(protocol),
+                protocol,
+                endpoint: ownterm_provider::endpoint_url_for_protocol(&provider.base_url, protocol)
+                    .ok()?,
                 model: model.slug.clone(),
                 api_key: (!provider.api_key.trim().is_empty()).then(|| provider.api_key.clone()),
             })
-        });
-        exact.or_else(|| {
-            openai_providers().find_map(|provider| {
+        })
+    }
+
+    fn from_custom_endpoint(params: &RequestParams) -> Option<Self> {
+        Self::from_exact_custom_endpoint(params).or_else(|| {
+            let providers = params.custom_model_providers.as_ref()?;
+            providers.providers.iter().find_map(|provider| {
                 let model = provider.models.first()?;
+                let protocol = Self::protocol_from_proto(provider.schema);
                 Some(Self {
-                    endpoint: chat_completions_url(&provider.base_url).ok()?,
+                    provider_id: Self::provider_id_for_protocol(protocol),
+                    protocol,
+                    endpoint: ownterm_provider::endpoint_url_for_protocol(
+                        &provider.base_url,
+                        protocol,
+                    )
+                    .ok()?,
                     model: model.slug.clone(),
                     api_key: (!provider.api_key.trim().is_empty())
                         .then(|| provider.api_key.clone()),
@@ -1043,8 +1211,28 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
     )
 }
 
+#[cfg(test)]
 fn chat_completions_url(base_url: &str) -> anyhow::Result<Url> {
     ownterm_provider::chat_completions_url(base_url)
+}
+
+fn extract_delta_text(delta: &ChatDelta) -> Option<String> {
+    if let Some(content) = &delta.content {
+        match content {
+            serde_json::Value::String(text) if !text.is_empty() => return Some(text.clone()),
+            serde_json::Value::Array(parts) => {
+                let combined: String = parts
+                    .iter()
+                    .filter_map(|part| part.get("text").and_then(|value| value.as_str()))
+                    .collect();
+                if !combined.is_empty() {
+                    return Some(combined);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn parse_streaming_chunk(data: &str) -> anyhow::Result<Option<ParsedChunk>> {
@@ -1060,7 +1248,17 @@ fn parse_streaming_chunk(data: &str) -> anyhow::Result<Option<ParsedChunk>> {
         Some(choice) => choice,
         None => return Ok(None),
     };
-    let text = choice.delta.content.filter(|s| !s.is_empty());
+    let text = extract_delta_text(&choice.delta);
+    let _has_reasoning = choice
+        .delta
+        .reasoning_content
+        .as_deref()
+        .is_some_and(|s| !s.is_empty())
+        || choice
+            .delta
+            .reasoning
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
     let tool_calls = choice.delta.tool_calls.filter(|t| !t.is_empty());
     let finish_reason = choice.finish_reason.filter(|reason| !reason.is_empty());
     if text.is_none() && tool_calls.is_none() && finish_reason.is_none() {
@@ -1071,6 +1269,574 @@ fn parse_streaming_chunk(data: &str) -> anyhow::Result<Option<ParsedChunk>> {
         tool_calls,
         finish_reason,
     }))
+}
+
+fn build_protocol_request_body(
+    protocol: ownterm_provider::ApiProtocol,
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+) -> serde_json::Value {
+    match protocol {
+        ownterm_provider::ApiProtocol::OpenAiChatCompletions => {
+            serde_json::to_value(ChatCompletionsRequest {
+                model: model.to_owned(),
+                messages: messages.to_vec(),
+                tools: tools.to_vec(),
+                tool_choice: None,
+                stream: true,
+            })
+            .expect("ChatCompletionsRequest serializes")
+        }
+        ownterm_provider::ApiProtocol::AnthropicMessages => {
+            build_anthropic_messages_request(model, messages, tools)
+        }
+        ownterm_provider::ApiProtocol::OpenAiResponses => {
+            build_openai_responses_request(model, messages, tools)
+        }
+    }
+}
+
+/// Converts internal chat history into an Anthropic Messages API request body with top-level
+/// `system`, strict `user`/`assistant` alternation, and native `tool_use` / `tool_result` blocks.
+fn build_anthropic_messages_request(
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+) -> serde_json::Value {
+    let mut system_parts = Vec::new();
+    let mut anthropic_messages: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
+
+    let push_blocks = |target: &mut Vec<(String, Vec<serde_json::Value>)>,
+                       role: &str,
+                       mut blocks: Vec<serde_json::Value>| {
+        if blocks.is_empty() {
+            return;
+        }
+        if let Some((last_role, last_blocks)) = target.last_mut()
+            && last_role == role
+        {
+            last_blocks.append(&mut blocks);
+            return;
+        }
+        target.push((role.to_owned(), blocks));
+    };
+
+    for message in messages {
+        match message.role.as_str() {
+            "system" => {
+                if let Some(content) = message.content.as_deref()
+                    && !content.trim().is_empty()
+                {
+                    system_parts.push(content.trim().to_owned());
+                }
+            }
+            "user" => {
+                if let Some(content) = message.content.as_deref()
+                    && !content.is_empty()
+                {
+                    push_blocks(
+                        &mut anthropic_messages,
+                        "user",
+                        vec![serde_json::json!({ "type": "text", "text": content })],
+                    );
+                }
+            }
+            "assistant" => {
+                let mut blocks = Vec::new();
+                if let Some(content) = message.content.as_deref()
+                    && !content.trim().is_empty()
+                {
+                    blocks.push(serde_json::json!({ "type": "text", "text": content }));
+                }
+                for call in message.tool_calls.iter().flatten() {
+                    let input = serde_json::from_str::<serde_json::Value>(&call.function.arguments)
+                        .ok()
+                        .filter(|value| value.is_object())
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    blocks.push(serde_json::json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.function.name,
+                        "input": input,
+                    }));
+                }
+                push_blocks(&mut anthropic_messages, "assistant", blocks);
+            }
+            "tool" => {
+                if let Some(tool_use_id) = message.tool_call_id.as_deref() {
+                    let content = message.content.as_deref().unwrap_or("");
+                    push_blocks(
+                        &mut anthropic_messages,
+                        "user",
+                        vec![serde_json::json!({
+                            "type": "tool_result",
+                            "tool_use_id": tool_use_id,
+                            "content": content,
+                        })],
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let formatted_messages: Vec<serde_json::Value> = anthropic_messages
+        .into_iter()
+        .map(|(role, content)| serde_json::json!({ "role": role, "content": content }))
+        .collect();
+
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "model".to_owned(),
+        serde_json::Value::String(model.to_owned()),
+    );
+    body.insert(
+        "max_tokens".to_owned(),
+        serde_json::Value::Number(ANTHROPIC_DEFAULT_MAX_TOKENS.into()),
+    );
+    if !system_parts.is_empty() {
+        body.insert(
+            "system".to_owned(),
+            serde_json::Value::String(system_parts.join("\n\n")),
+        );
+    }
+    body.insert(
+        "messages".to_owned(),
+        serde_json::Value::Array(formatted_messages),
+    );
+    if !tools.is_empty() {
+        let anthropic_tools: Vec<serde_json::Value> = tools
+            .iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "name": tool.function.name,
+                    "description": tool.function.description,
+                    "input_schema": tool.function.parameters,
+                })
+            })
+            .collect();
+        body.insert(
+            "tools".to_owned(),
+            serde_json::Value::Array(anthropic_tools),
+        );
+    }
+    body.insert("stream".to_owned(), serde_json::Value::Bool(true));
+    serde_json::Value::Object(body)
+}
+
+#[derive(Default)]
+struct AnthropicStreamState {
+    tool_indices_by_block: HashMap<usize, usize>,
+    next_tool_index: usize,
+}
+
+fn parse_anthropic_sse_event(
+    event_name: &str,
+    data: &str,
+    state: &mut AnthropicStreamState,
+) -> anyhow::Result<Option<ParsedChunk>> {
+    let payload: serde_json::Value =
+        serde_json::from_str(data).context("invalid Anthropic streaming response")?;
+    let event_type = payload
+        .get("type")
+        .and_then(|value| value.as_str())
+        .unwrap_or(event_name);
+
+    match event_type {
+        "error" => {
+            let message = payload
+                .get("error")
+                .and_then(|err| err.get("message"))
+                .and_then(|msg| msg.as_str())
+                .or_else(|| payload.get("message").and_then(|msg| msg.as_str()))
+                .unwrap_or("Anthropic API stream error");
+            Err(anyhow!("{message}"))
+        }
+        "content_block_start" => {
+            let block_index = payload
+                .get("index")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0) as usize;
+            let Some(block) = payload.get("content_block") else {
+                return Ok(None);
+            };
+            match block.get("type").and_then(|value| value.as_str()) {
+                Some("tool_use") => {
+                    let tool_index = state.next_tool_index;
+                    state.next_tool_index += 1;
+                    state.tool_indices_by_block.insert(block_index, tool_index);
+                    let id = block
+                        .get("id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_owned);
+                    let name = block
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_owned);
+                    Ok(Some(ParsedChunk {
+                        text: None,
+                        tool_calls: Some(vec![ChatDeltaToolCall {
+                            index: Some(tool_index),
+                            id,
+                            r#type: Some("function".to_owned()),
+                            function: Some(ChatDeltaFunction {
+                                name,
+                                arguments: None,
+                            }),
+                        }]),
+                        finish_reason: None,
+                    }))
+                }
+                Some("text") => {
+                    let initial = block
+                        .get("text")
+                        .and_then(|value| value.as_str())
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned);
+                    Ok(initial.map(|text| ParsedChunk {
+                        text: Some(text),
+                        tool_calls: None,
+                        finish_reason: None,
+                    }))
+                }
+                _ => Ok(None),
+            }
+        }
+        "content_block_delta" => {
+            let block_index = payload
+                .get("index")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0) as usize;
+            let Some(delta) = payload.get("delta") else {
+                return Ok(None);
+            };
+            match delta.get("type").and_then(|value| value.as_str()) {
+                Some("text_delta") => {
+                    let text = delta
+                        .get("text")
+                        .and_then(|value| value.as_str())
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned);
+                    Ok(text.map(|text| ParsedChunk {
+                        text: Some(text),
+                        tool_calls: None,
+                        finish_reason: None,
+                    }))
+                }
+                Some("input_json_delta") => {
+                    let partial = delta
+                        .get("partial_json")
+                        .and_then(|value| value.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let Some(partial) = partial else {
+                        return Ok(None);
+                    };
+                    let tool_index = state
+                        .tool_indices_by_block
+                        .get(&block_index)
+                        .copied()
+                        .unwrap_or_else(|| state.next_tool_index.saturating_sub(1));
+                    Ok(Some(ParsedChunk {
+                        text: None,
+                        tool_calls: Some(vec![ChatDeltaToolCall {
+                            index: Some(tool_index),
+                            id: None,
+                            r#type: None,
+                            function: Some(ChatDeltaFunction {
+                                name: None,
+                                arguments: Some(partial),
+                            }),
+                        }]),
+                        finish_reason: None,
+                    }))
+                }
+                _ => Ok(None),
+            }
+        }
+        "message_delta" => {
+            let stop_reason = payload
+                .get("delta")
+                .and_then(|delta| delta.get("stop_reason"))
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty())
+                .map(|reason| {
+                    if reason == "max_tokens" {
+                        "length".to_owned()
+                    } else {
+                        reason.to_owned()
+                    }
+                });
+            Ok(stop_reason.map(|reason| ParsedChunk {
+                text: None,
+                tool_calls: None,
+                finish_reason: Some(reason),
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Converts internal chat history into an OpenAI Responses API request body.
+fn build_openai_responses_request(
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+) -> serde_json::Value {
+    let mut instructions = Vec::new();
+    let mut input_items = Vec::new();
+
+    for message in messages {
+        match message.role.as_str() {
+            "system" => {
+                if let Some(content) = message.content.as_deref()
+                    && !content.trim().is_empty()
+                {
+                    instructions.push(content.trim().to_owned());
+                }
+            }
+            "user" => {
+                if let Some(content) = message.content.as_deref()
+                    && !content.is_empty()
+                {
+                    input_items.push(serde_json::json!({
+                        "role": "user",
+                        "content": content,
+                    }));
+                }
+            }
+            "assistant" => {
+                if let Some(content) = message.content.as_deref()
+                    && !content.trim().is_empty()
+                {
+                    input_items.push(serde_json::json!({
+                        "role": "assistant",
+                        "content": content,
+                    }));
+                }
+                for call in message.tool_calls.iter().flatten() {
+                    input_items.push(serde_json::json!({
+                        "type": "function_call",
+                        "call_id": call.id,
+                        "name": call.function.name,
+                        "arguments": call.function.arguments,
+                    }));
+                }
+            }
+            "tool" => {
+                if let Some(call_id) = message.tool_call_id.as_deref() {
+                    input_items.push(serde_json::json!({
+                        "type": "function_call_output",
+                        "call_id": call_id,
+                        "output": message.content.as_deref().unwrap_or(""),
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "model".to_owned(),
+        serde_json::Value::String(model.to_owned()),
+    );
+    if !instructions.is_empty() {
+        body.insert(
+            "instructions".to_owned(),
+            serde_json::Value::String(instructions.join("\n\n")),
+        );
+    }
+    body.insert("input".to_owned(), serde_json::Value::Array(input_items));
+    if !tools.is_empty() {
+        let response_tools: Vec<serde_json::Value> = tools
+            .iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "type": "function",
+                    "name": tool.function.name,
+                    "description": tool.function.description,
+                    "parameters": tool.function.parameters,
+                })
+            })
+            .collect();
+        body.insert("tools".to_owned(), serde_json::Value::Array(response_tools));
+    }
+    body.insert("stream".to_owned(), serde_json::Value::Bool(true));
+    serde_json::Value::Object(body)
+}
+
+#[derive(Default)]
+struct OpenAiResponsesStreamState {
+    tool_indices_by_item_id: HashMap<String, usize>,
+    streamed_args_by_item_id: HashSet<String>,
+    next_tool_index: usize,
+}
+
+fn parse_openai_responses_sse_event(
+    event_name: &str,
+    data: &str,
+    state: &mut OpenAiResponsesStreamState,
+) -> anyhow::Result<Option<ParsedChunk>> {
+    let payload: serde_json::Value =
+        serde_json::from_str(data).context("invalid OpenAI Responses streaming response")?;
+    let event_type = payload
+        .get("type")
+        .and_then(|value| value.as_str())
+        .unwrap_or(event_name);
+
+    match event_type {
+        "error" | "response.failed" => {
+            let message = payload
+                .get("error")
+                .and_then(|err| err.get("message"))
+                .and_then(|msg| msg.as_str())
+                .or_else(|| {
+                    payload
+                        .get("response")
+                        .and_then(|resp| resp.get("error"))
+                        .and_then(|err| err.get("message"))
+                        .and_then(|msg| msg.as_str())
+                })
+                .or_else(|| payload.get("message").and_then(|msg| msg.as_str()))
+                .unwrap_or("OpenAI Responses stream error");
+            Err(anyhow!("{message}"))
+        }
+        "response.output_text.delta" => {
+            let delta = payload
+                .get("delta")
+                .and_then(|value| value.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned);
+            Ok(delta.map(|text| ParsedChunk {
+                text: Some(text),
+                tool_calls: None,
+                finish_reason: None,
+            }))
+        }
+        "response.output_item.added" => {
+            let Some(item) = payload.get("item") else {
+                return Ok(None);
+            };
+            if item.get("type").and_then(|value| value.as_str()) != Some("function_call") {
+                return Ok(None);
+            }
+            let item_id = item
+                .get("id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let call_id = item
+                .get("call_id")
+                .or_else(|| item.get("id"))
+                .and_then(|value| value.as_str())
+                .map(str::to_owned);
+            let name = item
+                .get("name")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned);
+            let tool_index = state.next_tool_index;
+            state.next_tool_index += 1;
+            if !item_id.is_empty() {
+                state.tool_indices_by_item_id.insert(item_id, tool_index);
+            }
+            Ok(Some(ParsedChunk {
+                text: None,
+                tool_calls: Some(vec![ChatDeltaToolCall {
+                    index: Some(tool_index),
+                    id: call_id,
+                    r#type: Some("function".to_owned()),
+                    function: Some(ChatDeltaFunction {
+                        name,
+                        arguments: None,
+                    }),
+                }]),
+                finish_reason: None,
+            }))
+        }
+        "response.function_call_arguments.delta" => {
+            let delta = payload
+                .get("delta")
+                .and_then(|value| value.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned);
+            let Some(delta) = delta else {
+                return Ok(None);
+            };
+            let item_id = payload
+                .get("item_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if !item_id.is_empty() {
+                state.streamed_args_by_item_id.insert(item_id.to_owned());
+            }
+            let tool_index = state
+                .tool_indices_by_item_id
+                .get(item_id)
+                .copied()
+                .unwrap_or_else(|| state.next_tool_index.saturating_sub(1));
+            Ok(Some(ParsedChunk {
+                text: None,
+                tool_calls: Some(vec![ChatDeltaToolCall {
+                    index: Some(tool_index),
+                    id: None,
+                    r#type: None,
+                    function: Some(ChatDeltaFunction {
+                        name: None,
+                        arguments: Some(delta),
+                    }),
+                }]),
+                finish_reason: None,
+            }))
+        }
+        "response.function_call_arguments.done" => {
+            let item_id = payload
+                .get("item_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if !item_id.is_empty() && state.streamed_args_by_item_id.contains(item_id) {
+                return Ok(None);
+            }
+            let arguments = payload
+                .get("arguments")
+                .and_then(|value| value.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned);
+            let Some(arguments) = arguments else {
+                return Ok(None);
+            };
+            let tool_index = state
+                .tool_indices_by_item_id
+                .get(item_id)
+                .copied()
+                .unwrap_or_else(|| state.next_tool_index.saturating_sub(1));
+            Ok(Some(ParsedChunk {
+                text: None,
+                tool_calls: Some(vec![ChatDeltaToolCall {
+                    index: Some(tool_index),
+                    id: None,
+                    r#type: None,
+                    function: Some(ChatDeltaFunction {
+                        name: None,
+                        arguments: Some(arguments),
+                    }),
+                }]),
+                finish_reason: None,
+            }))
+        }
+        "response.incomplete" => Ok(Some(ParsedChunk {
+            text: None,
+            tool_calls: None,
+            finish_reason: Some("length".to_owned()),
+        })),
+        "response.completed" => Ok(Some(ParsedChunk {
+            text: None,
+            tool_calls: None,
+            finish_reason: Some("stop".to_owned()),
+        })),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]

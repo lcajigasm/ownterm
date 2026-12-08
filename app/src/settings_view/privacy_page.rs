@@ -64,10 +64,16 @@ const FONT_SIZE: f32 = 12.;
 
 const SAFE_MODE_TITLE: &str = "Secret redaction";
 static SAFE_MODE_DESCRIPTION: LazyLock<&'static str> = LazyLock::new(|| {
-    "When this setting is enabled, Warp will scan blocks, the contents of \
-        Warp Drive objects, and Oz prompts for potential sensitive \
-        information and prevent saving or sending this data to any \
-        servers. You can customize this list via regexes."
+    if ChannelState::channel() == Channel::Oss {
+        "When this setting is enabled, OwnTerm scans terminal blocks and agent prompts for \
+         potentially sensitive secrets before sending requests to external model providers. \
+         You can customize this list via regexes."
+    } else {
+        "When this setting is enabled, Warp will scan blocks, the contents of \
+         Warp Drive objects, and Oz prompts for potential sensitive \
+         information and prevent saving or sending this data to any \
+         servers. You can customize this list via regexes."
+    }
 });
 const USER_SECRET_REGEX_TITLE: &str = "Custom secret redaction";
 const USER_SECRET_REGEX_DESCRIPTION: &str = "Use regex to define additional secrets or data you'd like to redact. This will take effect \
@@ -1773,62 +1779,62 @@ impl SettingsWidget for NetworkLogWidget {
         _app: &AppContext,
     ) -> Box<dyn Element> {
         let ui_builder = appearance.ui_builder();
-        Flex::column()
-            .with_child(render_body_item::<PrivacyPageAction>(
-                "Network log console".into(),
-                None,
-                // Not rendering a setting, so no need to show local only icon state.
-                LocalOnlyIconState::Hidden,
-                ToggleState::Enabled,
-                appearance,
-                Empty::new().finish(),
-                None,
-            ))
-            .with_child(
-                ui_builder
-                    .paragraph(
-                        "We've built a native console that allows you to view all communications \
-                        from Warp to external servers to ensure you feel comfortable that your \
-                        work is always kept safe."
-                            .to_owned(),
-                    )
-                    .with_style(UiComponentStyles {
-                        font_color: Some(
-                            appearance
-                                .theme()
-                                .sub_text_color(appearance.theme().surface_2())
-                                .into_solid(),
-                        ),
-                        margin: Some(
-                            Coords::default()
-                                .top(styles::DESCRIPTION_NEGATIVE_MARGIN_OFFSET)
-                                .bottom(styles::DESCRIPTION_LINE_MARGIN_BOTTOM),
-                        ),
-                        ..Default::default()
-                    })
-                    .build()
-                    .finish(),
-            )
-            .with_child(
-                Align::new(
+        let description = if ChannelState::channel() == Channel::Oss {
+            "Inspect all outbound network requests made by OwnTerm to verify that your data \
+             stays local and only reaches providers you explicitly configure."
+        } else {
+            "We've built a native console that allows you to view all communications \
+            from Warp to external servers to ensure you feel comfortable that your \
+            work is always kept safe."
+        };
+        Container::new(
+            Flex::column()
+                .with_child(render_sub_header(appearance, "Network log console", None))
+                .with_child(
                     ui_builder
-                        .link(
-                            "View network logging".to_owned(),
-                            None,
-                            Some(Box::new(|ctx| {
-                                ctx.dispatch_typed_action(PrivacyPageAction::LaunchNetworkLogging);
-                            })),
-                            self.link_mouse_state.clone(),
-                        )
-                        .soft_wrap(false)
+                        .paragraph(description.to_owned())
+                        .with_style(UiComponentStyles {
+                            font_color: Some(
+                                appearance
+                                    .theme()
+                                    .sub_text_color(appearance.theme().surface_2())
+                                    .into_solid(),
+                            ),
+                            margin: Some(
+                                Coords::default()
+                                    .top(styles::DESCRIPTION_NEGATIVE_MARGIN_OFFSET)
+                                    .bottom(styles::DESCRIPTION_LINE_MARGIN_BOTTOM),
+                            ),
+                            ..Default::default()
+                        })
                         .build()
-                        .with_margin_bottom(styles::DESCRIPTION_MARGIN_BOTTOM)
                         .finish(),
                 )
-                .left()
+                .with_child(
+                    Align::new(
+                        ui_builder
+                            .link(
+                                "View network logging".to_owned(),
+                                None,
+                                Some(Box::new(|ctx| {
+                                    ctx.dispatch_typed_action(
+                                        PrivacyPageAction::LaunchNetworkLogging,
+                                    );
+                                })),
+                                self.link_mouse_state.clone(),
+                            )
+                            .soft_wrap(false)
+                            .build()
+                            .with_margin_bottom(styles::DESCRIPTION_MARGIN_BOTTOM)
+                            .finish(),
+                    )
+                    .left()
+                    .finish(),
+                )
                 .finish(),
-            )
-            .finish()
+        )
+        .with_margin_top(16.)
+        .finish()
     }
 }
 

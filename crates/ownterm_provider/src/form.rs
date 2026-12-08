@@ -73,6 +73,7 @@ pub fn provider_form_to_text(form: &ProviderForm) -> Result<String, String> {
             || val.starts_with("sk_")
             || val.starts_with("xai-")
             || val.starts_with("gsk_")
+            || val.starts_with("aiza")
     }) {
         return Err("The provider file must not contain an API key.".to_owned());
     }

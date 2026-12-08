@@ -378,6 +378,9 @@ fn oss_nav_drops_cloud_screens_and_empty_umbrellas() {
     assert!(!oss_settings_section_visible(SettingsSection::Account));
     assert!(oss_settings_section_visible(SettingsSection::WarpAgent));
     assert!(oss_settings_section_visible(SettingsSection::Privacy));
+    assert!(!oss_settings_section_visible(
+        SettingsSection::BillingAndUsage
+    ));
 }
 
 /// Mutably flips an umbrella's `expanded` flag at `nav_index`.

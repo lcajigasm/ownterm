@@ -83,6 +83,7 @@ pub struct Candidate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
     pub provider: String,
+    pub protocol: crate::ApiProtocol,
     pub model: String,
     pub endpoint: Url,
     pub api_key: Option<String>,
@@ -254,18 +255,14 @@ pub fn normalize_pin(text: &str) -> Result<Option<(String, String)>, String> {
     }
     let models = catalog_models();
     if let Some((provider, model)) = text.split_once('/')
-        && find_preset(provider).is_some()
+        && let Some(preset) = find_preset(provider)
     {
-        let provider = find_preset(provider)
-            .map(|preset| preset.id)
-            .unwrap_or(provider);
-        if models
-            .iter()
-            .any(|entry| entry.provider == provider && entry.id == model)
-        {
-            return Ok(Some((provider.to_owned(), model.to_owned())));
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(format!("Choose a model after {}/.", preset.id));
         }
-        return Err(format!("Unknown model {provider}/{model}."));
+        crate::validate_provider_token("model", model).map_err(|err| err.to_string())?;
+        return Ok(Some((preset.id.to_owned(), model.to_owned())));
     }
     let matches: Vec<_> = models.iter().filter(|entry| entry.id == text).collect();
     match matches.as_slice() {
@@ -631,7 +628,16 @@ fn pinned_attempt(
     let candidate = catalog_models()
         .iter()
         .find(|entry| entry.provider == provider && entry.id == model)
-        .context("pinned model left the catalog")?;
+        .map(to_candidate)
+        .unwrap_or_else(|| Candidate {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            input_micros: 0,
+            output_micros: 0,
+            price_exact: false,
+            quality: 3,
+            context_tokens: 128_000,
+        });
     let configured = configured_model().ok().flatten();
     let configured_base_url = configured.as_ref().and_then(|cfg| {
         cfg.base_url
@@ -639,7 +645,7 @@ fn pinned_attempt(
             .map(|url| (cfg.provider.as_str(), url))
     });
     attempt_for(
-        &to_candidate(candidate),
+        &candidate,
         format!("Session pin: {provider}/{model}. Auto is not choosing."),
         configured_base_url,
         stored_keys,
@@ -679,6 +685,7 @@ fn attempt_for(
     })?;
     Ok(Attempt {
         provider: candidate.provider.clone(),
+        protocol: endpoint.protocol,
         model: candidate.model.clone(),
         endpoint: endpoint.endpoint,
         api_key,
@@ -709,6 +716,13 @@ fn key_for(
     if let Some(value) = nonempty_env(&provider_env) {
         return Some(value);
     }
+    if let Some(preset) = find_preset(provider) {
+        for name in preset.standard_env_vars {
+            if let Some(value) = nonempty_env(name) {
+                return Some(value);
+            }
+        }
+    }
     if let Some(file) = read_provider_file().ok().flatten()
         && file
             .provider
@@ -735,8 +749,8 @@ fn configured_key(
     api_key_env: Option<&str>,
     stored_keys: &HashMap<String, String>,
 ) -> Option<String> {
-    nonempty_env(api_key_env.unwrap_or(ENV_API_KEY))
-        .or_else(|| nonempty_env(&crate::provider_api_key_env(provider)))
+    crate::resolve_provider_env_key(provider, api_key_env)
+        .map(|(_, value)| value)
         .or_else(|| stored_key(provider, stored_keys))
 }
 

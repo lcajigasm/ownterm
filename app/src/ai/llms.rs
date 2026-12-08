@@ -2,11 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use ai::api_keys::{
-    ApiKeyManager, ApiKeyManagerEvent, ChatGPTConnectionStatus, CustomEndpoint, CustomEndpointModel,
+    ApiKeyManager, ApiKeyManagerEvent, ChatGPTConnectionStatus, CustomEndpoint,
+    CustomEndpointModel, allow_local_custom_endpoints, is_local_custom_endpoint_url,
 };
 pub use ai::{LLMId, LLMProvider};
 use parking_lot::FairMutex;
 use serde::{Deserialize, Serialize, de};
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_core::ui::Icon;
 use warp_errors::report_error;
@@ -876,7 +878,7 @@ impl LLMPreferences {
         }
 
         let base_llm_for_terminal_view = HashMap::new();
-        let custom_llms = build_custom_llm_infos(ApiKeyManager::as_ref(ctx).custom_endpoints());
+        let custom_llms = build_all_custom_llm_infos(ctx);
 
         let mut me = Self {
             agent_mode_models_unavailable: HashMap::new(),
@@ -999,10 +1001,27 @@ impl LLMPreferences {
         available: &'a AvailableLLMs,
         app: &'a AppContext,
     ) -> &'a LLMInfo {
+        if ChannelState::channel() == Channel::Oss
+            && let Some(configured) = self.ownterm_configured_default_llm(app)
+        {
+            return configured;
+        }
         available
             .usable_default_llm_info(app)
             .or_else(|| self.custom_llm_choices(app).next())
             .unwrap_or_else(|| available.default_llm_info())
+    }
+
+    fn ownterm_configured_default_llm(&self, app: &AppContext) -> Option<&LLMInfo> {
+        let path = ownterm_provider::default_provider_file_path().ok()?;
+        let form = ownterm_provider::load_provider_form(&path).ok().flatten()?;
+        let model = form.model.trim();
+        if model.is_empty() || model.eq_ignore_ascii_case(ownterm_provider::AUTO_MODEL) {
+            return None;
+        }
+        let target_id = LLMId::from(format!("ownterm:{}/{}", form.provider, model));
+        self.custom_llm_choices(app)
+            .find(|info| info.id == target_id)
     }
 
     /// Resolves `id` against `available` (a feature's server-provided model
@@ -1407,7 +1426,8 @@ impl LLMPreferences {
     }
 
     fn custom_inference_enabled(app: &AppContext) -> bool {
-        UserWorkspaces::as_ref(app).is_byo_endpoint_enabled_for_any_team(app)
+        allow_local_custom_endpoints()
+            || UserWorkspaces::as_ref(app).is_byo_endpoint_enabled_for_any_team(app)
     }
 
     /// Resolves a custom model router by its `config_key`/`LLMId`.
@@ -1570,7 +1590,13 @@ impl LLMPreferences {
     /// with synthetic `LLMInfo`s. Called on every `ApiKeyManagerEvent::KeysUpdated`, so adds,
     /// edits, and removals all propagate immediately.
     fn rebuild_custom_llms(&mut self, app: &AppContext) {
-        self.custom_llms = build_custom_llm_infos(ApiKeyManager::as_ref(app).custom_endpoints());
+        self.custom_llms = build_all_custom_llm_infos(app);
+    }
+
+    pub fn refresh_ownterm_models(&mut self, ctx: &mut ModelContext<Self>) {
+        self.rebuild_custom_llms(ctx);
+        ctx.emit(LLMPreferencesEvent::UpdatedAvailableLLMs);
+        ctx.emit(LLMPreferencesEvent::UpdatedActiveAgentModeLLM);
     }
 
     fn sanitize_disabled_custom_model_preferences(&mut self, ctx: &mut ModelContext<Self>) {
@@ -2374,10 +2400,118 @@ fn get_new_agent_mode_choices(
 ///
 /// Endpoints with empty URL or API key, and models with empty name or config_key, are
 /// skipped — they shouldn't surface in the picker until the user finishes configuring them.
+fn build_all_custom_llm_infos(app: &AppContext) -> Vec<LLMInfo> {
+    let mut infos = build_custom_llm_infos(ApiKeyManager::as_ref(app).custom_endpoints());
+    if allow_local_custom_endpoints() {
+        infos.extend(build_ownterm_llm_infos(app));
+    }
+    infos
+}
+
+fn build_ownterm_llm_infos(app: &AppContext) -> Vec<LLMInfo> {
+    let mut infos = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let keychain_keys =
+        crate::settings_view::ownterm_provider_form::load_ownterm_provider_keys(app);
+    let manager_keys = ApiKeyManager::as_ref(app).keys();
+
+    let mut push_model = |provider_id: &str, model_id: &str, label_override: Option<String>| {
+        let model_id = model_id.trim();
+        if model_id.is_empty() || model_id.eq_ignore_ascii_case(ownterm_provider::AUTO_MODEL) {
+            return;
+        }
+        let id = format!("ownterm:{provider_id}/{model_id}");
+        if !seen_ids.insert(id.clone()) {
+            return;
+        }
+        let preset_name = ownterm_provider::find_preset(provider_id)
+            .map(|preset| preset.display_name)
+            .unwrap_or(provider_id);
+        let display_name = label_override.unwrap_or_else(|| format!("{model_id} ({preset_name})"));
+        let llm_provider = match provider_id {
+            "anthropic" | "anthropic-compatible" => LLMProvider::Anthropic,
+            "openai" | "openai-responses" | "azure" => LLMProvider::OpenAI,
+            "gemini" | "google" => LLMProvider::Google,
+            "xai" => LLMProvider::Xai,
+            _ => LLMProvider::Unknown,
+        };
+        infos.push(LLMInfo {
+            display_name: display_name.clone(),
+            base_model_name: display_name,
+            id: id.into(),
+            reasoning_level: None,
+            usage_metadata: LLMUsageMetadata {
+                request_multiplier: 1,
+                credit_multiplier: None,
+            },
+            description: Some(format!("OwnTerm · {preset_name}")),
+            disable_reason: None,
+            vision_supported: true,
+            spec: None,
+            provider: llm_provider,
+            host_configs: HashMap::new(),
+            discount_percentage: None,
+            context_window: LLMContextWindow::default(),
+        });
+    };
+
+    if let Ok(path) = ownterm_provider::default_provider_file_path()
+        && let Ok(Some(form)) = ownterm_provider::load_provider_form(&path)
+    {
+        push_model(&form.provider, &form.model, None);
+    }
+
+    let has_key = |provider_id: &str| -> bool {
+        if keychain_keys
+            .get(provider_id)
+            .is_some_and(|key| !key.trim().is_empty())
+        {
+            return true;
+        }
+        if ownterm_provider::resolve_provider_env_key(provider_id, None).is_some() {
+            return true;
+        }
+        match provider_id {
+            "anthropic" => manager_keys
+                .anthropic
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
+            "openai" => manager_keys
+                .openai
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
+            "gemini" => manager_keys
+                .google
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
+            "openrouter" => manager_keys
+                .open_router
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
+            _ => false,
+        }
+    };
+
+    for preset in ownterm_provider::presets() {
+        if !preset.requires_api_key || has_key(preset.id) {
+            for model in ownterm_provider::suggested_models(preset.id) {
+                push_model(preset.id, model, None);
+            }
+        }
+    }
+
+    infos
+}
+
 fn build_custom_llm_infos(endpoints: &[CustomEndpoint]) -> Vec<LLMInfo> {
+    let allow_keyless_local = allow_local_custom_endpoints();
     endpoints
         .iter()
-        .filter(|ep| !ep.url.trim().is_empty() && !ep.api_key.is_empty())
+        .filter(|ep| {
+            !ep.url.trim().is_empty()
+                && (!ep.api_key.is_empty()
+                    || (allow_keyless_local && is_local_custom_endpoint_url(&ep.url)))
+        })
         .flat_map(|endpoint| {
             endpoint
                 .models

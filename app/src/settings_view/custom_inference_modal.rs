@@ -1,4 +1,7 @@
-use ::ai::api_keys::{CustomEndpoint, CustomEndpointSchema, validate_custom_endpoint_url};
+use ::ai::api_keys::{
+    CustomEndpoint, CustomEndpointSchema, allow_local_custom_endpoints,
+    is_local_custom_endpoint_url, validate_custom_endpoint_url, validate_local_custom_endpoint_url,
+};
 use warp_editor::editor::NavigationKey;
 use warpui::elements::{
     Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container,
@@ -151,7 +154,12 @@ impl CustomEndpointModal {
                 ..Default::default()
             };
             let mut editor = EditorView::single_line(options, ctx);
-            editor.set_placeholder_text("Please include 'https://'", ctx);
+            let url_placeholder = if allow_local_custom_endpoints() {
+                "https://api.anthropic.com/v1 or http://127.0.0.1:11434/v1"
+            } else {
+                "Please include 'https://'"
+            };
+            editor.set_placeholder_text(url_placeholder, ctx);
             if let Some(ep) = endpoint {
                 editor.set_buffer_text(&ep.url, ctx);
             }
@@ -172,7 +180,12 @@ impl CustomEndpointModal {
                 ..Default::default()
             };
             let mut editor = EditorView::single_line(options, ctx);
-            editor.set_placeholder_text("e.g., sk-...", ctx);
+            let key_placeholder = if allow_local_custom_endpoints() {
+                "sk-..., sk-ant-..., or empty for local servers"
+            } else {
+                "e.g., sk-..."
+            };
+            editor.set_placeholder_text(key_placeholder, ctx);
             if let Some(ep) = endpoint {
                 editor.set_buffer_text(&ep.api_key, ctx);
             }
@@ -1079,13 +1092,18 @@ fn validate_url(url: &str) -> Result<(), &'static str> {
     if url.trim().is_empty() {
         return Ok(());
     }
-    validate_custom_endpoint_url(url)
+    if allow_local_custom_endpoints() {
+        validate_local_custom_endpoint_url(url)
+    } else {
+        validate_custom_endpoint_url(url)
+    }
 }
 
 fn is_endpoint_form_valid(name: &str, url: &str, api_key: &str, has_models: bool) -> bool {
+    let key_optional = allow_local_custom_endpoints() && is_local_custom_endpoint_url(url);
     !name.trim().is_empty()
         && !url.trim().is_empty()
-        && !api_key.trim().is_empty()
+        && (key_optional || !api_key.trim().is_empty())
         && has_models
         && validate_url(url).is_ok()
 }

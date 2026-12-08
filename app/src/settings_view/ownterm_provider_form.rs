@@ -1,27 +1,39 @@
 //! OSS Settings form that writes `~/.ownterm/provider.env`.
 //!
-//! `provider.env` never stores an API key. When a key is entered here, it is saved in the
-//! operating system's secure storage (macOS Keychain) so the desktop app works even when
+//! `provider.env` never stores an API key. When a key or Claude token is entered here, it is saved
+//! in the operating system's secure storage (macOS Keychain) so the desktop app works even when
 //! launched from Finder or the Dock without shell environment variables.
 
 use std::collections::HashMap;
 
-use ownterm_provider::{ProviderForm, model_choices};
-use warpui::elements::{ChildView, ConstrainedBox, Container, Flex, ParentElement, Text};
+use ai::api_keys::ApiKeyManager;
+use ownterm_provider::{ApiProtocol, ProviderForm, model_choices};
+use warp_core::ui::theme::color::internal_colors;
+use warpui::elements::{
+    Border, ChildView, Container, CornerRadius, CrossAxisAlignment, Flex, MainAxisSize,
+    ParentElement, Radius, Shrinkable, Stack, Text,
+};
+use warpui::fonts::{Properties, Weight};
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 use warpui_extras::secure_storage::AppContextExt as _;
 
-use crate::appearance::Appearance;
+use crate::ai::llms::LLMPreferences;
+use crate::appearance::{Appearance, AppearanceEvent};
 use crate::editor::{EditorView, SingleLineEditorOptions, TextOptions};
+use crate::ui_components::blended_colors;
 use crate::view_components::action_button::{
     ActionButton, ButtonSize, PrimaryTheme, SecondaryTheme,
 };
+use crate::view_components::dropdown::DropdownEvent;
 use crate::view_components::{Dropdown, DropdownItem};
 
 const OWNTERM_PROVIDER_KEYS_STORAGE_KEY: &str = "OwnTermProviderApiKeys";
+const FIELD_LABEL_FONT_SIZE: f32 = 12.;
+const HELPER_TEXT_FONT_SIZE: f32 = 12.;
+const DROPDOWN_MAX_WIDTH: f32 = 340.;
 
 pub(crate) fn load_ownterm_provider_keys(app: &AppContext) -> HashMap<String, String> {
     let Ok(raw) = app
@@ -39,7 +51,10 @@ fn save_ownterm_provider_key(
     ctx: &AppContext,
 ) -> Result<(), String> {
     let mut keys = load_ownterm_provider_keys(ctx);
-    keys.insert(provider.to_ascii_lowercase(), api_key.trim().to_owned());
+    let canonical = ownterm_provider::find_preset(provider)
+        .map(|preset| preset.id.to_owned())
+        .unwrap_or_else(|| provider.to_ascii_lowercase());
+    keys.insert(canonical, api_key.trim().to_owned());
     let serialized = serde_json::to_string(&keys).map_err(|err| err.to_string())?;
     ctx.secure_storage()
         .write_value_with_owner_only_fallback(OWNTERM_PROVIDER_KEYS_STORAGE_KEY, &serialized)
@@ -48,6 +63,10 @@ fn save_ownterm_provider_key(
 
 fn remove_ownterm_provider_key(provider: &str, ctx: &AppContext) -> Result<(), String> {
     let mut keys = load_ownterm_provider_keys(ctx);
+    let canonical = ownterm_provider::find_preset(provider)
+        .map(|preset| preset.id.to_owned())
+        .unwrap_or_else(|| provider.to_ascii_lowercase());
+    keys.remove(&canonical);
     keys.remove(&provider.to_ascii_lowercase());
     if keys.is_empty() {
         let _ = ctx
@@ -67,6 +86,7 @@ pub(crate) enum OwnTermProviderAction {
     SelectModel(String),
     SelectCustomModel,
     FetchModels,
+    TestConnection,
     ClearKeychainKey,
     Save,
 }
@@ -84,6 +104,7 @@ pub(crate) struct OwnTermProviderFormView {
     api_key_editor: ViewHandle<EditorView>,
     api_key_env_editor: ViewHandle<EditorView>,
     fetch_models_button: ViewHandle<ActionButton>,
+    test_connection_button: ViewHandle<ActionButton>,
     clear_key_button: ViewHandle<ActionButton>,
     save_button: ViewHandle<ActionButton>,
     session_editor: ViewHandle<EditorView>,
@@ -117,7 +138,9 @@ impl OwnTermProviderFormView {
             let provider = provider.clone();
             move |ctx| {
                 let mut dropdown = Dropdown::new(ctx);
-                dropdown.set_top_bar_max_width(280.);
+                dropdown.set_top_bar_max_width(DROPDOWN_MAX_WIDTH);
+                dropdown.set_render_popup_externally(true, ctx);
+                dropdown.set_match_menu_width_to_top_bar(true, ctx);
                 let mut selected = 0;
                 let items: Vec<_> = ownterm_provider::presets()
                     .iter()
@@ -137,6 +160,9 @@ impl OwnTermProviderFormView {
                 dropdown
             }
         });
+        ctx.subscribe_to_view(&provider_dropdown, |_, _, event, ctx| match event {
+            DropdownEvent::ToggleExpanded | DropdownEvent::Close => ctx.notify(),
+        });
 
         let model = form.model.clone();
         let model_dropdown = ctx.add_typed_action_view({
@@ -144,27 +170,37 @@ impl OwnTermProviderFormView {
             let model = model.clone();
             move |ctx| {
                 let mut dropdown = Dropdown::new(ctx);
-                dropdown.set_top_bar_max_width(280.);
+                dropdown.set_top_bar_max_width(DROPDOWN_MAX_WIDTH);
+                dropdown.set_render_popup_externally(true, ctx);
+                dropdown.set_match_menu_width_to_top_bar(true, ctx);
                 let (items, selected) = model_dropdown_items(&provider, &model, &[]);
                 dropdown.set_items(items, ctx);
                 dropdown.set_selected_by_index(selected, ctx);
                 dropdown
             }
         });
+        ctx.subscribe_to_view(&model_dropdown, |_, _, event, ctx| match event {
+            DropdownEvent::ToggleExpanded | DropdownEvent::Close => ctx.notify(),
+        });
 
-        let model_editor = single_line_editor("Model id", &form.model, false, ctx);
-        let base_url_editor =
-            single_line_editor("https://example.com/v1", &displayed_base_url, false, ctx);
+        let model_editor = single_line_editor(
+            "e.g. claude-sonnet-4-6, gpt-4o, llama3.3",
+            &form.model,
+            false,
+            ctx,
+        );
+        let base_url_editor = single_line_editor(
+            base_url_placeholder(&provider),
+            &displayed_base_url,
+            false,
+            ctx,
+        );
         let stored_keys = load_ownterm_provider_keys(ctx);
         let has_keychain_key = stored_keys
             .get(&provider.to_ascii_lowercase())
             .is_some_and(|key| !key.trim().is_empty());
         let api_key_editor = single_line_editor(
-            if has_keychain_key {
-                "Saved in Keychain (enter a new key to replace)"
-            } else {
-                "Optional: paste API key to save in Keychain"
-            },
+            api_key_placeholder(&provider, has_keychain_key),
             "",
             true,
             ctx,
@@ -178,12 +214,27 @@ impl OwnTermProviderFormView {
             &session_pin,
             &stored_keys,
         );
-        let session_editor = single_line_editor("provider/model", &session_pin, false, ctx);
+        let session_editor =
+            single_line_editor("e.g. anthropic/claude-sonnet-4-6", &session_pin, false, ctx);
+
+        ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, event, ctx| {
+            if let AppearanceEvent::ThemeChanged = event {
+                me.update_editor_text_colors(ctx);
+            }
+        });
+
         let fetch_models_button = ctx.add_typed_action_view(|_| {
             ActionButton::new("Fetch models", SecondaryTheme)
                 .with_size(ButtonSize::Small)
                 .on_click(|ctx| {
                     ctx.dispatch_typed_action(OwnTermProviderAction::FetchModels);
+                })
+        });
+        let test_connection_button = ctx.add_typed_action_view(|_| {
+            ActionButton::new("Test connection", SecondaryTheme)
+                .with_size(ButtonSize::Small)
+                .on_click(|ctx| {
+                    ctx.dispatch_typed_action(OwnTermProviderAction::TestConnection);
                 })
         });
         let clear_key_button = ctx.add_typed_action_view(|_| {
@@ -209,6 +260,7 @@ impl OwnTermProviderFormView {
             api_key_editor,
             api_key_env_editor,
             fetch_models_button,
+            test_connection_button,
             clear_key_button,
             save_button,
             session_editor,
@@ -223,19 +275,37 @@ impl OwnTermProviderFormView {
         }
     }
 
+    fn update_editor_text_colors(&self, ctx: &mut ViewContext<Self>) {
+        let text_colors = super::editor_text_colors(Appearance::as_ref(ctx));
+        for editor in [
+            &self.model_editor,
+            &self.base_url_editor,
+            &self.api_key_editor,
+            &self.api_key_env_editor,
+            &self.session_editor,
+        ] {
+            let colors = text_colors.clone();
+            editor.update(ctx, move |editor, ctx| {
+                editor.set_text_colors(colors, ctx);
+            });
+        }
+    }
+
     fn retarget_base_url(&self, next_provider: &str, ctx: &mut ViewContext<Self>) {
         let previous = ownterm_provider::find_preset(&self.provider)
             .and_then(|preset| preset.default_base_url)
             .unwrap_or("");
         let current = self.base_url_editor.as_ref(ctx).buffer_text(ctx);
-        if current.trim().is_empty() || current.trim() == previous {
-            let next = ownterm_provider::find_preset(next_provider)
-                .and_then(|preset| preset.default_base_url)
-                .unwrap_or("");
-            self.base_url_editor.update(ctx, |editor, ctx| {
+        let placeholder = base_url_placeholder(next_provider);
+        self.base_url_editor.update(ctx, |editor, ctx| {
+            editor.set_placeholder_text(placeholder, ctx);
+            if current.trim().is_empty() || current.trim() == previous {
+                let next = ownterm_provider::find_preset(next_provider)
+                    .and_then(|preset| preset.default_base_url)
+                    .unwrap_or("");
                 editor.set_buffer_text(next, ctx);
-            });
-        }
+            }
+        });
     }
 
     fn sync_model_dropdown(&mut self, ctx: &mut ViewContext<Self>) {
@@ -251,6 +321,108 @@ impl OwnTermProviderFormView {
             dropdown.set_selected_by_index(selected, ctx);
         });
     }
+
+    fn resolved_key_for_provider(&self, app: &AppContext) -> Option<(String, String)> {
+        let env_name = self.api_key_env_editor.as_ref(app).buffer_text(app);
+        let env_name = env_name.trim();
+        if let Some((var_name, value)) = ownterm_provider::resolve_provider_env_key(
+            &self.provider,
+            (!env_name.is_empty()).then_some(env_name),
+        ) {
+            return Some((format!("env:{var_name}"), value));
+        }
+        let entered = self.api_key_editor.as_ref(app).buffer_text(app);
+        let entered = entered.trim();
+        if !entered.is_empty() {
+            return Some(("form".to_owned(), entered.to_owned()));
+        }
+        let canonical = ownterm_provider::find_preset(&self.provider)
+            .map(|preset| preset.id)
+            .unwrap_or(self.provider.as_str());
+        if let Some(value) = load_ownterm_provider_keys(app)
+            .get(canonical)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            return Some(("Keychain".to_owned(), value));
+        }
+        let manager_keys = ApiKeyManager::as_ref(app).keys();
+        let fallback = match canonical {
+            "anthropic" => manager_keys.anthropic.as_deref(),
+            "openai" => manager_keys.openai.as_deref(),
+            "gemini" => manager_keys.google.as_deref(),
+            "openrouter" => manager_keys.open_router.as_deref(),
+            _ => None,
+        };
+        fallback
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(|value| ("Custom Inference".to_owned(), value))
+    }
+
+    fn render_status_badges(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let preset = ownterm_provider::find_preset(&self.provider);
+        let protocol = preset
+            .map(|preset| preset.protocol)
+            .unwrap_or(ApiProtocol::OpenAiChatCompletions);
+        let is_local = preset.is_some_and(|preset| preset.is_local);
+
+        let protocol_badge = status_pill(
+            appearance,
+            protocol.display_name(),
+            internal_colors::fg_overlay_1(theme),
+            theme.sub_text_color(theme.surface_1()).into_solid(),
+        );
+
+        let (cred_label, cred_ok) = match self.resolved_key_for_provider(app) {
+            Some((source, value)) if source.starts_with("env:") => {
+                let var = source.trim_start_matches("env:");
+                if protocol == ApiProtocol::AnthropicMessages
+                    && ownterm_provider::is_claude_oauth_token(&value)
+                {
+                    (format!("Claude OAuth token ({var})"), true)
+                } else {
+                    (format!("Detected in {var}"), true)
+                }
+            }
+            Some((source, value)) => {
+                if protocol == ApiProtocol::AnthropicMessages
+                    && ownterm_provider::is_claude_oauth_token(&value)
+                {
+                    (format!("Claude OAuth token ({source})"), true)
+                } else {
+                    (format!("API key ready ({source})"), true)
+                }
+            }
+            None if is_local || !preset.is_some_and(|p| p.requires_api_key) => {
+                ("Local / no API key required".to_owned(), true)
+            }
+            None => ("API key / token required".to_owned(), false),
+        };
+
+        let cred_badge = status_pill(
+            appearance,
+            &cred_label,
+            internal_colors::fg_overlay_1(theme),
+            if cred_ok {
+                theme.accent().into_solid()
+            } else {
+                theme.ui_warning_color()
+            },
+        );
+
+        Container::new(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_child(protocol_badge)
+                .with_child(cred_badge)
+                .finish(),
+        )
+        .with_margin_bottom(14.)
+        .finish()
+    }
 }
 
 impl Entity for OwnTermProviderFormView {
@@ -264,68 +436,168 @@ impl View for OwnTermProviderFormView {
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
-        let mut column = Flex::column();
-        column.add_child(field_label(appearance, "Provider"));
-        column.add_child(ChildView::new(&self.provider_dropdown).finish());
-        column.add_child(field_label(appearance, "Model"));
-        let mut model_row = Flex::row();
-        model_row.add_child(ChildView::new(&self.model_dropdown).finish());
-        model_row.add_child(
-            Container::new(ChildView::new(&self.fetch_models_button).finish())
-                .with_margin_left(8.)
-                .finish(),
+        let theme = appearance.theme();
+        let preset = ownterm_provider::find_preset(&self.provider);
+        let is_anthropic = matches!(
+            preset.map(|p| p.protocol),
+            Some(ApiProtocol::AnthropicMessages)
         );
-        column.add_child(model_row.finish());
+        let is_local = preset.is_some_and(|p| p.is_local);
+
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(14.);
+
+        column.add_child(self.render_status_badges(appearance, app));
+
+        // Provider
+        column.add_child(field_group(
+            appearance,
+            "Provider",
+            Some(
+                "Choose an external cloud provider (Anthropic Claude, OpenAI, Google Gemini, OpenRouter, xAI, Groq, DeepSeek, Mistral, Azure) or a local server (Ollama, LM Studio, llama.cpp, vLLM, MLX).",
+            ),
+            ChildView::new(&self.provider_dropdown).finish(),
+        ));
+
+        // Model + Fetch models
+        let model_row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.)
+            .with_child(ChildView::new(&self.model_dropdown).finish())
+            .with_child(ChildView::new(&self.fetch_models_button).finish())
+            .finish();
+        column.add_child(field_group(
+            appearance,
+            "Model",
+            Some(&self.auto_line),
+            model_row,
+        ));
+
         if self.custom_model {
-            column.add_child(field_label(appearance, "Custom model id"));
-            column.add_child(text_field(appearance, &self.model_editor));
+            column.add_child(field_group(
+                appearance,
+                "Custom model ID",
+                Some("Exact model slug expected by the provider (e.g. claude-sonnet-4-6, gpt-4.1, qwen3:8b)."),
+                text_field(appearance, &self.model_editor),
+            ));
         }
-        column.add_child(notice_line(appearance, &self.auto_line, false));
-        column.add_child(field_label(
+
+        // Base URL
+        let base_url_hint = if self.provider == "azure" {
+            "Full Azure deployment URL including ?api-version=... (or https://<resource>.openai.azure.com/openai/v1)."
+        } else if is_local {
+            "Localhost or private LAN HTTP URL (e.g. http://127.0.0.1:11434/v1 or http://192.168.1.50:11434/v1)."
+        } else {
+            "Leave at the default or point to any compatible HTTPS proxy / gateway."
+        };
+        column.add_child(field_group(
             appearance,
-            "Session model. Empty follows the default. Auto clears the pin.",
+            "Base URL",
+            Some(base_url_hint),
+            text_field(appearance, &self.base_url_editor),
         ));
-        column.add_child(text_field(appearance, &self.session_editor));
-        column.add_child(field_label(appearance, "Base URL"));
-        column.add_child(text_field(appearance, &self.base_url_editor));
-        column.add_child(field_label(appearance, "API key (stored in Keychain)"));
-        column.add_child(field_label(
-            appearance,
+
+        // API key / Claude token
+        let api_key_label = if is_anthropic {
+            "API key or Claude token (stored in Keychain)"
+        } else if is_local {
+            "API key (optional for local servers)"
+        } else {
+            "API key (stored in Keychain)"
+        };
+        let api_key_hint = if is_anthropic {
             if self.has_keychain_key {
-                "Keychain key is saved for this provider. Never written to provider.env."
+                "Keychain token saved for this provider. Supports Anthropic API keys (sk-ant-api...) and Claude OAuth / setup tokens (sk-ant-oat...). Never written to provider.env."
             } else {
-                "Optional for desktop launches without shell env. Never written to provider.env."
-            },
-        ));
-        column.add_child(text_field(appearance, &self.api_key_editor));
-        column.add_child(field_label(appearance, "API key environment variable"));
-        column.add_child(field_label(
+                "Paste an Anthropic API key (sk-ant-api...) or a Claude OAuth / setup token (sk-ant-oat...). Stored in Keychain, never written to provider.env."
+            }
+        } else if is_local {
+            "Optional. Only needed if your local or LAN server requires a Bearer token."
+        } else if self.has_keychain_key {
+            "Keychain key is saved for this provider. Enter a new value to replace it. Never written to provider.env."
+        } else {
+            "Saved in OS Keychain so OwnTerm works from Finder/Dock without shell environment variables. Never written to provider.env."
+        };
+        column.add_child(field_group(
             appearance,
-            "Overrides Keychain when set in the environment. The file stores only this name.",
+            api_key_label,
+            Some(api_key_hint),
+            text_field(appearance, &self.api_key_editor),
         ));
-        column.add_child(text_field(appearance, &self.api_key_env_editor));
-        let mut actions_row = Flex::row();
+
+        // API key environment variable
+        let env_hint = preset
+            .filter(|p| !p.standard_env_vars.is_empty())
+            .map(|p| {
+                format!(
+                    "Overrides Keychain when set. Standard variables also detected automatically: {}.",
+                    p.standard_env_vars.join(", ")
+                )
+            })
+            .unwrap_or_else(|| {
+                "Overrides Keychain when set in the environment. provider.env stores only this variable name."
+                    .to_owned()
+            });
+        column.add_child(field_group(
+            appearance,
+            "API key environment variable",
+            Some(&env_hint),
+            text_field(appearance, &self.api_key_env_editor),
+        ));
+
+        // Session pin
+        column.add_child(field_group(
+            appearance,
+            "Session model override (optional)",
+            Some("Pin a specific provider/model for this session (e.g. anthropic/claude-sonnet-4-6). Leave empty to follow the default above."),
+            text_field(appearance, &self.session_editor),
+        ));
+
+        // Actions row
+        let mut actions_row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(10.);
         actions_row.add_child(ChildView::new(&self.save_button).finish());
+        actions_row.add_child(ChildView::new(&self.test_connection_button).finish());
         if self.has_keychain_key {
-            actions_row.add_child(
-                Container::new(ChildView::new(&self.clear_key_button).finish())
-                    .with_margin_left(8.)
-                    .finish(),
-            );
+            actions_row.add_child(ChildView::new(&self.clear_key_button).finish());
         }
         column.add_child(
             Container::new(actions_row.finish())
-                .with_margin_top(12.)
+                .with_margin_top(4.)
                 .finish(),
         );
+
         if let Some(notice) = &self.notice {
             let (text, error) = match notice {
                 FormNotice::Saved(text) => (text.as_str(), false),
                 FormNotice::Error(text) => (text.as_str(), true),
             };
-            column.add_child(notice_line(appearance, text, error));
+            column.add_child(notice_banner(appearance, text, error));
         }
-        column.finish()
+
+        let card = Container::new(column.finish())
+            .with_uniform_padding(20.)
+            .with_background(theme.surface_1())
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+            .with_margin_bottom(16.)
+            .finish();
+
+        // Render dropdown popups at the outermost Stack level so they paint above sibling fields.
+        let mut outer_stack = Stack::new().with_child(card);
+        if let Some((popup, positioning)) =
+            self.provider_dropdown.as_ref(app).render_menu_as_overlay()
+        {
+            outer_stack.add_positioned_overlay_child(popup, positioning);
+        }
+        if let Some((popup, positioning)) = self.model_dropdown.as_ref(app).render_menu_as_overlay()
+        {
+            outer_stack.add_positioned_overlay_child(popup, positioning);
+        }
+        outer_stack.finish()
     }
 }
 
@@ -372,14 +644,20 @@ impl TypedActionView for OwnTermProviderFormView {
                 self.notice = None;
             }
             OwnTermProviderAction::FetchModels => {
-                self.fetch_models(ctx);
+                self.fetch_models(false, ctx);
+            }
+            OwnTermProviderAction::TestConnection => {
+                self.fetch_models(true, ctx);
             }
             OwnTermProviderAction::ClearKeychainKey => {
                 match remove_ownterm_provider_key(&self.provider, ctx) {
                     Ok(()) => {
                         self.refresh_keychain_state(ctx);
+                        LLMPreferences::handle(ctx).update(ctx, |prefs, ctx| {
+                            prefs.refresh_ownterm_models(ctx);
+                        });
                         self.notice = Some(FormNotice::Saved(format!(
-                            "Removed Keychain API key for {}.",
+                            "Removed Keychain credential for {}.",
                             self.provider
                         )));
                     }
@@ -436,13 +714,20 @@ impl OwnTermProviderFormView {
                     self.refresh_keychain_state(ctx);
                 }
                 self.model = form.model.trim().to_owned();
+                LLMPreferences::handle(ctx).update(ctx, |prefs, ctx| {
+                    prefs.refresh_ownterm_models(ctx);
+                });
                 let env_name = form.api_key_env.trim();
                 let key_note = if !entered_key.is_empty() {
-                    "API key saved in Keychain (never written to provider.env)."
+                    if ownterm_provider::is_claude_oauth_token(&entered_key) {
+                        "Claude OAuth token saved in Keychain (never written to provider.env)."
+                    } else {
+                        "API key saved in Keychain (never written to provider.env)."
+                    }
                 } else if self.has_keychain_key {
-                    "Using Keychain API key (or env override)."
+                    "Using Keychain credential (or environment override)."
                 } else {
-                    "The API key stays in the environment variable."
+                    "Credentials stay in environment variables or Keychain."
                 };
                 self.notice = Some(FormNotice::Saved(format!(
                     "Saved {}. {key_note} ({env_name})",
@@ -454,21 +739,20 @@ impl OwnTermProviderFormView {
     }
 
     fn refresh_keychain_state(&mut self, ctx: &mut ViewContext<Self>) {
+        let canonical = ownterm_provider::find_preset(&self.provider)
+            .map(|preset| preset.id)
+            .unwrap_or(self.provider.as_str());
         self.has_keychain_key = load_ownterm_provider_keys(ctx)
-            .get(&self.provider.to_ascii_lowercase())
+            .get(canonical)
             .is_some_and(|key| !key.trim().is_empty());
-        let placeholder = if self.has_keychain_key {
-            "Saved in Keychain (enter a new key to replace)"
-        } else {
-            "Optional: paste API key to save in Keychain"
-        };
+        let placeholder = api_key_placeholder(&self.provider, self.has_keychain_key);
         self.api_key_editor.update(ctx, |editor, ctx| {
             editor.set_buffer_text("", ctx);
             editor.set_placeholder_text(placeholder, ctx);
         });
     }
 
-    fn fetch_models(&mut self, ctx: &mut ViewContext<Self>) {
+    fn fetch_models(&mut self, test_only: bool, ctx: &mut ViewContext<Self>) {
         let base_url = self.base_url_editor.as_ref(ctx).buffer_text(ctx);
         let base_url_opt = (!base_url.trim().is_empty()).then_some(base_url.trim());
         let url = match ownterm_provider::models_list_url_for_provider(&self.provider, base_url_opt)
@@ -479,49 +763,48 @@ impl OwnTermProviderFormView {
                 return;
             }
         };
-        let env_name = self.api_key_env_editor.as_ref(ctx).buffer_text(ctx);
-        let env_name = env_name.trim();
-        let env_key = if env_name.is_empty() {
-            std::env::var(ownterm_provider::ENV_API_KEY).ok()
-        } else {
-            std::env::var(env_name).ok()
-        }
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            std::env::var(ownterm_provider::provider_api_key_env(&self.provider))
-                .ok()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-        });
-        let entered_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
-        let api_key = env_key
-            .or_else(|| (!entered_key.trim().is_empty()).then(|| entered_key.trim().to_owned()))
-            .or_else(|| {
-                load_ownterm_provider_keys(ctx)
-                    .get(&self.provider.to_ascii_lowercase())
-                    .map(|value| value.trim().to_owned())
-                    .filter(|value| !value.is_empty())
-            });
+        let preset = ownterm_provider::find_preset(&self.provider);
+        let protocol = preset
+            .map(|preset| preset.protocol)
+            .unwrap_or(ApiProtocol::OpenAiChatCompletions);
+        let api_key = self.resolved_key_for_provider(ctx).map(|(_, value)| value);
+        let headers = ownterm_provider::request_headers_for(
+            &self.provider,
+            protocol,
+            &url,
+            api_key.as_deref(),
+        );
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         let generation = self.fetch_generation;
         let expected_provider = self.provider.clone();
-        self.notice = Some(FormNotice::Saved(format!("Fetching {url}...")));
+        self.notice = Some(FormNotice::Saved(if test_only {
+            format!("Testing connection to {url}...")
+        } else {
+            format!("Fetching models from {url}...")
+        }));
         let url_for_notice = url.clone();
         let _ = ctx.spawn(
             async move {
                 let client = http_client::Client::new_external();
                 let mut req = client.get(url.clone());
-                if let Some(key) = api_key {
-                    req = req.bearer_auth(key);
+                for (name, value) in headers {
+                    req = req.header(name, value);
                 }
                 let response = req
                     .timeout(std::time::Duration::from_secs(10))
                     .send()
                     .await
                     .map_err(|err| format!("Couldn't reach {url}: {err}"))?;
-                if !response.status().is_success() {
-                    return Err(format!("{url} returned HTTP {}", response.status()));
+                let status = response.status();
+                if !status.is_success() {
+                    let body = response.text().await.unwrap_or_default();
+                    let detail = body.trim();
+                    return if detail.is_empty() {
+                        Err(format!("{url} returned HTTP {status}"))
+                    } else {
+                        let snippet: String = detail.chars().take(180).collect();
+                        Err(format!("{url} returned HTTP {status}: {snippet}"))
+                    };
                 }
                 let body = response
                     .text()
@@ -536,13 +819,14 @@ impl OwnTermProviderFormView {
                 match result {
                     Ok(ids) if ids.is_empty() => {
                         view.notice = Some(FormNotice::Error(format!(
-                            "{url_for_notice} returned no models."
+                            "Connected to {url_for_notice}, but it returned no models."
                         )));
                     }
                     Ok(ids) => {
                         let count = ids.len();
                         view.fetched_models = ids;
-                        if view.model != ownterm_provider::AUTO_MODEL
+                        if !test_only
+                            && view.model != ownterm_provider::AUTO_MODEL
                             && !view.fetched_models.iter().any(|id| id == &view.model)
                             && let Some(first) = view.fetched_models.first()
                         {
@@ -550,9 +834,13 @@ impl OwnTermProviderFormView {
                             view.custom_model = false;
                         }
                         view.sync_model_dropdown(ctx);
-                        view.notice = Some(FormNotice::Saved(format!(
-                            "Loaded {count} model(s) from {url_for_notice}."
-                        )));
+                        view.notice = Some(FormNotice::Saved(if test_only {
+                            format!(
+                                "Connection verified ({url_for_notice}): {count} model(s) available."
+                            )
+                        } else {
+                            format!("Loaded {count} model(s) from {url_for_notice}.")
+                        }));
                     }
                     Err(message) => {
                         view.notice = Some(FormNotice::Error(message));
@@ -586,6 +874,38 @@ fn loaded_form() -> (ProviderForm, Option<FormNotice>) {
     }
 }
 
+fn base_url_placeholder(provider: &str) -> &'static str {
+    match ownterm_provider::find_preset(provider).map(|preset| preset.id) {
+        Some("anthropic") | Some("anthropic-compatible") => "https://api.anthropic.com/v1",
+        Some("azure") => {
+            "https://<resource>.openai.azure.com/openai/deployments/<name>/chat/completions?api-version=2024-10-21"
+        }
+        Some("ollama") => "http://127.0.0.1:11434/v1",
+        Some("lmstudio") => "http://127.0.0.1:1234/v1",
+        _ => "https://api.example.com/v1 or http://127.0.0.1:11434/v1",
+    }
+}
+
+fn api_key_placeholder(provider: &str, has_keychain_key: bool) -> &'static str {
+    let is_anthropic = matches!(
+        ownterm_provider::find_preset(provider).map(|preset| preset.protocol),
+        Some(ApiProtocol::AnthropicMessages)
+    );
+    if has_keychain_key {
+        if is_anthropic {
+            "Saved in Keychain (paste a new sk-ant-api... or sk-ant-oat... token to replace)"
+        } else {
+            "Saved in Keychain (enter a new key to replace)"
+        }
+    } else if is_anthropic {
+        "Paste sk-ant-api... key or sk-ant-oat... Claude OAuth token"
+    } else if ownterm_provider::find_preset(provider).is_some_and(|preset| preset.is_local) {
+        "Optional for local servers"
+    } else {
+        "Paste API key to save in Keychain"
+    }
+}
+
 fn model_dropdown_items(
     provider: &str,
     model: &str,
@@ -600,7 +920,7 @@ fn model_dropdown_items(
         fetched.to_vec()
     };
     let mut items = vec![DropdownItem::new(
-        "Auto",
+        "Auto (local cost router)",
         OwnTermProviderAction::SelectModel(ownterm_provider::AUTO_MODEL.to_owned()),
     )];
     items.extend(
@@ -609,7 +929,7 @@ fn model_dropdown_items(
         }),
     );
     items.push(DropdownItem::new(
-        "Custom",
+        "Custom model ID…",
         OwnTermProviderAction::SelectCustomModel,
     ));
     let selected = if model == ownterm_provider::AUTO_MODEL {
@@ -632,10 +952,16 @@ fn single_line_editor(
 ) -> ViewHandle<EditorView> {
     let placeholder = placeholder.to_owned();
     let text = text.to_owned();
+    let appearance = Appearance::as_ref(ctx);
+    let font_family = appearance.ui_font_family();
+    let text_colors = super::editor_text_colors(appearance);
     ctx.add_typed_action_view(move |ctx| {
-        let appearance = Appearance::handle(ctx);
         let options = SingleLineEditorOptions {
-            text: TextOptions::ui_font_size(appearance.as_ref(ctx)),
+            text: TextOptions {
+                font_family_override: Some(font_family),
+                text_colors_override: Some(text_colors.clone()),
+                ..TextOptions::ui_font_size(Appearance::as_ref(ctx))
+            },
             is_password,
             ..Default::default()
         };
@@ -648,20 +974,41 @@ fn single_line_editor(
     })
 }
 
-fn field_label(appearance: &Appearance, label: &'static str) -> Box<dyn Element> {
-    Container::new(
-        Text::new_inline(label, appearance.ui_font_family(), 13.)
-            .with_color(
-                appearance
-                    .theme()
-                    .sub_text_color(appearance.theme().surface_2())
-                    .into_solid(),
+fn field_group(
+    appearance: &Appearance,
+    label: &str,
+    helper: Option<&str>,
+    control: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let mut group = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_spacing(6.)
+        .with_child(
+            Text::new_inline(
+                label.to_owned(),
+                appearance.ui_font_family(),
+                FIELD_LABEL_FONT_SIZE,
             )
+            .with_style(Properties::default().weight(Weight::Medium))
+            .with_color(theme.active_ui_text_color().into())
             .finish(),
-    )
-    .with_margin_top(8.)
-    .with_margin_bottom(4.)
-    .finish()
+        );
+    if let Some(helper) = helper
+        && !helper.trim().is_empty()
+    {
+        group.add_child(
+            Text::new(
+                helper.to_owned(),
+                appearance.ui_font_family(),
+                HELPER_TEXT_FONT_SIZE,
+            )
+            .with_color(blended_colors::text_sub(theme, theme.surface_1()))
+            .finish(),
+        );
+    }
+    group.add_child(control);
+    group.finish()
 }
 
 fn text_field(appearance: &Appearance, editor: &ViewHandle<EditorView>) -> Box<dyn Element> {
@@ -670,10 +1017,12 @@ fn text_field(appearance: &Appearance, editor: &ViewHandle<EditorView>) -> Box<d
         .ui_builder()
         .text_input(editor.clone())
         .with_style(UiComponentStyles {
-            height: Some(30.),
-            padding: Some(Coords::uniform(7.)),
-            margin: Some(Coords::default().bottom(4.)),
-            font_size: Some(appearance.ui_font_size()),
+            padding: Some(Coords {
+                top: 10.,
+                bottom: 10.,
+                left: 12.,
+                right: 12.,
+            }),
             background: Some(theme.surface_2().into()),
             ..Default::default()
         })
@@ -681,24 +1030,52 @@ fn text_field(appearance: &Appearance, editor: &ViewHandle<EditorView>) -> Box<d
         .finish()
 }
 
-fn notice_line(appearance: &Appearance, text: &str, error: bool) -> Box<dyn Element> {
-    let color = if error {
-        appearance.theme().ui_warning_color()
+fn status_pill(
+    appearance: &Appearance,
+    label: &str,
+    background: warp_core::ui::theme::Fill,
+    text_color: pathfinder_color::ColorU,
+) -> Box<dyn Element> {
+    Container::new(
+        Text::new_inline(label.to_owned(), appearance.ui_font_family(), 11.)
+            .with_style(Properties::default().weight(Weight::Medium))
+            .with_color(text_color)
+            .finish(),
+    )
+    .with_horizontal_padding(10.)
+    .with_vertical_padding(4.)
+    .with_background(background)
+    .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
+    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(12.)))
+    .finish()
+}
+
+fn notice_banner(appearance: &Appearance, text: &str, error: bool) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let text_color = if error {
+        theme.ui_warning_color()
     } else {
-        appearance
-            .theme()
-            .sub_text_color(appearance.theme().surface_2())
-            .into_solid()
+        theme.active_ui_text_color().into()
     };
-    ConstrainedBox::new(
-        Container::new(
-            Text::new_inline(text.to_owned(), appearance.ui_font_family(), 13.)
-                .with_color(color)
+    let border_fill = if error {
+        theme.ui_warning_color().into()
+    } else {
+        theme.outline()
+    };
+    Container::new(
+        Shrinkable::new(
+            1.,
+            Text::new(text.to_owned(), appearance.ui_font_family(), 12.)
+                .with_color(text_color)
                 .finish(),
         )
-        .with_margin_top(8.)
         .finish(),
     )
-    .with_max_width(420.)
+    .with_horizontal_padding(12.)
+    .with_vertical_padding(10.)
+    .with_background(internal_colors::fg_overlay_1(theme))
+    .with_border(Border::all(1.).with_border_fill(border_fill))
+    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+    .with_margin_top(4.)
     .finish()
 }
