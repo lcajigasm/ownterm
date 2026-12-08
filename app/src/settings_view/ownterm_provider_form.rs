@@ -160,8 +160,19 @@ impl OwnTermProviderFormView {
                 dropdown
             }
         });
-        ctx.subscribe_to_view(&provider_dropdown, |_, _, event, ctx| match event {
-            DropdownEvent::ToggleExpanded | DropdownEvent::Close => ctx.notify(),
+        ctx.subscribe_to_view(&provider_dropdown, |me, dropdown, event, ctx| match event {
+            DropdownEvent::ToggleExpanded => ctx.notify(),
+            DropdownEvent::Close => {
+                // External dropdown popups do not bubble item actions through Dropdown, so
+                // apply the selected provider directly when the popup closes.
+                if let Some(OwnTermProviderAction::SelectProvider(provider)) =
+                    dropdown.as_ref(ctx).selected_action()
+                    && provider != me.provider
+                {
+                    me.handle_action(&OwnTermProviderAction::SelectProvider(provider), ctx);
+                }
+                ctx.notify();
+            }
         });
 
         let model = form.model.clone();
@@ -179,8 +190,27 @@ impl OwnTermProviderFormView {
                 dropdown
             }
         });
-        ctx.subscribe_to_view(&model_dropdown, |_, _, event, ctx| match event {
-            DropdownEvent::ToggleExpanded | DropdownEvent::Close => ctx.notify(),
+        ctx.subscribe_to_view(&model_dropdown, |me, dropdown, event, ctx| match event {
+            DropdownEvent::ToggleExpanded => ctx.notify(),
+            DropdownEvent::Close => {
+                if let Some(action) = dropdown.as_ref(ctx).selected_action() {
+                    let changed = match &action {
+                        OwnTermProviderAction::SelectModel(model) => {
+                            me.custom_model || model != &me.model
+                        }
+                        OwnTermProviderAction::SelectCustomModel => !me.custom_model,
+                        OwnTermProviderAction::SelectProvider(_)
+                        | OwnTermProviderAction::FetchModels
+                        | OwnTermProviderAction::TestConnection
+                        | OwnTermProviderAction::ClearKeychainKey
+                        | OwnTermProviderAction::Save => false,
+                    };
+                    if changed {
+                        me.handle_action(&action, ctx);
+                    }
+                }
+                ctx.notify();
+            }
         });
 
         let model_editor = single_line_editor(
@@ -612,11 +642,14 @@ impl TypedActionView for OwnTermProviderFormView {
                 self.fetched_models.clear();
                 let choices = model_choices(&self.provider);
                 if self.model != ownterm_provider::AUTO_MODEL
-                    && !self.custom_model
+                    && (!self.custom_model || self.model.trim().is_empty())
                     && !choices.iter().any(|id| *id == self.model)
                 {
                     match choices.first() {
-                        Some(first) => self.model = (*first).to_owned(),
+                        Some(first) => {
+                            self.model = (*first).to_owned();
+                            self.custom_model = false;
+                        }
                         None => {
                             self.model.clear();
                             self.custom_model = true;
@@ -625,11 +658,13 @@ impl TypedActionView for OwnTermProviderFormView {
                 }
                 self.sync_model_dropdown(ctx);
                 self.refresh_keychain_state(ctx);
+                self.refresh_auto_line(ctx);
                 self.notice = None;
             }
             OwnTermProviderAction::SelectModel(model) => {
                 self.model = model.clone();
                 self.custom_model = false;
+                self.refresh_auto_line(ctx);
                 self.notice = None;
             }
             OwnTermProviderAction::SelectCustomModel => {
@@ -641,6 +676,7 @@ impl TypedActionView for OwnTermProviderFormView {
                 } else {
                     trimmed.to_owned()
                 };
+                self.refresh_auto_line(ctx);
                 self.notice = None;
             }
             OwnTermProviderAction::FetchModels => {
