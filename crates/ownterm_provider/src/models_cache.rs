@@ -49,7 +49,10 @@ impl ModelsCacheFile {
                 Value::Array(ids.iter().cloned().map(Value::String).collect()),
             );
         }
-        Value::Object(Map::from_iter([("providers".to_owned(), Value::Object(providers))]))
+        Value::Object(Map::from_iter([(
+            "providers".to_owned(),
+            Value::Object(providers),
+        )]))
     }
 }
 
@@ -187,10 +190,7 @@ mod tests {
 
         assert_eq!(
             cached_models_at(&path, "anthropic"),
-            vec![
-                "claude-sonnet-5-5".to_owned(),
-                "claude-opus-5-5".to_owned()
-            ]
+            vec!["claude-sonnet-5-5".to_owned(), "claude-opus-5-5".to_owned()]
         );
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
