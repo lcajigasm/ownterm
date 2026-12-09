@@ -54,7 +54,7 @@ OwnTerm publishes prebuilt releases for macOS (Apple Silicon and Intel), Linux (
 
 ### Homebrew
 
-The tap [`lcajigasm/homebrew-tap`](https://github.com/lcajigasm/homebrew-tap) installs the macOS disk image. The cask checksums `ownterm-macos-universal.dmg`.
+The tap [`lcajigasm/homebrew-tap`](https://github.com/lcajigasm/homebrew-tap) installs the macOS disk image. The cask checksums `ownterm-macos-universal.dmg` and rejects a bump unless `OwnTerm.app` inside it has a stapled Apple notary ticket.
 
 ```bash
 brew install lcajigasm/tap/ownterm
@@ -62,7 +62,7 @@ brew install lcajigasm/tap/ownterm
 
 ### macOS disk image
 
-Download [ownterm-macos-universal.dmg](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-macos-universal.dmg) from the latest release. Open it and move **OwnTerm.app** to Applications. The app is a universal binary (Apple Silicon and Intel) and uses the OwnTerm icon. It is not code-signed. macOS may ask you to allow it in Privacy & Security the first time.
+Download [ownterm-macos-universal.dmg](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-macos-universal.dmg) from the latest release. Open it and move **OwnTerm.app** to Applications. The app is a universal binary (Apple Silicon and Intel) and uses the OwnTerm icon. Releases are Developer ID signed, notarized, and stapled on both `OwnTerm.app` and the DMG, so Gatekeeper accepts them after brew or a Finder copy. The Homebrew tap refuses a cask bump unless the released `.app` has that stapled ticket.
 
 If a release cannot combine the two Mac builds, it publishes `ownterm-macos-arm64.dmg` and `ownterm-macos-x86_64.dmg` instead. The `.tar.gz` archives stay on every release for Homebrew and for the installer script.
 
@@ -163,7 +163,7 @@ Desktop app, from the fixed bindings in the client:
 
 ## Roadmap
 
-[docs/ROADMAP.md](docs/ROADMAP.md) is the gap list against the upstream client. Keychain API keys, live `/models` discovery, local MCP tool calling, agent hooks, and Mermaid diagram scroll & zoom are in place. Next items are optional native Anthropic/Google adapters and code signing/notarization for macOS. The icon in this repository is OwnTerm's, not Warp's.
+[docs/ROADMAP.md](docs/ROADMAP.md) is the gap list against the upstream client. Keychain API keys, live `/models` discovery, local MCP tool calling, agent hooks, Mermaid diagram scroll & zoom, and Developer ID signing/notarization (ticket stapled on `OwnTerm.app` and the DMG) are in place. Next items are optional native Anthropic/Google adapters. The icon in this repository is OwnTerm's, not Warp's.
 
 ## Contributing
 

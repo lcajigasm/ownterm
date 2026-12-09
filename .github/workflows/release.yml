@@ -187,9 +187,10 @@ jobs:
     name: Package and publish
     needs: build
     if: github.ref_type == 'tag' || inputs.tag != ''
-    # hdiutil and lipo exist only on macOS.
+    # hdiutil and lipo exist only on macOS. Notarizes OwnTerm.app and then the
+    # DMG (two notarytool --wait rounds), so keep headroom beyond one submission.
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: write
     env:

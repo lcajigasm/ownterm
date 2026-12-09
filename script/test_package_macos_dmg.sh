@@ -45,10 +45,67 @@ validate_version "0.5.1"
   ditto() { fail "notarize_app archived without MACOS_SIGN_IDENTITY"; }
   xcrun() { fail "notarize ran without MACOS_SIGN_IDENTITY"; }
   spctl() { fail "spctl ran without MACOS_SIGN_IDENTITY"; }
+  syspolicy_check() { fail "syspolicy_check ran without MACOS_SIGN_IDENTITY"; }
   sign_app /nonexistent.app
   notarize_app /nonexistent.app
   notarize_dmg /nonexistent.dmg
 )
+
+# A signed release must staple the notary ticket onto OwnTerm.app before the DMG is built.
+# The Homebrew tap rejects bumps when that ticket is missing from the .app.
+(
+  MACOS_SIGN_IDENTITY="Developer ID Application: Test"
+  APPLE_API_KEY_PATH=/tmp/unused.p8
+  APPLE_API_KEY_ID=KEYID
+  APPLE_API_ISSUER_ID=ISSUER
+  export MACOS_SIGN_IDENTITY APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID
+  steps=()
+  codesign() { steps+=("codesign"); }
+  ditto() { steps+=("ditto"); }
+  xcrun() {
+    case "${1:-} ${2:-}" in
+      "notarytool submit") steps+=("notarytool") ;;
+      "stapler staple") steps+=("stapler-staple") ;;
+      "stapler validate") steps+=("stapler-validate") ;;
+      *) fail "unexpected xcrun $*" ;;
+    esac
+  }
+  spctl() { steps+=("spctl"); }
+  syspolicy_check() { steps+=("syspolicy_check"); }
+  command() {
+    if [[ "${1:-}" == "-v" && "${2:-}" == "syspolicy_check" ]]; then
+      return 0
+    fi
+    builtin command "$@"
+  }
+  notarize_app /nonexistent.app
+  assert_eq "${steps[*]}" "ditto notarytool stapler-staple stapler-validate spctl syspolicy_check" \
+    "notarize_app staple sequence"
+)
+
+(
+  order=()
+  sign_app() { order+=("sign_app"); }
+  notarize_app() { order+=("notarize_app"); }
+  create_dmg() { order+=("create_dmg"); printf 'dmg' >"$2"; }
+  notarize_dmg() { order+=("notarize_dmg"); }
+  write_sha256() { :; }
+  dmg_filename() { printf '%s\n' fake.dmg; }
+  tmp_emit="$(mktemp -d)"
+  emit_dmg /nonexistent.app universal "$tmp_emit"
+  rm -rf "$tmp_emit"
+  assert_eq "${order[*]}" "sign_app notarize_app create_dmg notarize_dmg" "emit_dmg order"
+)
+
+for needle in \
+  "stapler staple" \
+  "notarize_app" \
+  "syspolicy_check distribution" \
+  "stapled onto OwnTerm.app"; do
+  if ! grep -F -q -- "$needle" "$root/script/package-macos-dmg.sh"; then
+    fail "package-macos-dmg.sh is missing $needle"
+  fi
+done
 
 release_yml="$root/.github/workflows/release.yml"
 if grep -F -q -- "WARP_LOCAL_SKIP_METAL" "$release_yml"; then

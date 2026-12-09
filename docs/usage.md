@@ -14,7 +14,7 @@ That downloads the archive for this machine from GitHub Releases, checks it agai
 
 Add `~/.local/bin` to `PATH` if it is not already there, then run `ownterm` or `ownterm-tui`.
 
-The archives are not code-signed. macOS may ask you to allow the app in Privacy & Security the first time you open it. Check `SHA256SUMS` on the release before you bypass that prompt.
+The `.tar.gz` / `.zip` archives are not code-signed. Prefer the macOS disk image or `brew install --cask lcajigasm/tap/ownterm` for a Gatekeeper-ready `OwnTerm.app`. Check `SHA256SUMS` on the release before you trust an archive.
 
 To verify by hand:
 
@@ -26,7 +26,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 Use the asset name for your machine: `ownterm-macos-arm64.tar.gz` (Apple Silicon), `ownterm-macos-x86_64.tar.gz` (Intel Mac), `ownterm-linux-x86_64.tar.gz`, `ownterm-linux-arm64.tar.gz`, or `ownterm-windows-x86_64.zip` / `ownterm-windows-x86_64.tar.gz`.
 
-You can also open `ownterm-macos-universal.dmg` and drag `OwnTerm.app` to Applications. That app is the `ownterm` binary for both Apple Silicon and Intel. If the two builds cannot be combined, the release has `ownterm-macos-arm64.dmg` and `ownterm-macos-x86_64.dmg` instead. The `.tar.gz` archives stay on the release for this installer and for Homebrew. The disk image is not code-signed.
+You can also open `ownterm-macos-universal.dmg` and drag `OwnTerm.app` to Applications. That app is the `ownterm` binary for both Apple Silicon and Intel. Releases sign, notarize, and staple the notary ticket on `OwnTerm.app` before packaging the DMG (and staple the DMG too), so Gatekeeper accepts the app after a Finder or brew copy. The Homebrew tap rejects a cask bump when that `.app` ticket is missing. If the two builds cannot be combined, the release has `ownterm-macos-arm64.dmg` and `ownterm-macos-x86_64.dmg` instead. The `.tar.gz` archives stay on the release for this installer.
 
 ## First launch
 
