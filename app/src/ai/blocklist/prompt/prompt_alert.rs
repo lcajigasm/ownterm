@@ -15,6 +15,7 @@ use warp_core::channel::{Channel, ChannelState};
 use crate::ai::AIRequestUsageModel;
 use crate::ai::blocklist::error_color;
 use crate::ai::credit_availability::{AICreditAvailability, AICreditDenialReason};
+use crate::ai::llms::LLMPreferences;
 use crate::ai::request_usage_model::oss_direct_provider_ready;
 use crate::auth::AuthStateProvider;
 use crate::network::NetworkStatus;
@@ -244,6 +245,7 @@ impl PromptAlertView {
         let user_workspaces = UserWorkspaces::handle(ctx);
         let network_status = NetworkStatus::handle(ctx);
         let api_key_manager = ApiKeyManager::handle(ctx);
+        let llm_preferences = LLMPreferences::handle(ctx);
 
         ctx.subscribe_to_model(&request_usage_model, |me, _, _, ctx| {
             me.state =
@@ -264,6 +266,12 @@ impl PromptAlertView {
         });
 
         ctx.subscribe_to_model(&api_key_manager, |me, _, _, ctx| {
+            me.state =
+                Self::determine_state(&UserWorkspaces::as_ref(ctx).team_context_for_view(ctx), ctx);
+            ctx.notify();
+        });
+
+        ctx.subscribe_to_model(&llm_preferences, |me, _, _, ctx| {
             me.state =
                 Self::determine_state(&UserWorkspaces::as_ref(ctx).team_context_for_view(ctx), ctx);
             ctx.notify();

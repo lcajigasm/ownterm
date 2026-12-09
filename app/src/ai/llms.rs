@@ -2455,9 +2455,10 @@ fn build_ownterm_llm_infos(app: &AppContext) -> Vec<LLMInfo> {
         });
     };
 
-    if let Ok(path) = ownterm_provider::default_provider_file_path()
-        && let Ok(Some(form)) = ownterm_provider::load_provider_form(&path)
-    {
+    let saved_form = ownterm_provider::default_provider_file_path()
+        .ok()
+        .and_then(|path| ownterm_provider::load_provider_form(&path).ok().flatten());
+    if let Some(form) = saved_form.as_ref() {
         push_model(&form.provider, &form.model, None);
     }
 
@@ -2468,7 +2469,17 @@ fn build_ownterm_llm_infos(app: &AppContext) -> Vec<LLMInfo> {
         {
             return true;
         }
-        if ownterm_provider::resolve_provider_env_key(provider_id, None).is_some() {
+        let configured_env = saved_form
+            .as_ref()
+            .filter(|form| {
+                ownterm_provider::find_preset(&form.provider)
+                    .map(|preset| preset.id)
+                    .unwrap_or(form.provider.as_str())
+                    == provider_id
+            })
+            .map(|form| form.api_key_env.trim())
+            .filter(|env| !env.is_empty());
+        if ownterm_provider::resolve_provider_env_key(provider_id, configured_env).is_some() {
             return true;
         }
         match provider_id {

@@ -80,6 +80,7 @@ const OWNTERM_OSS_DISABLED_FEATURES: &[FeatureFlag] = &[
     FeatureFlag::HOARemoteControl,
     FeatureFlag::SharedBlockTitleGeneration,
     FeatureFlag::PredictAMQueries,
+    FeatureFlag::PromptSuggestionsViaMAA,
     FeatureFlag::GlobalAIAnalyticsCollection,
     FeatureFlag::PeriodicHandoffCheckpoints,
 ];

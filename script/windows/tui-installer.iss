@@ -6,7 +6,7 @@
   #define MyAppName "WarpAgentCLIDev"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.13.1"
+  #define MyAppVersion "0.13.2"
 #endif
 #ifndef MyAppExeName
   #define MyAppExeName "warp-tui-dev.exe"

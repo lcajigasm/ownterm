@@ -354,7 +354,9 @@ impl Input {
                     .as_ref(app)
                     .should_render_inline_menu_below_input();
 
-                if is_slash_commands && !should_render_below {
+                if is_model_selector && !should_render_below {
+                    column.add_child(ChildView::new(&self.inline_model_selector_view).finish());
+                } else if is_slash_commands && !should_render_below {
                     column.add_child(ChildView::new(&self.inline_slash_commands_view).finish());
                 } else if is_prompts_menu && !should_render_below {
                     column.add_child(ChildView::new(&self.inline_prompts_menu_view).finish());

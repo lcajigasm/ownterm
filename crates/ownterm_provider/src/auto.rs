@@ -377,6 +377,35 @@ pub fn choose_model_with_keys(
         })?;
         return Ok(Some(ModelChoice::Explicit(endpoint)));
     }
+    let attempts = route_auto_with_keys(
+        prompt,
+        stored_keys,
+        Some(provider.as_str()),
+        base_url.as_deref().map(|url| (provider.as_str(), url)),
+    )?;
+    Ok(Some(ModelChoice::Routed(attempts)))
+}
+
+/// Routes `prompt` across available catalog models regardless of whether `provider.env` pins a
+/// default model, while still honoring any custom `base_url` configured for the preferred provider.
+pub fn choose_auto_model_with_keys(
+    prompt: &str,
+    stored_keys: &HashMap<String, String>,
+) -> anyhow::Result<Vec<Attempt>> {
+    let configured = configured_model().ok().flatten();
+    let preferred = configured.as_ref().map(|c| c.provider.as_str());
+    let configured_base_url = configured
+        .as_ref()
+        .and_then(|c| c.base_url.as_deref().map(|url| (c.provider.as_str(), url)));
+    route_auto_with_keys(prompt, stored_keys, preferred, configured_base_url)
+}
+
+fn route_auto_with_keys(
+    prompt: &str,
+    stored_keys: &HashMap<String, String>,
+    preferred_provider: Option<&str>,
+    configured_base_url: Option<(&str, &str)>,
+) -> anyhow::Result<Vec<Attempt>> {
     let class = classify(prompt);
     let access = access_from_environment_with_keys(stored_keys);
     let selection = select(
@@ -384,13 +413,12 @@ pub fn choose_model_with_keys(
         prompt.chars().count(),
         catalog_models(),
         &access,
-        Some(&provider),
+        preferred_provider,
     )
     .map_err(|message| anyhow!(message))?;
     log::info!("{}", selection.reason);
     record_last_choice(&selection.reason);
     let ranked = &selection.ranked;
-    let configured_base_url = base_url.as_deref().map(|url| (provider.as_str(), url));
     let mut attempts = Vec::with_capacity(ranked.len());
     for (index, candidate) in ranked.iter().enumerate() {
         if index == 0 {
@@ -412,7 +440,7 @@ pub fn choose_model_with_keys(
             stored_keys,
         )?);
     }
-    Ok(Some(ModelChoice::Routed(attempts)))
+    Ok(attempts)
 }
 
 pub fn write_session_pin(text: &str) -> Result<(), String> {

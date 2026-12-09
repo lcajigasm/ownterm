@@ -525,3 +525,20 @@ fn test_out_of_credits_with_local_key_maps_to_no_alert() {
         assert_eq!(determine_state(&mut app), PromptAlertState::NoAlert);
     });
 }
+
+#[test]
+fn test_prompt_alert_refreshes_when_llm_preferences_updates() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        app.add_singleton_model(|_| warp_core::ui::appearance::Appearance::mock());
+        let llm_prefs = app.add_singleton_model(crate::ai::llms::LLMPreferences::new);
+        let (_, alert_view) = app.add_window(Default::default(), PromptAlertView::new);
+
+        llm_prefs.update(&mut app, |prefs, ctx| {
+            prefs.refresh_ownterm_models(ctx);
+        });
+
+        let state = alert_view.read(&app, |view, _| view.state().clone());
+        assert_eq!(state, PromptAlertState::NoAlert);
+    });
+}

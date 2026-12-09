@@ -3,6 +3,7 @@ use std::sync::Arc;
 use pathfinder_geometry::vector::vec2f;
 use vim::vim::{VimMode, VimState};
 use warp_completer::completer::Description;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warpui::elements::{
     AnchorPair, Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
@@ -489,6 +490,10 @@ pub(super) fn maybe_add_buy_credits_banner(
     model: &TerminalModel,
     app: &AppContext,
 ) {
+    if ChannelState::channel() == Channel::Oss {
+        return;
+    }
+
     if cfg!(target_family = "wasm")
         && (model.is_conversation_transcript_viewer() || model.shared_session_status().is_viewer())
     {

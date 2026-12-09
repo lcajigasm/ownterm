@@ -253,15 +253,34 @@ fn attempt_from_explicit_picker_selection(
     {
         let preset = ownterm_provider::find_preset(provider)
             .with_context(|| format!("unknown provider '{provider}'"))?;
-        let api_key = ownterm_provider::resolve_provider_env_key(preset.id, None)
+        let saved_form = ownterm_provider::default_provider_file_path()
+            .ok()
+            .and_then(|path| ownterm_provider::load_provider_form(&path).ok().flatten())
+            .filter(|form| {
+                ownterm_provider::find_preset(&form.provider)
+                    .map(|p| p.id)
+                    .unwrap_or(form.provider.as_str())
+                    == preset.id
+            });
+        let base_url = saved_form
+            .as_ref()
+            .map(|form| form.base_url.trim())
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned);
+        let api_key_env = saved_form
+            .as_ref()
+            .map(|form| form.api_key_env.trim())
+            .filter(|env| !env.is_empty())
+            .map(str::to_owned);
+        let api_key = ownterm_provider::resolve_provider_env_key(preset.id, api_key_env.as_deref())
             .map(|(_, value)| value)
             .or_else(|| stored_keys.get(preset.id).cloned());
         let resolved = ownterm_provider::resolve(&ownterm_provider::ProviderInputs {
             provider: Some(preset.id.to_owned()),
-            base_url: None,
+            base_url,
             model: Some(model.to_owned()),
             api_key,
-            api_key_env: None,
+            api_key_env,
         })?;
         return Ok(Some(LiveAttempt {
             provider_id: resolved.provider_id,
@@ -331,6 +350,27 @@ fn live_attempts(params: &RequestParams, prompt: &str) -> anyhow::Result<Vec<Liv
     let stored_keys = unified_stored_keys(params);
     if let Some(explicit) = attempt_from_explicit_picker_selection(params, &stored_keys)? {
         return Ok(vec![explicit]);
+    }
+    if params
+        .model
+        .as_str()
+        .trim()
+        .eq_ignore_ascii_case(ownterm_provider::AUTO_MODEL)
+        && let Ok(attempts) = ownterm_provider::choose_auto_model_with_keys(prompt, &stored_keys)
+        && !attempts.is_empty()
+    {
+        return Ok(attempts
+            .into_iter()
+            .map(|attempt| LiveAttempt {
+                provider_id: attempt.provider,
+                protocol: attempt.protocol,
+                endpoint: attempt.endpoint,
+                model: attempt.model,
+                api_key: attempt.api_key,
+                reason: attempt.reason,
+                announce: true,
+            })
+            .collect());
     }
     match ownterm_provider::choose_model_with_keys(prompt, &stored_keys)? {
         Some(ownterm_provider::ModelChoice::Explicit(endpoint)) => Ok(vec![LiveAttempt {
@@ -787,6 +827,16 @@ fn stream_turn_with_mcp(
                         if data == "[DONE]" {
                             break;
                         }
+                        if matches!(
+                            (spec.protocol, message.event.as_str()),
+                            (ownterm_provider::ApiProtocol::AnthropicMessages, "message_stop")
+                                | (
+                                    ownterm_provider::ApiProtocol::OpenAiResponses,
+                                    "response.completed" | "response.incomplete"
+                                )
+                        ) {
+                            break;
+                        }
                         let parsed_result = match spec.protocol {
                             ownterm_provider::ApiProtocol::OpenAiChatCompletions => {
                                 parse_streaming_chunk(data)
@@ -1062,11 +1112,6 @@ fn ownterm_tools() -> Vec<ToolDefinition> {
             },
         })
         .collect()
-}
-
-#[cfg(test)]
-fn mcp_tool_definitions(mcp_context: Option<&MCPContext>) -> Vec<ToolDefinition> {
-    mcp_tool_definitions_with_servers(mcp_context).0
 }
 
 fn mcp_tool_definitions_with_servers(

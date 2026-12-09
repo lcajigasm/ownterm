@@ -7244,6 +7244,9 @@ impl Input {
                 // When the model selector menu closes (model was selected), focus the input field
                 self.focus_input_box(ctx);
             }
+            UniversalDeveloperInputButtonBarEvent::ToggleInlineModelSelector { initial_tab } => {
+                self.toggle_inline_model_selector_from_chip(*initial_tab, ctx);
+            }
             UniversalDeveloperInputButtonBarEvent::OpenSettings(section) => {
                 ctx.emit(Event::OpenSettings(*section));
             }
@@ -9870,9 +9873,13 @@ impl Input {
         {
             self.clear_attached_context(ctx);
         } else {
-            if FeatureFlag::AgentView.is_enabled()
-                && !self.agent_view_controller.as_ref(ctx).is_fullscreen()
-            {
+            if !FeatureFlag::AgentView.is_enabled() {
+                if self.ai_input_model.as_ref(ctx).is_ai_input_enabled() {
+                    self.set_input_mode_terminal(false, ctx);
+                } else {
+                    self.set_input_mode_natural_language_detection(ctx);
+                }
+            } else if !self.agent_view_controller.as_ref(ctx).is_fullscreen() {
                 if self.ai_input_model.as_ref(ctx).is_ai_input_enabled() {
                     // This implies the contents of the terminal input are autodetected as an agent
                     // prompt; overrides the autodetection by explicitly setting input mode back to

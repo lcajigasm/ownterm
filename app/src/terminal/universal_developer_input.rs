@@ -49,6 +49,7 @@ use crate::settings::InputSettings;
 use crate::settings::{AISettings, AISettingsChangedEvent};
 use crate::settings_view::SettingsSection;
 use crate::terminal::input::MenuPositioningProvider;
+use crate::terminal::input::models::InlineModelSelectorTab;
 use crate::terminal::keys::TerminalKeybindings;
 use crate::terminal::model::block::BlockMetadata;
 #[cfg(not(target_family = "wasm"))]
@@ -326,6 +327,9 @@ pub enum UniversalDeveloperInputButtonBarEvent {
     PromptAlert(PromptAlertEvent),
     ModelSelectorOpened,
     ModelSelectorClosed,
+    ToggleInlineModelSelector {
+        initial_tab: InlineModelSelectorTab,
+    },
     OpenSettings(SettingsSection),
     OpenSlashCommandMenu,
 }
@@ -658,7 +662,22 @@ impl UniversalDeveloperInputButtonBar {
                 }
             }
             ProfileModelSelectorEvent::ToggleInlineModelSelector => {
-                // UDI button bar doesn't need to handle this; it's only relevant in AgentInputFooter.
+                let initial_tab = if self
+                    .terminal_model
+                    .lock()
+                    .block_list()
+                    .active_block()
+                    .is_agent_in_control_or_tagged_in()
+                {
+                    InlineModelSelectorTab::FullTerminalUse
+                } else {
+                    InlineModelSelectorTab::BaseAgent
+                };
+                ctx.emit(
+                    UniversalDeveloperInputButtonBarEvent::ToggleInlineModelSelector {
+                        initial_tab,
+                    },
+                );
             }
         }
     }

@@ -201,16 +201,67 @@ impl Input {
             })
             .finish();
 
+        let inline_menu = self.render_active_udi_inline_menu(app);
+
         let mut column = Flex::column();
 
         if input_mode.is_pinned_to_top() {
             column.add_child(input);
             column.add_child(ChildView::new(&self.agent_status_view).finish());
+            if let Some(menu) = inline_menu {
+                column.add_child(menu);
+            }
         } else {
-            column.add_child(ChildView::new(&self.agent_status_view).finish());
-            column.add_child(input);
+            let should_render_below = matches!(input_mode, InputMode::Waterfall)
+                && self
+                    .inline_terminal_menu_positioner
+                    .as_ref(app)
+                    .should_render_inline_menu_below_input();
+            if !should_render_below && let Some(menu) = inline_menu {
+                column.add_child(menu);
+                column.add_child(ChildView::new(&self.agent_status_view).finish());
+                column.add_child(input);
+            } else {
+                column.add_child(ChildView::new(&self.agent_status_view).finish());
+                column.add_child(input);
+                if let Some(menu) = inline_menu {
+                    column.add_child(menu);
+                }
+            }
         }
 
         SavePosition::new(column.finish(), &self.save_position_id()).finish()
+    }
+
+    fn render_active_udi_inline_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let mode_model = self.suggestions_mode_model.as_ref(app);
+        if mode_model.is_inline_model_selector() {
+            Some(ChildView::new(&self.inline_model_selector_view).finish())
+        } else if FeatureFlag::InlineProfileSelector.is_enabled()
+            && mode_model.is_profile_selector()
+        {
+            Some(ChildView::new(&self.inline_profile_selector_view).finish())
+        } else if mode_model.is_slash_commands() {
+            Some(ChildView::new(&self.inline_slash_commands_view).finish())
+        } else if mode_model.is_prompts_menu() {
+            Some(ChildView::new(&self.inline_prompts_menu_view).finish())
+        } else if mode_model.is_conversation_menu() {
+            Some(ChildView::new(&self.inline_conversation_menu_view).finish())
+        } else if FeatureFlag::ListSkills.is_enabled() && mode_model.is_skill_menu() {
+            Some(ChildView::new(&self.inline_skill_selector_view).finish())
+        } else if mode_model.is_user_query_menu() {
+            Some(ChildView::new(&self.user_query_menu_view).finish())
+        } else if mode_model.is_rewind_menu() {
+            Some(ChildView::new(&self.rewind_menu_view).finish())
+        } else if FeatureFlag::InlineHistoryMenu.is_enabled() && mode_model.is_inline_history_menu()
+        {
+            Some(ChildView::new(&self.inline_history_menu_view).finish())
+        } else if FeatureFlag::InlineRepoMenu.is_enabled() && mode_model.is_repos_menu() {
+            Some(ChildView::new(&self.inline_repos_menu_view).finish())
+        } else if mode_model.is_plan_menu() {
+            Some(ChildView::new(&self.inline_plan_menu_view).finish())
+        } else {
+            None
+        }
     }
 }

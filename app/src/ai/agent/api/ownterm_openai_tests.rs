@@ -1140,3 +1140,107 @@ fn anthropic_request_merges_tool_results_into_single_user_turn() {
     assert_eq!(tool_results[0]["type"], "tool_result");
     assert_eq!(tool_results[1]["tool_use_id"], "t2");
 }
+
+#[tokio::test]
+async fn anthropic_stream_finishes_on_message_stop_event() {
+    let mut server = mockito::Server::new_async().await;
+    let body = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_done\"}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"All done.\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"TRAILING_SHOULD_NOT_BE_READ\"}}\n\n",
+    );
+    let mock = server
+        .mock("POST", "/v1/messages")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(body)
+        .create_async()
+        .await;
+
+    let plan = plan_turn(&[], vec![user_query("say done")], "req-stop").unwrap();
+    let (_tx, cancel) = futures::channel::oneshot::channel();
+    let mut stream = stream_turn(
+        plan,
+        vec![LiveAttempt {
+            provider_id: "anthropic".to_owned(),
+            protocol: ownterm_provider::ApiProtocol::AnthropicMessages,
+            endpoint: ownterm_provider::endpoint_url_for_protocol(
+                &format!("{}/v1", server.url()),
+                ownterm_provider::ApiProtocol::AnthropicMessages,
+            )
+            .unwrap(),
+            model: "claude-sonnet-4-6".to_owned(),
+            api_key: Some("sk-ant-api03-test".to_owned()),
+            reason: String::new(),
+            announce: false,
+        }],
+        "req-stop".to_owned(),
+        "conv-stop".to_owned(),
+        cancel,
+    );
+
+    let mut saw_finished_done = false;
+    let mut collected_text = String::new();
+    while let Some(event) = stream.next().await {
+        let event = event.expect("stream should succeed");
+        match event.r#type {
+            Some(response_event::Type::ClientActions(actions)) => {
+                for action in actions.actions {
+                    match action.action {
+                        Some(Action::AddMessagesToTask(batch)) => {
+                            for msg in batch.messages {
+                                if let Some(MessageKind::AgentOutput(output)) = msg.message {
+                                    collected_text.push_str(&output.text);
+                                }
+                            }
+                        }
+                        Some(Action::AppendToMessageContent(append)) => {
+                            if let Some(MessageKind::AgentOutput(output)) =
+                                append.message.and_then(|m| m.message)
+                            {
+                                collected_text.push_str(&output.text);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(response_event::Type::Finished(finished)) => {
+                saw_finished_done =
+                    matches!(finished.reason, Some(stream_finished::Reason::Done(_)));
+            }
+            _ => {}
+        }
+    }
+
+    mock.assert_async().await;
+    assert_eq!(collected_text, "All done.");
+    assert!(
+        saw_finished_done,
+        "expected StreamFinished::Done after message_stop"
+    );
+}
+
+#[test]
+fn explicit_auto_picker_selection_routes_via_auto_catalog() {
+    let mut params = RequestParams::new_for_test();
+    params.model = LLMId::from("auto");
+    params
+        .ownterm_provider_keys
+        .insert("anthropic".to_owned(), "sk-ant-api03-test".to_owned());
+
+    let attempts = live_attempts(&params, "list files").expect("auto routing should succeed");
+    assert!(!attempts.is_empty());
+    assert!(attempts[0].announce);
+}

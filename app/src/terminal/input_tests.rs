@@ -9057,6 +9057,98 @@ fn test_input_type_button_explicit_lock() {
 }
 
 #[test]
+fn test_udi_model_selector_toggle_opens_inline_model_selector_when_agent_view_disabled() {
+    let _agent_view = FeatureFlag::AgentView.override_enabled(false);
+    let _inline_headers = FeatureFlag::InlineMenuHeaders.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
+        let input = terminal.read(&app, |terminal, _| terminal.input().clone());
+
+        input.update(&mut app, |input, ctx| {
+            input.handle_universal_developer_input_button_bar_event(
+                &UniversalDeveloperInputButtonBarEvent::ToggleInlineModelSelector {
+                    initial_tab: InlineModelSelectorTab::BaseAgent,
+                },
+                ctx,
+            );
+        });
+
+        let is_open = input.read(&app, |input, ctx| {
+            input
+                .suggestions_mode_model
+                .as_ref(ctx)
+                .is_inline_model_selector()
+        });
+        assert!(
+            is_open,
+            "Clicking model selector in UDI should open the inline model selector"
+        );
+
+        input.update(&mut app, |input, ctx| {
+            input.handle_universal_developer_input_button_bar_event(
+                &UniversalDeveloperInputButtonBarEvent::ToggleInlineModelSelector {
+                    initial_tab: InlineModelSelectorTab::BaseAgent,
+                },
+                ctx,
+            );
+        });
+
+        let is_closed = input.read(&app, |input, ctx| {
+            input.suggestions_mode_model.as_ref(ctx).is_closed()
+        });
+        assert!(
+            is_closed,
+            "Toggling the UDI model selector a second time should close it"
+        );
+    });
+}
+
+#[test]
+fn test_escape_leaves_agent_mode_when_agent_view_disabled() {
+    let _agent_view = FeatureFlag::AgentView.override_enabled(false);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
+        let input = terminal.read(&app, |terminal, _| terminal.input().clone());
+
+        // Enter Agent mode and simulate a submitted prompt (which unlocks autodetection while
+        // leaving input_type as AI).
+        input.update(&mut app, |input, ctx| {
+            input.handle_universal_developer_input_button_bar_event(
+                &UniversalDeveloperInputButtonBarEvent::InputTypeSelected(InputType::AI),
+                ctx,
+            );
+            input.ai_input_model().update(ctx, |model, ctx| {
+                model.handle_input_buffer_submitted(ctx);
+            });
+        });
+
+        let before_escape = input.read(&app, |input, _| {
+            app.read_model(input.ai_input_model(), |ai_input, _| {
+                ai_input.input_config()
+            })
+        });
+        assert_eq!(before_escape.input_type, InputType::AI);
+
+        input.update(&mut app, |input, ctx| {
+            input.editor_escape(ctx);
+        });
+
+        let after_escape = input.read(&app, |input, _| {
+            app.read_model(input.ai_input_model(), |ai_input, _| {
+                ai_input.input_config()
+            })
+        });
+        assert_eq!(
+            after_escape.input_type,
+            InputType::Shell,
+            "Escape should return to shell input after an agent turn finishes"
+        );
+    });
+}
+
+#[test]
 fn test_auto_detection_toggle() {
     App::test((), |mut app| async move {
         initialize_app(&mut app);
