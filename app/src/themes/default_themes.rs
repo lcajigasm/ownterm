@@ -1,53 +1,58 @@
 use asset_macro::bundled_or_fetched_asset;
 use pathfinder_color::ColorU;
 use warp_core::ui::color::blend::Blend;
-use warp_core::ui::color::{OPAQUE, coloru_with_opacity};
+use warp_core::ui::color::coloru_with_opacity;
 use warp_core::ui::theme::color::CustomDetails;
 use warp_core::ui::theme::{
     AnsiColor, AnsiColors, Details, Fill, HorizontalGradient, Image, TerminalColors,
     VerticalGradient, WarpTheme,
 };
 
+// OwnTerm Dark ANSI: cool green-tinted neutrals + perceptually even accents.
+// Targets WCAG AA (≥4.5:1) for every accent on the default dark background,
+// with red/green separated by lightness for deuteranopia/protanopia.
 const DARK_MODE_NORMAL_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x616161FF),
-    AnsiColor::from_u32(0xFF8272FF),
-    AnsiColor::from_u32(0xB4FA72FF),
-    AnsiColor::from_u32(0xFEFDC2FF),
-    AnsiColor::from_u32(0xA5D5FEFF),
-    AnsiColor::from_u32(0xFF8FFDFF),
-    AnsiColor::from_u32(0xD0D1FEFF),
-    AnsiColor::from_u32(0xF1F1F1FF),
+    AnsiColor::from_u32(0x1A2621FF), // black
+    AnsiColor::from_u32(0xE06C66FF), // red
+    AnsiColor::from_u32(0x5DB87AFF), // green
+    AnsiColor::from_u32(0xC9A44CFF), // yellow
+    AnsiColor::from_u32(0x5B9FD4FF), // blue
+    AnsiColor::from_u32(0xC67BADFF), // magenta
+    AnsiColor::from_u32(0x4DB8B0FF), // cyan
+    AnsiColor::from_u32(0xD5DEE2FF), // white
 );
 const DARK_MODE_BRIGHT_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x8E8E8EFF),
-    AnsiColor::from_u32(0xFFC4BDFF),
-    AnsiColor::from_u32(0xD6FCB9FF),
-    AnsiColor::from_u32(0xFEFDD5FF),
-    AnsiColor::from_u32(0xC1E3FEFF),
-    AnsiColor::from_u32(0xFFB1FEFF),
-    AnsiColor::from_u32(0xE5E6FEFF),
-    AnsiColor::from_u32(0xFEFFFFFF),
+    AnsiColor::from_u32(0x7A8C86FF), // bright black (comments ≥4.5:1)
+    AnsiColor::from_u32(0xF09A94FF), // bright red
+    AnsiColor::from_u32(0x84D4A0FF), // bright green
+    AnsiColor::from_u32(0xE0C06AFF), // bright yellow
+    AnsiColor::from_u32(0x8ABFE6FF), // bright blue
+    AnsiColor::from_u32(0xDBA3C8FF), // bright magenta
+    AnsiColor::from_u32(0x7AD4CCFF), // bright cyan
+    AnsiColor::from_u32(0xF2F7F4FF), // bright white
 );
 
+// OwnTerm Light ANSI: darker/desaturated accents so syntax stays readable on
+// a light surface (bright tier is darker, matching Gruvbox Light / Lagoon).
 const LIGHT_MODE_NORMAL_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x212121FF),
-    AnsiColor::from_u32(0xC30771FF),
-    AnsiColor::from_u32(0x10A778FF),
-    AnsiColor::from_u32(0xA89C14FF),
-    AnsiColor::from_u32(0x008EC4FF),
-    AnsiColor::from_u32(0x523C79FF),
-    AnsiColor::from_u32(0x20A5BAFF),
-    AnsiColor::from_u32(0xE0E0E0FF),
+    AnsiColor::from_u32(0x1A2220FF), // black
+    AnsiColor::from_u32(0xB42318FF), // red
+    AnsiColor::from_u32(0x0F7A45FF), // green
+    AnsiColor::from_u32(0x8A6A00FF), // yellow
+    AnsiColor::from_u32(0x0B6BCBFF), // blue
+    AnsiColor::from_u32(0x6B3FA0FF), // magenta
+    AnsiColor::from_u32(0x0A7A7AFF), // cyan
+    AnsiColor::from_u32(0x5C6B66FF), // white
 );
 const LIGHT_MODE_BRIGHT_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x212121FF),
-    AnsiColor::from_u32(0xFB007AFF),
-    AnsiColor::from_u32(0x5FD7AFFF),
-    AnsiColor::from_u32(0xF3E430FF),
-    AnsiColor::from_u32(0x20BBFCFF),
-    AnsiColor::from_u32(0x6855DEFF),
-    AnsiColor::from_u32(0x4FB8CCFF),
-    AnsiColor::from_u32(0xF1F1F1FF),
+    AnsiColor::from_u32(0x3A4541FF), // bright black
+    AnsiColor::from_u32(0x8B1A12FF), // bright red
+    AnsiColor::from_u32(0x0A5C34FF), // bright green
+    AnsiColor::from_u32(0x6B5200FF), // bright yellow
+    AnsiColor::from_u32(0x085399FF), // bright blue
+    AnsiColor::from_u32(0x532F7AFF), // bright magenta
+    AnsiColor::from_u32(0x075C5CFF), // bright cyan
+    AnsiColor::from_u32(0x1A2220FF), // bright white
 );
 
 const SOLARIZED_DARK_NORMAL_COLORS: AnsiColors = AnsiColors::new(
@@ -258,12 +263,16 @@ pub(super) fn adeberry_colors() -> TerminalColors {
     TerminalColors::new(ADEBERRY_NORMAL_COLORS, ADEBERRY_BRIGHT_COLORS)
 }
 
-/// Default bundled themes
+/// Default bundled themes.
+///
+/// Dark/Light are OwnTerm's professional defaults: soft green-tinted neutrals
+/// (aligned with the app icon), soft foreground instead of pure white/black,
+/// mint accent, and ANSI colors tuned for WCAG AA contrast and long reading sessions.
 pub fn dark_theme() -> WarpTheme {
     WarpTheme::new(
-        Fill::Solid(ColorU::from_u32(0x050505FF)),
-        ColorU::from_u32(0xffffffff),
-        Fill::Solid(ColorU::from_u32(0x19AAD8FF)),
+        Fill::Solid(ColorU::from_u32(0x101A16FF)),
+        ColorU::from_u32(0xE8F2ECFF),
+        Fill::Solid(ColorU::from_u32(0x3DCF9AFF)),
         None,
         Some(Details::Darker),
         dark_mode_colors(),
@@ -274,9 +283,9 @@ pub fn dark_theme() -> WarpTheme {
 
 pub fn light_theme() -> WarpTheme {
     WarpTheme::new(
-        Fill::Solid(ColorU::white()),
-        ColorU::new(17, 17, 17, OPAQUE),
-        Fill::Solid(ColorU::from_u32(0x00c2ffff)),
+        Fill::Solid(ColorU::from_u32(0xF4F7F5FF)),
+        ColorU::from_u32(0x1A2220FF),
+        Fill::Solid(ColorU::from_u32(0x0C7A58FF)),
         None,
         Some(Details::Lighter),
         light_mode_colors(),

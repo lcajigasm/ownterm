@@ -7,6 +7,7 @@
 mod agent_tools;
 mod auto;
 mod form;
+mod models_cache;
 mod workflows;
 
 pub use agent_tools::{
@@ -21,6 +22,9 @@ pub use auto::{
     record_last_choice, settings_line, settings_line_with_keys, should_fallback, write_session_pin,
 };
 pub use form::{ProviderForm, load_provider_form, model_choices, save_provider_form};
+pub use models_cache::{
+    available_models, cached_models, default_models_cache_path, store_cached_models,
+};
 pub use workflows::{
     LocalWorkflow, default_workflows_dir, list_local_workflows, parse_workflow_file,
     write_local_workflow,
@@ -626,19 +630,23 @@ pub fn models_list_url_for_provider(provider: &str, base_url: Option<&str>) -> a
 }
 
 /// Static model ids a user can pass to `OWNTERM_MODEL`. Not a live catalog.
+/// Prefer [`available_models`] / `models --live` so the picker reflects the
+/// provider's actual `/models` response after a successful fetch.
 pub fn suggested_models(provider_id: &str) -> &'static [&'static str] {
     match find_preset(provider_id).map(|preset| preset.id) {
         Some("anthropic") => &[
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
             "claude-sonnet-4-6",
             "claude-opus-4-6",
             "claude-haiku-4-5",
-            "claude-sonnet-4-5",
         ],
         Some("openai") => &[
-            "gpt-4o",
-            "gpt-4o-mini",
             "gpt-4.1",
             "gpt-4.1-mini",
+            "gpt-4o",
+            "gpt-4o-mini",
             "o4-mini",
         ],
         Some("gemini") => &["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],

@@ -2505,8 +2505,10 @@ fn build_ownterm_llm_infos(app: &AppContext) -> Vec<LLMInfo> {
 
     for preset in ownterm_provider::presets() {
         if !preset.requires_api_key || has_key(preset.id) {
-            for model in ownterm_provider::suggested_models(preset.id) {
-                push_model(preset.id, model, None);
+            // Prefer the last live `/models` fetch so the picker matches what the
+            // endpoint actually exposes; fall back to the static suggested list.
+            for model in ownterm_provider::available_models(preset.id) {
+                push_model(preset.id, &model, None);
             }
         }
     }

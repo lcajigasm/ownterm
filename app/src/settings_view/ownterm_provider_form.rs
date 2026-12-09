@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use ai::api_keys::ApiKeyManager;
-use ownterm_provider::{ApiProtocol, ProviderForm, model_choices};
+use ownterm_provider::{ApiProtocol, ProviderForm};
 use warp_core::ui::theme::color::internal_colors;
 use warpui::elements::{
     Border, ChildView, Container, CornerRadius, CrossAxisAlignment, Flex, MainAxisSize,
@@ -121,9 +121,10 @@ pub(crate) struct OwnTermProviderFormView {
 impl OwnTermProviderFormView {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
         let (form, notice) = loaded_form();
-        let choices = model_choices(&form.provider);
+        let fetched_models = ownterm_provider::cached_models(&form.provider);
+        let available = ownterm_provider::available_models(&form.provider);
         let custom_model = form.model != ownterm_provider::AUTO_MODEL
-            && !choices.iter().any(|id| *id == form.model);
+            && !available.iter().any(|id| id == &form.model);
         let displayed_base_url = if form.base_url.is_empty() {
             ownterm_provider::find_preset(&form.provider)
                 .and_then(|preset| preset.default_base_url)
@@ -179,12 +180,14 @@ impl OwnTermProviderFormView {
         let model_dropdown = ctx.add_typed_action_view({
             let provider = provider.clone();
             let model = model.clone();
+            let fetched_models = fetched_models.clone();
             move |ctx| {
                 let mut dropdown = Dropdown::new(ctx);
                 dropdown.set_top_bar_max_width(DROPDOWN_MAX_WIDTH);
                 dropdown.set_render_popup_externally(true, ctx);
                 dropdown.set_match_menu_width_to_top_bar(true, ctx);
-                let (items, selected) = model_dropdown_items(&provider, &model, &[]);
+                let (items, selected) =
+                    model_dropdown_items(&provider, &model, &fetched_models);
                 dropdown.set_items(items, ctx);
                 dropdown.set_selected_by_index(selected, ctx);
                 dropdown
@@ -296,7 +299,7 @@ impl OwnTermProviderFormView {
             session_editor,
             provider,
             model,
-            fetched_models: Vec::new(),
+            fetched_models,
             fetch_generation: 0,
             custom_model,
             has_keychain_key,
@@ -639,15 +642,19 @@ impl TypedActionView for OwnTermProviderFormView {
             OwnTermProviderAction::SelectProvider(provider) => {
                 self.retarget_base_url(provider, ctx);
                 self.provider = provider.clone();
-                self.fetched_models.clear();
-                let choices = model_choices(&self.provider);
+                self.fetched_models = ownterm_provider::cached_models(&self.provider);
+                let choices = if self.fetched_models.is_empty() {
+                    ownterm_provider::available_models(&self.provider)
+                } else {
+                    self.fetched_models.clone()
+                };
                 if self.model != ownterm_provider::AUTO_MODEL
                     && (!self.custom_model || self.model.trim().is_empty())
-                    && !choices.iter().any(|id| *id == self.model)
+                    && !choices.iter().any(|id| id == &self.model)
                 {
                     match choices.first() {
                         Some(first) => {
-                            self.model = (*first).to_owned();
+                            self.model = first.clone();
                             self.custom_model = false;
                         }
                         None => {
@@ -860,6 +867,14 @@ impl OwnTermProviderFormView {
                     }
                     Ok(ids) => {
                         let count = ids.len();
+                        if let Err(err) =
+                            ownterm_provider::store_cached_models(&expected_provider, &ids)
+                        {
+                            view.notice = Some(FormNotice::Error(format!(
+                                "Fetched {count} model(s) but couldn't cache them: {err}"
+                            )));
+                            return;
+                        }
                         view.fetched_models = ids;
                         if !test_only
                             && view.model != ownterm_provider::AUTO_MODEL
@@ -870,12 +885,17 @@ impl OwnTermProviderFormView {
                             view.custom_model = false;
                         }
                         view.sync_model_dropdown(ctx);
+                        LLMPreferences::handle(ctx).update(ctx, |prefs, ctx| {
+                            prefs.refresh_ownterm_models(ctx);
+                        });
                         view.notice = Some(FormNotice::Saved(if test_only {
                             format!(
                                 "Connection verified ({url_for_notice}): {count} model(s) available."
                             )
                         } else {
-                            format!("Loaded {count} model(s) from {url_for_notice}.")
+                            format!(
+                                "Loaded {count} model(s) from {url_for_notice}. Agent picker updated."
+                            )
                         }));
                     }
                     Err(message) => {
@@ -947,13 +967,10 @@ fn model_dropdown_items(
     model: &str,
     fetched: &[String],
 ) -> (Vec<DropdownItem<OwnTermProviderAction>>, usize) {
-    let models: Vec<String> = if fetched.is_empty() {
-        model_choices(provider)
-            .iter()
-            .map(|id| (*id).to_owned())
-            .collect()
-    } else {
+    let models: Vec<String> = if !fetched.is_empty() {
         fetched.to_vec()
+    } else {
+        ownterm_provider::available_models(provider)
     };
     let mut items = vec![DropdownItem::new(
         "Auto (local cost router)",

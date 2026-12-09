@@ -230,11 +230,12 @@ fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()
                 ownterm_provider::models_list_url_for_provider(&provider, base_url.as_deref())?;
             if live {
                 let ids = fetch_live_model_ids(&provider, &url)?;
-                for id in ids {
+                ownterm_provider::store_cached_models(&provider, &ids)?;
+                for id in &ids {
                     println!("{id}");
                 }
             } else {
-                for id in ownterm_provider::suggested_models(&provider) {
+                for id in ownterm_provider::available_models(&provider) {
                     println!("{id}");
                 }
             }
