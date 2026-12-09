@@ -118,6 +118,28 @@ const DRACULA_BRIGHT_COLORS: AnsiColors = AnsiColors::new(
     AnsiColor::from_u32(0xFFFFFFFF),
 );
 
+// Official Ghostty / Dracula palette (draculatheme.com/ghostty).
+const GHOSTTY_NORMAL_COLORS: AnsiColors = AnsiColors::new(
+    AnsiColor::from_u32(0x21222CFF), // black
+    AnsiColor::from_u32(0xFF5555FF), // red
+    AnsiColor::from_u32(0x50FA7BFF), // green
+    AnsiColor::from_u32(0xF1FA8CFF), // yellow
+    AnsiColor::from_u32(0xBD93F9FF), // blue (purple)
+    AnsiColor::from_u32(0xFF79C6FF), // magenta (pink)
+    AnsiColor::from_u32(0x8BE9FDFF), // cyan
+    AnsiColor::from_u32(0xF8F8F2FF), // white
+);
+const GHOSTTY_BRIGHT_COLORS: AnsiColors = AnsiColors::new(
+    AnsiColor::from_u32(0x6272A4FF), // bright black (comment)
+    AnsiColor::from_u32(0xFF6E6EFF), // bright red
+    AnsiColor::from_u32(0x69FF94FF), // bright green
+    AnsiColor::from_u32(0xFFFFA5FF), // bright yellow
+    AnsiColor::from_u32(0xD6ACFFFF), // bright blue
+    AnsiColor::from_u32(0xFF92DFFF), // bright magenta
+    AnsiColor::from_u32(0xA4FFFFFF), // bright cyan
+    AnsiColor::from_u32(0xFFFFFFFF), // bright white
+);
+
 const PHENOMENON_NORMAL_COLORS: AnsiColors = AnsiColors::new(
     AnsiColor::from_u32(0x121212FF),
     AnsiColor::from_u32(0xD22D1EFF),
@@ -243,6 +265,10 @@ pub(super) fn dracula_colors() -> TerminalColors {
     TerminalColors::new(DRACULA_NORMAL_COLORS, DRACULA_BRIGHT_COLORS)
 }
 
+pub(super) fn ghostty_colors() -> TerminalColors {
+    TerminalColors::new(GHOSTTY_NORMAL_COLORS, GHOSTTY_BRIGHT_COLORS)
+}
+
 pub(super) fn phenomenon_colors() -> TerminalColors {
     TerminalColors::new(PHENOMENON_NORMAL_COLORS, PHENOMENON_BRIGHT_COLORS)
 }
@@ -304,6 +330,20 @@ pub(super) fn dracula() -> WarpTheme {
         dracula_colors(),
         None,
         Some("Dracula".to_string()),
+    )
+}
+
+/// Official Ghostty Dracula palette (`theme = Dracula` in Ghostty).
+pub(super) fn ghostty() -> WarpTheme {
+    WarpTheme::new(
+        Fill::Solid(ColorU::from_u32(0x282A36FF)),
+        ColorU::from_u32(0xF8F8F2FF),
+        Fill::Solid(ColorU::from_u32(0xBD93F9FF)),
+        None,
+        Some(Details::Darker),
+        ghostty_colors(),
+        None,
+        Some("Ghostty".to_string()),
     )
 }
 

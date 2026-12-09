@@ -314,6 +314,25 @@ fn custom_base16_theme_kind_uses_custom_theme_settings_value_path_rules() {
     );
 }
 
+#[test]
+fn ghostty_theme_matches_official_dracula_palette() {
+    let theme = WarpThemeConfig::new().theme(&ThemeKind::Ghostty);
+    assert_eq!(theme.name().as_deref(), Some("Ghostty"));
+    assert_eq!(
+        theme.background().into_solid(),
+        ColorU::from_u32(0x282A36FF)
+    );
+    assert_eq!(
+        theme.terminal_colors().normal.blue,
+        AnsiColor::from_u32(0xBD93F9FF)
+    );
+    assert_eq!(
+        theme.terminal_colors().bright.black,
+        AnsiColor::from_u32(0x6272A4FF)
+    );
+    assert_eq!(format!("{}", ThemeKind::Ghostty), "Ghostty");
+}
+
 #[cfg(windows)]
 mod windows_custom_theme_path_tests {
     use super::*;
