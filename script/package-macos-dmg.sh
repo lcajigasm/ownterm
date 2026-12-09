@@ -2,9 +2,12 @@
 # Build OwnTerm.app and a macOS disk image from the release binaries.
 # A universal image is produced when lipo can combine arm64 and x86_64.
 # Otherwise each architecture gets its own image.
-# With MACOS_SIGN_IDENTITY set (the release workflow sets it) the bundle is signed with that
-# Developer ID and each image is notarized, which also needs APPLE_API_KEY_PATH,
-# APPLE_API_KEY_ID and APPLE_API_ISSUER_ID. Without it nothing is signed.
+# With MACOS_SIGN_IDENTITY set (the release workflow sets it) the app is signed with that
+# Developer ID, notarized, and the notarization ticket is stapled onto OwnTerm.app itself
+# (required for Gatekeeper after brew/cask or a Finder copy out of the DMG). The disk image
+# is then notarized and stapled too. Needs APPLE_API_KEY_PATH, APPLE_API_KEY_ID and
+# APPLE_API_ISSUER_ID. The Homebrew tap rejects a cask bump unless the released .app has a
+# stapled ticket. Without the identity nothing is signed (local smoke builds only).
 set -euo pipefail
 
 app_bundle_name() {
@@ -270,8 +273,9 @@ sign_app() {
   codesign --verify --deep --strict --verbose=2 "$app"
 }
 
-# Notarize and staple the app bundle itself before packaging into the DMG so
-# Gatekeeper accepts OwnTerm.app offline after dragging it to /Applications.
+# Notarize the app itself and staple the ticket onto OwnTerm.app. A ticket on the DMG
+# alone is not enough: brew and Finder copy the .app out, and Gatekeeper then requires a
+# stapled ticket on the bundle (syspolicy_check "Notary Ticket Missing").
 notarize_app() {
   local app="$1"
   if [[ -z "${MACOS_SIGN_IDENTITY:-}" ]]; then
@@ -287,6 +291,9 @@ notarize_app() {
   xcrun stapler staple "$app"
   xcrun stapler validate "$app"
   spctl -a -vvv -t exec "$app"
+  if command -v syspolicy_check >/dev/null 2>&1; then
+    syspolicy_check distribution "$app"
+  fi
 }
 
 # Apple checks the image and the bundle inside it. stapler fails when the notary did not accept

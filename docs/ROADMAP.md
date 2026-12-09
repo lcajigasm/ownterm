@@ -18,10 +18,9 @@ El CI de pull request audita la privacidad, prueba el instalador sin red, cubre 
 | P2 | Actualizaciones | `script/install-ownterm.sh` baja el archivo de GitHub Releases y comprueba `SHA256SUMS`. La app no descarga nada | No hay updater dentro de la app |
 | P3 | Linux y Windows | `.github/workflows/release.yml` compila y publica `ownterm-linux-x86_64.tar.gz`, `ownterm-linux-arm64.tar.gz`, `ownterm-windows-x86_64.zip` y `ownterm-windows-x86_64.tar.gz`, y `ci.yml` verifica los tres sistemas | `.deb` y `.rpm` siguen bloqueados: sus scripts registran el repositorio y la clave de Warp |
 | P2 | Licencias de terceros | Los archivos y `OwnTerm.app` incluyen `LICENSE-AGPL`, `LICENSE-MIT` y `THIRD_PARTY_LICENSES.txt` generado con `cargo-about`. «Acerca de» enlaza el repositorio | — |
-| P3 | Firma y notarización | Aplazada. La guía de uso avisa de Gatekeeper | Los artefactos no se firman |
+| P2 | Firma y notarización | Release firma con Developer ID, notoriza y grapa el ticket en `OwnTerm.app` y en el DMG. El tap rechaza bumps sin staple en la `.app` | Los `.tar.gz` / `.zip` de macOS, Linux y Windows no van firmados |
 
 ## Siguientes huecos
 
 1. Adaptadores nativos de Anthropic y Google (opcional, hoy funcionan vía OpenRouter o proxies OpenAI-compatible).
 2. Limpiar código muerto heredado de pantallas de nube y enlaces `docs.warp.dev` restantes.
-3. Firma y notarización de `OwnTerm.app` para macOS.
