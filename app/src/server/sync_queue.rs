@@ -688,11 +688,27 @@ impl SyncQueue {
                 | QueueItem::UpdateMCPServer { id, revision, .. }
                 | QueueItem::UpdateAIExecutionProfile { id, revision, .. }
                 | QueueItem::UpdateTemplatableMCPServer { id, revision, .. }
-                | QueueItem::UpdateCloudEnvironment { id, revision, .. }
+                | QueueItem::UpdateCloudEnvironment { id, revision, .. } => {
+                    Self::maybe_update_queue_item_with_new_revision(
+                        &self.client_id_to_server,
+                        id,
+                        server_id,
+                        revision,
+                        &new_revision,
+                    );
+                }
                 #[cfg(feature = "cloud_objects")]
-                | QueueItem::UpdateScheduledAmbientAgent { id, revision, .. }
+                QueueItem::UpdateScheduledAmbientAgent { id, revision, .. } => {
+                    Self::maybe_update_queue_item_with_new_revision(
+                        &self.client_id_to_server,
+                        id,
+                        server_id,
+                        revision,
+                        &new_revision,
+                    );
+                }
                 #[cfg(feature = "cloud_objects")]
-                | QueueItem::UpdateCloudAgentConfig { id, revision, .. } => {
+                QueueItem::UpdateCloudAgentConfig { id, revision, .. } => {
                     Self::maybe_update_queue_item_with_new_revision(
                         &self.client_id_to_server,
                         id,

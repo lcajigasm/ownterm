@@ -34,8 +34,10 @@ pub(crate) fn long_context_pricing_warning_title() -> FormattedTextInline {
 }
 
 mod config;
+#[cfg(feature = "cloud_objects")]
 pub mod editor;
 pub mod model_menu_items;
+#[cfg(feature = "cloud_objects")]
 pub mod profiles;
 pub use config::{ExecutionProfileId, ExecutionProfilesConfig};
 

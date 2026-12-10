@@ -45,6 +45,7 @@ use crate::autoupdate::{self, AutoupdateStage, AutoupdateState};
 use crate::server::ids::ServerId;
 #[cfg(not(target_family = "wasm"))]
 use crate::settings::IapRoutingSettings;
+#[cfg(feature = "cloud_objects")]
 use crate::settings::cloud_preferences::CloudPreferencesSettings;
 use crate::workspace::WorkspaceAction;
 use crate::workspaces::update_manager::TeamUpdateManager;
@@ -120,6 +121,7 @@ pub enum MainPageAction {
     Relaunch,
     DownloadUpdate,
     CheckForUpdate,
+    #[cfg(feature = "cloud_objects")]
     ToggleSettingsSync,
     Upgrade {
         team_uid: Option<ServerId>,
