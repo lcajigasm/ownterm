@@ -1,3 +1,4 @@
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{Owner, Space};
 
 mod embedded_fuzzy_match;

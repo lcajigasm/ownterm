@@ -32,7 +32,9 @@ use super::{AIAgentInput, MCPContext, MCPServer, RequestMetadata, ServerOutputId
 use crate::ai::agent::conversation::AIConversationId;
 use crate::ai::ambient_agents::AmbientAgentTaskId;
 use crate::ai::blocklist::{BlocklistAIPermissions, RequestInput, SessionContext};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::AIExecutionProfileAppExt;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::llms::{LLMId, LLMPreferences};
 use crate::ai::mcp::TemplatableMCPServerManager;
@@ -180,6 +182,10 @@ pub struct RequestParams {
     pub autonomy_level: warp_multi_agent_api::AutonomyLevel,
     pub isolation_level: warp_multi_agent_api::IsolationLevel,
     pub web_search_enabled: bool,
+    /// Web search provider URL (e.g. Brave Search API endpoint).
+    pub web_search_api_url: String,
+    /// Web search provider API key.
+    pub web_search_api_key: String,
     pub computer_use_enabled: bool,
     pub ask_user_question_enabled: bool,
     pub research_agent_enabled: bool,
@@ -245,6 +251,8 @@ impl RequestParams {
             autonomy_level: Default::default(),
             isolation_level: Default::default(),
             web_search_enabled: false,
+            web_search_api_url: String::new(),
+            web_search_api_key: String::new(),
             computer_use_enabled: false,
             ask_user_question_enabled: false,
             research_agent_enabled: false,
@@ -390,8 +398,11 @@ impl RequestParams {
             warp_multi_agent_api::IsolationLevel::None
         };
 
-        let web_search_enabled =
-            BlocklistAIPermissions::as_ref(app).get_web_search_enabled(app, terminal_view_id);
+        let web_search_config = BlocklistAIPermissions::as_ref(app)
+            .get_web_search_config_for_terminal(app, terminal_view_id);
+        let web_search_enabled = web_search_config.0;
+        let web_search_api_url = web_search_config.1;
+        let web_search_api_key = web_search_config.2;
         let research_agent_enabled = app
             .private_user_preferences()
             .read_value("ResearchAgentEnabled")
@@ -466,6 +477,8 @@ impl RequestParams {
             autonomy_level,
             isolation_level,
             web_search_enabled,
+            web_search_api_url,
+            web_search_api_key,
             computer_use_enabled,
             ask_user_question_enabled,
             research_agent_enabled,

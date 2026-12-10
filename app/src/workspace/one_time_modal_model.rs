@@ -929,7 +929,7 @@ impl OneTimeModalModel {
             }
         });
 
-        let should_show = !matches!(ChannelState::channel(), Channel::Integration);
+        let should_show = !matches!(ChannelState::channel(), Channel::Integration | Channel::Oss);
         self.set_agent_cli_launch_modal_open(should_show, ctx);
         should_show
     }

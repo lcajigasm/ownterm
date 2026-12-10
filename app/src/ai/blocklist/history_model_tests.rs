@@ -32,6 +32,7 @@ use crate::ai::blocklist::ResponseStreamId;
 use crate::ai::blocklist::controller::RequestInput;
 use crate::ai::llms::LLMId;
 use crate::auth::AuthStateProvider;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{Owner, Revision, ServerMetadata, ServerPermissions};
 use crate::features::FeatureFlag;
 use crate::input_suggestions::HistoryInputSuggestion;

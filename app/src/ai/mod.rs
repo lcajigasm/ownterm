@@ -66,11 +66,15 @@ pub use request_usage_model::*;
 use warpui::AppContext;
 #[cfg(not(target_family = "wasm"))]
 pub mod agent_sdk;
+#[cfg(feature = "cloud_objects")]
 pub mod cloud_agent_config;
 pub mod cloud_agent_settings;
+#[cfg(feature = "cloud_objects")]
 pub mod cloud_environments;
 pub mod connected_self_hosted_workers;
+#[cfg(feature = "cloud_objects")]
 pub mod execution_profiles;
+#[cfg(feature = "cloud_objects")]
 pub mod facts;
 pub(crate) mod generate_block_title;
 pub(crate) mod generate_code_review_content;

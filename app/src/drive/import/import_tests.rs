@@ -4,8 +4,10 @@ use warp_core::ui::appearance::Appearance;
 use warpui::App;
 
 use super::expand_dirs;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::network::NetworkStatus;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::sync_queue::SyncQueue;
 use crate::workspaces::team_tester::TeamTesterStatus;

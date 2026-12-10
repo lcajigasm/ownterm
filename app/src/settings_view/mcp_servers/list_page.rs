@@ -25,6 +25,7 @@ use warpui::{
 
 use crate::ToastStack;
 use crate::ai::mcp::gallery::MCPGalleryManagerEvent;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::mcp::templatable::{GalleryData, TemplatableMCPServer};
 use crate::ai::mcp::templatable_manager::{
     TemplatableMCPServerManager, TemplatableMCPServerManagerEvent,
@@ -42,7 +43,9 @@ use crate::ai::mcp::{
     file_based_manager::FileBasedMCPManagerEvent,
 };
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{GenericStringObjectFormat, JsonObjectType};
 use crate::drive::CloudObjectTypeAndId;
 use crate::editor::{

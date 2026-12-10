@@ -2,6 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "cloud_objects")]
+#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::CodeForge;
 use instant::Instant;
 use warp_server_client::HttpStatusError;

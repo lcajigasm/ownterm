@@ -70,6 +70,7 @@ use crate::ai::ambient_agents::task::{HarnessConfig, TaskAttachment};
 use crate::ai::attachment_utils::attachments_download_dir;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::aws_credentials::{BedrockOidcCredentialsConfig, refresh_aws_credentials_oidc};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{
     AmbientAgentEnvironment, CloudAmbientAgentEnvironment, SourceRepo,
 };
@@ -77,7 +78,9 @@ use crate::ai::llms::LLMId;
 use crate::ai::skills::ResolvedSkill;
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::{AuthManager, AuthManagerEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectLookup as _;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::send_telemetry_sync_from_app_ctx;
 use crate::server::ids::{ServerId, SyncId};
@@ -650,6 +653,7 @@ fn build_execution_task_and_options(
     AgentDriverOptions,
     Task,
     Option<String>,
+    #[cfg(feature = "cloud_objects")]
     crate::ai::cloud_environments::ProvidersConfig,
 )> {
     let RepositoryContract {

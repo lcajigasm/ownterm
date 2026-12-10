@@ -21,6 +21,7 @@ use crate::ai::ambient_agents::{
 use crate::ai::blocklist::history_model::BlocklistAIHistoryModel;
 use crate::auth::user::TEST_USER_UID;
 use crate::auth::{AuthStateProvider, UserUid};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     Owner, Revision, ServerGuestSubject, ServerMetadata, ServerObjectGuest, ServerPermissions,
 };

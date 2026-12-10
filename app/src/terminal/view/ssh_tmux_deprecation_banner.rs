@@ -196,7 +196,13 @@ impl TypedActionView for SshTmuxDeprecationBanner {
                 ctx.emit(SshTmuxDeprecationBannerEvent::Dismissed);
             }
             SshTmuxDeprecationBannerAction::LearnMore => {
-                ctx.open_url(SSH_DOCS_URL);
+                // In OSS mode, don't open Warp-hosted documentation.
+                if !matches!(
+                    warp_core::channel::ChannelState::channel(),
+                    warp_core::channel::Channel::Oss
+                ) {
+                    ctx.open_url(SSH_DOCS_URL);
+                }
                 ctx.emit(SshTmuxDeprecationBannerEvent::Dismissed);
             }
         }

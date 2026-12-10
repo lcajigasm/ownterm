@@ -4,11 +4,15 @@ use warpui::integration::TestStep;
 use warpui::windowing::WindowManager;
 use warpui::{SingletonEntity, WindowId, async_assert};
 
+#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::AIMemory;
 use crate::ai::facts::view::AIFactPage;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::integration_testing::view_getters::workspace_view;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::{ClientId, SyncId};
 use crate::workspaces::user_workspaces::UserWorkspaces;

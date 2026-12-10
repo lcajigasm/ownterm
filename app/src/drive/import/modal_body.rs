@@ -21,6 +21,7 @@ use super::nodes::{
 };
 use super::queue::{ImportQueue, ImportQueueArgs, ImportQueueEvent, ParentId, RequestContent};
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Owner;
 use crate::server::ids::{ClientId, SyncId};
 use crate::server::sync_queue::SyncQueue;

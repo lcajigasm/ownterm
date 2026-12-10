@@ -27,13 +27,20 @@ use warpui::text_layout::TextFrame;
 use warpui::units::{IntoPixels, Pixels};
 use warpui::{AppContext, Element, LayoutContext, SingletonEntity, SizeConstraint};
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObject;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::drive::DriveObjectType;
+#[cfg(feature = "cloud_objects")]
 use crate::drive::cloud_object_styling::warp_drive_icon_color;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{HashableId, ToServerId};
 use crate::ui_components::icons::Icon;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, WorkflowId};
 
 // Spacing for the embedded workflow card.

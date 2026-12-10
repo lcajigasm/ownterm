@@ -52,6 +52,7 @@ use super::sharing::dialog::{SharingDialog, SharingDialogEvent};
 use super::sharing::{ContentEditability, ShareableObject};
 use super::{CloudObjectTypeAndId, DriveObjectType, DriveSortOrder};
 use crate::ai::document::ai_document_model::AIDocumentId;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::{AIFact, AIMemory};
 use crate::appearance::Appearance;
 use crate::auth::AuthStateProvider;
@@ -59,8 +60,11 @@ use crate::auth::auth_manager::{AuthManager, LoginGatedFeature};
 use crate::auth::auth_state::AuthState;
 use crate::auth::auth_view_modal::AuthViewVariant;
 use crate::banner::BannerState;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::{CloudViewModel, CloudViewModelEvent, UpdateTimestamp};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObject, CloudObjectEventEntrypoint, CloudObjectLocation, CloudObjectSyncStatus,
     GenericCloudObject, GenericStringObjectFormat, JsonObjectType, NumInFlightRequests, ObjectType,
@@ -73,6 +77,7 @@ use crate::features::FeatureFlag;
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
 use crate::network::NetworkStatus;
 use crate::notebooks::CloudNotebookModel;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     FetchSingleObjectOption, InitiatedBy, UpdateManager,
 };
@@ -93,7 +98,9 @@ use crate::ui_components::menu_button::{MenuDirection, icon_button_with_context_
 use crate::uri::web_intent_parser::open_url_on_desktop;
 use crate::util::color::coloru_with_opacity;
 use crate::view_components::{Dropdown, DropdownItem};
-use crate::workflows::{CloudWorkflow, WorkflowViewMode};
+#[cfg(feature = "cloud_objects")]
+use crate::workflows::CloudWorkflow;
+use crate::workflows::WorkflowViewMode;
 use crate::workspace::active_terminal_in_window;
 use crate::workspaces::update_manager::TeamUpdateManager;
 use crate::workspaces::user_workspaces::UserWorkspaces;
@@ -505,11 +512,10 @@ struct MouseStateHandles {
     search_button_mouse_state: MouseStateHandle,
 }
 
+/// Which "main drive index" or "trash index" variant the index view is displaying.
+/// Re-exported at the drive crate level for use by DriveSortOrder.
 #[derive(Copy, Clone, PartialEq)]
-pub enum DriveIndexVariant {
-    MainIndex,
-    Trash,
-}
+pub use super::DriveIndexVariant;
 
 #[derive(Clone)]
 struct SpaceMenuState {

@@ -12,7 +12,9 @@ use warpui::{SingletonEntity, async_assert};
 use crate::BlocklistAIHistoryModel;
 use crate::ai::agent::conversation::AIConversation;
 use crate::ai::agent::{AIAgentActionType, AIAgentOutputStatus, FinishedAIAgentOutput};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::ActionPermission;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::llms::{LLMId, LLMPreferences};
 use crate::integration_testing::agent_mode::{

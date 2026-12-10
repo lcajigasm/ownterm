@@ -8,8 +8,11 @@ use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{AppContext, Element, SingletonEntity};
 
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObject;
+#[cfg(feature = "cloud_objects")]
 use crate::drive::DriveObjectType;
+#[cfg(feature = "cloud_objects")]
 use crate::drive::cloud_object_styling::warp_drive_icon_color;
 use crate::notebooks::CloudNotebook;
 use crate::search::item::{IconLocation, SearchItem};

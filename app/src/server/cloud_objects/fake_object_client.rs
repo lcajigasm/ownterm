@@ -24,8 +24,11 @@ use chrono::{DateTime, Utc};
 use cloud_object_client::ObjectPermissionUpdateResult;
 use warp_graphql::object_permissions::AccessLevel;
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{ObjectActionHistory, ObjectActionType};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     BulkCreateCloudObjectResult, BulkCreateGenericStringObjectsRequest, CreateCloudObjectResult,
     CreateObjectRequest, CreatedCloudObject, GenericStringObjectFormat,

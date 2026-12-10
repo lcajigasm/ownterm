@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.ownterm.OwnTerm</id>
+
+  <name>OwnTerm</name>
+  <summary>Open-source, local-first AI terminal</summary>
+
+  <developer name="OwnTerm Contributors">
+    <url>https://ownterm.dev</url>
+  </developer>
+
+  <url type="homepage">https://ownterm.dev</url>
+  <url type="bug-tracker">https://github.com/lcajigasm/ownterm/issues</url>
+
+  <metadata_license>AGPL-3.0-or-later AND MIT</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+
+  <description>
+    <p>
+      OwnTerm is an open-source AI terminal that runs entirely locally.
+      No account required, no telemetry uploaded, no vendor lock-in.
+    </p>
+    <p>
+      Connect your own API key (OpenAI, Anthropic, Ollama, LM Studio,
+      vLLM, OpenRouter, Groq, Azure, and more) or run local models.
+      OwnTerm gives you the full Warp agent experience without
+      sending your data to any cloud.
+    </p>
+    <p>Key features:</p>
+    <ul>
+      <li>No account or login required</li>
+      <li>No telemetry — all data stays on your machine</li>
+      <li>BYOK: bring your own API key to any model provider</li>
+      <li>Local models via Ollama, LM Studio, vLLM</li>
+      <li>AI agent with tool calling, streaming, and shell access</li>
+      <li>Modern block-based UX with code formatting</li>
+      <li>SSH client with durable sessions</li>
+      <li>Cross-platform: macOS, Linux, Windows</li>
+    </ul>
+  </description>
+
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+  </categories>
+
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>shell</keyword>
+    <keyword>ai</keyword>
+    <keyword>agent</keyword>
+    <keyword>command-line</keyword>
+    <keyword>private</keyword>
+    <keyword>open-source</keyword>
+    <keyword>local</keyword>
+    <keyword>llm</keyword>
+  </keywords>
+
+  <launchable type="desktop-id">dev.ownterm.OwnTerm.desktop</launchable>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>OwnTerm with AI agent inline</caption>
+      <image></image>
+    </screenshot>
+  </screenshots>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="PLACEHOLDER" date="PLACEHOLDER_DATE" type="stable">
+      <description>
+        <p>Initial open-source release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -15,9 +15,13 @@ use warpui::{
 };
 
 use crate::ai::agent::SuggestedRule;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::{AIFact, AIMemory, CloudAIFactModel};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Owner;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
 use crate::drive::CloudObjectTypeAndId;
 use crate::editor::{
@@ -27,6 +31,7 @@ use crate::editor::{
 use crate::modal::{Modal, ModalEvent};
 use crate::network::NetworkStatus;
 use crate::send_telemetry_from_ctx;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, OperationSuccessType, UpdateManager, UpdateManagerEvent,
 };

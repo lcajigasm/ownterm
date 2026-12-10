@@ -6,7 +6,9 @@ use warpui::ui_components::components::UiComponent as _;
 use warpui::{AppContext, Element, SingletonEntity as _};
 
 use super::style;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::ServerObjectContainer;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::drive::CloudObjectTypeAndId;
 use crate::server::ids::SyncId;

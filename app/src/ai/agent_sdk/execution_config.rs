@@ -2,6 +2,7 @@ use std::path::{Component, PathBuf};
 
 use ai::hooks::{HookFormat, HookOnAsk, HookSourceKind, HookSourcePolicy};
 use anyhow::{Context as _, bail};
+#[cfg(feature = "cloud_objects")]
 use cloud_object_models::CodeForge as RuntimeForge;
 use serde_json::{Map, Value};
 use warp_cli::agent::{Harness, RepositoryHeadRef};
@@ -18,6 +19,7 @@ use warp_graphql::queries::execution_config::{
 use super::driver::environment::ResolvedRepository;
 use super::driver::hooks::{ConfiguredHookLocation, ConfiguredHookSource};
 use super::{config_file, mcp_config};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{
     AwsProviderConfig, GcpProviderConfig, ProvidersConfig, SourceRepo,
 };

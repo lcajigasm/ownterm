@@ -82,12 +82,16 @@ use crate::app_state::{
 use crate::auth::UserUid;
 use crate::auth::auth_manager::PersistedCurrentUserInformation;
 use crate::auth::auth_state::AuthStateProvider;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{
     ObjectAction, ObjectActionSubtype, object_action_from_persisted,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::{CloudStringObject, GenericStringObjectId};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, ObjectIdType};
 use crate::code::editor_management::CodeSource;
+#[cfg(feature = "cloud_objects")]
 use crate::drive::OpenWarpDriveObjectSettings;
 use crate::notebooks::NotebookId;
 use crate::persistence::block_list::{
@@ -99,6 +103,7 @@ use crate::persistence::model::{
     ProjectRules, UserProfile,
 };
 use crate::server::experiments::ServerExperiment;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, HashableId, ServerId, SyncId};
 use crate::server::telemetry::TelemetryEvent;
 use crate::settings_view::SettingsSection;

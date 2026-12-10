@@ -14,7 +14,9 @@ use warpui::{AppContext, Entity, EntityId, ModelContext, SingletonEntity};
 
 use super::BlocklistAIHistoryModel;
 use crate::ai::agent::conversation::AIConversationId;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::{
     AIExecutionProfile, ActionPermission, AskUserQuestionPermission, ComputerUsePermission,
     ExecutionProfileId, WriteToPtyPermission,
@@ -213,6 +215,8 @@ impl BlocklistAIPermissions {
             context_window_limit: profile_data.context_window_limit,
             autosync_plans_to_warp_drive: profile_data.autosync_plans_to_warp_drive,
             web_search_enabled: profile_data.web_search_enabled,
+            web_search_api_url: profile_data.web_search_api_url.clone(),
+            web_search_api_key: profile_data.web_search_api_key.clone(),
         }
     }
 
@@ -604,6 +608,23 @@ impl BlocklistAIPermissions {
         let active_profile =
             AIExecutionProfilesModel::as_ref(ctx).active_profile(terminal_view_id, ctx);
         self.get_web_search_enabled_for_profile(ctx, active_profile.id())
+    }
+
+    pub fn get_web_search_config_for_terminal(
+        &self,
+        ctx: &AppContext,
+        terminal_view_id: Option<EntityId>,
+    ) -> (bool, String, String) {
+        let active_profile =
+            AIExecutionProfilesModel::as_ref(ctx).active_profile(terminal_view_id, ctx);
+        let profiles_model = AIExecutionProfilesModel::as_ref(ctx);
+        let profile = profiles_model
+            .get_profile_by_id(active_profile.id(), ctx)
+            .unwrap_or_else(|| profiles_model.default_profile(ctx));
+        let enabled = self.get_web_search_enabled_for_profile(ctx, active_profile.id());
+        let api_url = profile.data().web_search_api_url.clone();
+        let api_key = profile.data().web_search_api_key.clone();
+        (enabled, api_url, api_key)
     }
 
     pub fn get_computer_use_setting_for_profile(

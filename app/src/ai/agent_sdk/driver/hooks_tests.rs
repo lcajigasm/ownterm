@@ -5,6 +5,7 @@ use ai::hooks::{
     HookSourceKind, HookSourceLocation, HookSourcePolicy,
 };
 use ai_types::{AIAgentActionId, AIConversationId};
+#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::CodeForge;
 use serde_json::Value;
 use warp_cli::agent::OutputFormat;

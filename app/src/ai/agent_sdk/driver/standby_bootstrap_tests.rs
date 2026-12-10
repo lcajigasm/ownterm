@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
 use clap::Parser;
+#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_client::{InitialLoadResponse, MockObjectClient};
 use command::r#async::Command as ProcessCommand;
 use futures::executor::block_on;
@@ -30,6 +31,7 @@ use crate::LaunchMode;
 use crate::ai::agent_sdk::dispatch_command;
 use crate::auth::AuthStateProvider;
 use crate::auth::credentials::Credentials;
+#[cfg(all(test, feature = "cloud_objects"))]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::server_api::ServerApiProvider;
 use crate::server::server_api::prewarmed_sandbox::PREWARMED_SANDBOX_WORKLOAD_TOKEN_HEADER;

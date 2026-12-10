@@ -1,4 +1,5 @@
 use crate::anyhow;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{
     ObjectAction, ObjectActionHistory, ObjectActionSubtype, ObjectActionType,
 };

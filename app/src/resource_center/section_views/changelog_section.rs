@@ -362,6 +362,13 @@ impl SectionView for ChangelogSectionView {
     }
 
     fn section_link(&self, appearance: &Appearance) -> Option<Box<dyn Element>> {
+        // Hide the "Read all changelogs" link in OSS since it points to Warp docs.
+        if matches!(
+            warp_core::channel::ChannelState::channel(),
+            warp_core::channel::Channel::Oss
+        ) {
+            return None;
+        }
         Some(
             appearance
                 .ui_builder()

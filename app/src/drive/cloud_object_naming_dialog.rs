@@ -12,6 +12,7 @@ use warpui::{AppContext, Element, ViewHandle};
 use super::DriveObjectType;
 use super::index::DriveIndexAction;
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
 use crate::editor::EditorView;
 use crate::server::ids::SyncId;

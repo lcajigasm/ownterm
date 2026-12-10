@@ -12,6 +12,7 @@ use cloud_object_client::{
     ObjectPermissionsUpdateData, ObjectUpdateMessage,
 };
 pub use cloud_object_client::{GuestIdentifier, ObjectClient};
+#[cfg(feature = "cloud_objects")]
 use cloud_object_models::JsonSerializer;
 use cynic::{MutationBuilder, QueryBuilder, SubscriptionBuilder};
 use warp_errors::report_error;
@@ -122,16 +123,21 @@ use warp_graphql::queries::get_updated_cloud_objects::{
 use warp_graphql::subscriptions::get_warp_drive_updates::GetWarpDriveUpdates;
 use warp_graphql::subscriptions::start_graphql_streaming_operation;
 
+#[cfg(feature = "cloud_objects")]
+#[cfg(feature = "cloud_objects")]
 use crate::ai::ambient_agents::scheduled::ScheduledAmbientAgent;
 use crate::ai::cloud_environments::AmbientAgentEnvironment;
 use crate::ai::document::ai_document_model::AIDocumentId;
 use crate::ai::execution_profiles::AIExecutionProfile;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::AIFact;
 use crate::ai::mcp::{MCPServer, TemplatableMCPServer};
 use crate::channel::ChannelState;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::{
     GenericStringModel, GenericStringObjectId, Serializer, StringModel,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     BulkCreateCloudObjectResult, BulkCreateGenericStringObjectsRequest, CreateCloudObjectResult,
     CreateObjectRequest, CreatedCloudObject, GenericCloudObject, GenericServerObject,
@@ -766,6 +772,7 @@ impl ObjectClient for ServerApi {
                     .unwrap_or_default();
 
                 let mut updated_generic_string_objects = HashMap::new();
+                #[cfg(feature = "cloud_objects")]
                 if let Some(objects) = output.generic_string_objects {
                     for gso in objects {
                         match gso.format {
@@ -825,6 +832,7 @@ impl ObjectClient for ServerApi {
                                     gso,
                                 );
                             }
+                            #[cfg(feature = "cloud_objects")]
                             warp_graphql::generic_string_object::GenericStringObjectFormat::JsonScheduledAmbientAgent => {
                                 parse_server_gso::<ScheduledAmbientAgent, JsonSerializer>(
                                     &mut updated_generic_string_objects,

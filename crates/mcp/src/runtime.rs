@@ -10,7 +10,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use cfg_if::cfg_if;
+#[cfg(feature = "cloud_objects")]
 use cloud_object_models::{StaticEnvVar, TransportType};
+#[cfg(not(feature = "cloud_objects"))]
+use crate::cloud_object_stub_models::{StaticEnvVar, TransportType};
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use rmcp::model::{
     ClientConfig, ClientJsonRpcMessage, ClientRequest, DiscoverRequest, DiscoverRequestParams,

@@ -9,6 +9,9 @@ pub mod sse_transport;
 #[cfg(not(target_family = "wasm"))]
 pub mod tool_call;
 
+#[cfg(not(feature = "cloud_objects"))]
+mod cloud_object_stub_models;
+
 use uuid::Uuid;
 
 /// Information about a single connected MCP server.

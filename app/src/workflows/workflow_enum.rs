@@ -1,14 +1,20 @@
+#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{
     CloudWorkflowEnum, CloudWorkflowEnumModel, EnumVariants, WorkflowEnum,
 };
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::json_model::JsonModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     GenericStringObjectFormat, GenericStringObjectUniqueKey, JsonObjectType, Revision,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::server::sync_queue::QueueItem;
 
+#[cfg(feature = "cloud_objects")]
 impl StringModel for WorkflowEnum {
     type CloudObjectType = CloudWorkflowEnum;
 
@@ -53,6 +59,7 @@ impl StringModel for WorkflowEnum {
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 impl JsonModel for WorkflowEnum {
     fn json_object_type() -> JsonObjectType {
         JsonObjectType::WorkflowEnum

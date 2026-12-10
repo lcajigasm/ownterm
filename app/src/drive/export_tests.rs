@@ -10,14 +10,18 @@ use warp_util::path::ShellFamily;
 use warpui::{AddSingletonModel, App, SingletonEntity, WindowId};
 
 use super::{ExportEvent, ExportId, ExportManager, safe_filename};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObjectMetadata, CloudObjectPermissions, ObjectIdType, ObjectType, Space,
 };
 use crate::drive::CloudObjectTypeAndId;
 use crate::notebooks::{CloudNotebook, CloudNotebookModel, NotebookId};
 use crate::server::ids::SyncId;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, CloudWorkflowModel, WorkflowId};
 use crate::workspace::ToastStack;
 use crate::workspaces::user_workspaces::UserWorkspaces;

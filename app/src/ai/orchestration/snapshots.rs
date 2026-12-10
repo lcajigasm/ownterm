@@ -16,6 +16,7 @@ use super::providers::{
 };
 use crate::LLMPreferences;
 use crate::ai::auth_secret_types::auth_secret_types_for_harness;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{CloudAmbientAgentEnvironment, environment_matches_scope};
 use crate::ai::connected_self_hosted_workers::ConnectedSelfHostedWorkersModel;
 use crate::ai::harness_availability::{AuthSecretFetchState, HarnessAvailabilityModel};
@@ -23,6 +24,7 @@ use crate::ai::harness_display;
 use crate::ai::local_harness_setup::{
     LocalHarnessSetupState, local_harness_is_product_enabled, local_harness_setup_state,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectLookup as _;
 use crate::workspaces::user_workspaces::TeamScope;
 

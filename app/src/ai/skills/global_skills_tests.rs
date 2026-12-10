@@ -9,6 +9,7 @@ use warp_util::remote_path::RemotePath;
 use warp_util::standardized_path::StandardizedPath;
 
 use super::{filter_skills_by_spec, resolve_skill_repos};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::GithubRepo;
 
 #[test]

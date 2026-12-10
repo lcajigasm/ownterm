@@ -389,6 +389,12 @@ pub struct AIExecutionProfile {
 
     /// Whether the agent may use web search when helpful for completing tasks
     pub web_search_enabled: bool,
+
+    /// Web search provider URL (e.g. Brave Search API endpoint).
+    pub web_search_api_url: String,
+
+    /// Web search provider API key.
+    pub web_search_api_key: String,
 }
 
 impl Default for AIExecutionProfile {
@@ -416,6 +422,8 @@ impl Default for AIExecutionProfile {
             context_window_limit: None,
             autosync_plans_to_warp_drive: true,
             web_search_enabled: true,
+            web_search_api_url: String::new(),
+            web_search_api_key: String::new(),
         }
     }
 }
@@ -455,6 +463,8 @@ impl AIExecutionProfile {
             context_window_limit: None,
             autosync_plans_to_warp_drive: false,
             web_search_enabled: true,
+            web_search_api_url: String::new(),
+            web_search_api_key: String::new(),
         }
     }
 
@@ -511,6 +521,8 @@ impl AIExecutionProfile {
             context_window_limit: None,
             autosync_plans_to_warp_drive: FeatureFlag::SyncAmbientPlans.is_enabled(),
             web_search_enabled: true,
+            web_search_api_url: String::new(),
+            web_search_api_key: String::new(),
         }
     }
 }

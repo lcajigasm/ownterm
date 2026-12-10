@@ -77,12 +77,14 @@ use crate::ai::blocklist::{
     ConversationStatusUpdate, FinalizeReason, QueuedQueryEvent, QueuedQueryModel,
     finalize_recording_for_conversation,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::CloudAmbientAgentEnvironment;
 use crate::ai::document::ai_document_model::{AIDocumentModel, AIDocumentModelEvent};
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::llms::{LLMId, LLMPreferences};
 use crate::auth::AuthStateProvider;
 use crate::auth::credentials::Credentials;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, CloudObjectLookup as _};
 use crate::send_telemetry_from_app_ctx;
 use crate::server::ids::{ServerId, SyncId};
@@ -1078,6 +1080,7 @@ pub(crate) struct StandbyWorkspace {
     /// What was prepared. An assignment is accepted only when its own workspace matches this.
     pub configuration: environment::WorkspaceConfiguration,
     /// Repositories to scan for skills, carried over from the preparation.
+    #[cfg(feature = "cloud_objects")]
     pub repositories: Vec<crate::ai::cloud_environments::SourceRepo>,
     /// Skill files read from those repositories and the global selection, registered once the
     /// assigned run knows its listing mode.
@@ -1113,6 +1116,7 @@ pub struct AgentDriver {
     /// without re-deriving precedence.
     resolved_env_vars: Arc<HashMap<OsString, OsString>>,
     preparation_file: Option<environment_preparation::PreparationFile>,
+    #[cfg(feature = "cloud_objects")]
     deferred_repositories: Vec<crate::ai::cloud_environments::SourceRepo>,
     setup_vars: Option<setup_vars::SetupVars>,
     harness_config_dir: Option<TempDir>,

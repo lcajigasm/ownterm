@@ -22,8 +22,11 @@ use warpui::{
 
 use super::{AIFact, CloudAIFact, CloudAIFactModel, is_edit_allowed, is_syncing, style};
 use crate::ai::facts::AIMemory;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObject, GenericStringObjectFormat, JsonObjectType, Owner, Revision,
 };
@@ -34,7 +37,9 @@ use crate::editor::{
 };
 use crate::network::NetworkStatus;
 use crate::search_bar::SearchBar;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{UpdateManager, UpdateManagerEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, SyncId};
 use crate::server::sync_queue::SyncQueue;
 use crate::settings::{AISettings, AISettingsChangedEvent};

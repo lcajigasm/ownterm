@@ -7,7 +7,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
+#[cfg(feature = "cloud_objects")]
 use cloud_object_models::{ServerSentEvents, StaticHeader, TransportType};
+#[cfg(not(feature = "cloud_objects"))]
+use crate::cloud_object_stub_models::{ServerSentEvents, StaticHeader, TransportType};
 use futures::FutureExt as _;
 use rmcp::model::{
     CallToolRequestParams, DiscoverResult, ErrorCode, ErrorData, Resource, ServerCapabilities, Tool,

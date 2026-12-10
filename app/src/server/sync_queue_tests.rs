@@ -6,23 +6,30 @@ use anyhow::anyhow;
 use chrono::{DateTime, Duration, Utc};
 use cloud_object_client::MockObjectClient;
 use cloud_objects::cloud_object::ServerPermissions;
+#[cfg(feature = "cloud_objects")]
 use firebase::FirebaseError;
 use itertools::Itertools;
 use warpui::{App, Entity, ModelHandle, SingletonEntity};
 
 use super::QueueDependency;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::{AIFact, AIMemory, CloudAIFactModel};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{
     ObjectAction, ObjectActionHistory, ObjectActionSubtype, ObjectActionType,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudModelType, CloudObjectEventEntrypoint, CreateCloudObjectResult, CreatedCloudObject,
     GenericStringObjectFormat, JsonObjectType, ObjectIdType, ObjectType, Owner, Revision,
     RevisionAndLastEditor, ServerCreationInfo, UpdateCloudObjectResult,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::drive::CloudObjectTypeAndId;
 use crate::notebooks::{CloudNotebookModel, NotebookId};
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::InitiatedBy;
 use crate::server::ids::{ClientId, HashableId, ServerId, ServerIdAndType, SyncId};
 use crate::server::server_api::ServerApiProvider;
@@ -498,6 +505,7 @@ fn test_dequeue_after_transient_failure() {
     });
 }
 
+#[cfg(feature = "cloud_objects")]
 #[test]
 fn test_no_dequeue_after_intransient_failure() {
     App::test((), |mut app| async move {

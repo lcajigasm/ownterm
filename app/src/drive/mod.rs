@@ -1,29 +1,48 @@
 pub mod cloud_action_confirmation_dialog;
+#[cfg(feature = "cloud_objects")]
 mod cloud_object_naming_dialog;
 pub mod cloud_object_styling;
 pub mod drive_helpers;
 pub mod empty_trash_confirmation_dialog;
+#[cfg(feature = "cloud_objects")]
 pub mod export;
+#[cfg(feature = "cloud_objects")]
 pub mod folders;
+#[cfg(feature = "cloud_objects")]
 pub mod import;
+#[cfg(feature = "cloud_objects")]
 pub(crate) mod index;
+#[cfg(feature = "cloud_objects")]
 pub mod items;
+#[cfg(feature = "cloud_objects")]
 pub mod panel;
 pub mod settings;
+#[cfg(feature = "cloud_objects")]
 pub mod sharing;
+#[cfg(feature = "cloud_objects")]
 pub mod workflows;
 
 use std::cmp::Ordering;
 use std::fmt;
 
+/// Which "main drive index" or "trash index" variant the index view is displaying.
+#[derive(Copy, Clone, PartialEq)]
+pub enum DriveIndexVariant {
+    MainIndex,
+    Trash,
+}
+
+#[cfg(feature = "cloud_objects")]
 pub use cloud_objects::drive::CloudObjectTypeAndId;
-pub use index::DriveIndexVariant;
+#[cfg(feature = "cloud_objects")]
 pub use panel::{DrivePanel, DrivePanelEvent};
 use serde::{Deserialize, Serialize};
 use warp_core::user_preferences::GetUserPreferences as _;
 use warpui::AppContext;
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::{CloudViewModel, UpdateTimestamp};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, ObjectType};
 use crate::server::ids::ServerId;
 use crate::ui_components::icons::Icon;

@@ -4,6 +4,7 @@
 use warpui::{Entity, ModelContext};
 
 use crate::ai::ambient_agents::telemetry::HandoffEntryPoint;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 
 #[derive(Clone)]

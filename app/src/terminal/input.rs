@@ -194,6 +194,7 @@ use crate::ai::connected_self_hosted_workers::{
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::conversation_export::export_conversation_markdown;
 use crate::ai::document::ai_document_model::{AIDocumentId, AIDocumentVersion};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::harness_availability::{
     CloudAgentStartBlocker, HarnessAvailabilityModel, cloud_agent_start_blocker,
@@ -213,10 +214,15 @@ use crate::ai::skills::{SkillOpenOrigin, SkillTelemetryEvent};
 use crate::ai_assistant::execution_context::execution_context_for_session;
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::channel::{Channel, ChannelState};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::ObjectActionType;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, CloudObjectLookup as _, Space};
 #[cfg(feature = "local_fs")]
 use crate::code::editor_management::CodeSource;
@@ -257,7 +263,9 @@ use crate::search::ai_context_menu::mixer::AIContextMenuSearchableAction;
 use crate::search::ai_context_menu::search::is_valid_search_query;
 use crate::search::ai_context_menu::view::AIContextMenuAction;
 use crate::search::slash_command_menu::static_commands::commands::{self, COMMAND_REGISTRY};
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::server::server_api::ServerApi;
 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -345,17 +353,23 @@ use crate::voltron::{
     Voltron, VoltronEvent, VoltronFeatureView, VoltronFeatureViewHandle, VoltronFeatureViewMeta,
     VoltronItem, VoltronMetadata,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::aliases::WorkflowAliases;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::command_parser::{
     WorkflowArgumentIndex, WorkflowDisplayData, compute_workflow_display_data,
     compute_workflow_display_data_for_history_command,
     compute_workflow_display_data_with_overrides,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::info_box::{
     WORKFLOW_PARAMETER_HIGHLIGHT_COLOR, WorkflowsInfoBoxViewEvent, WorkflowsMoreInfoView,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::local_workflows::LocalWorkflows;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow_enum::EnumVariants;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::{self, WorkflowSelectionSource, WorkflowSource, WorkflowType};
 use crate::workspace::sync_inputs::SyncedInputState;
 use crate::workspace::{
@@ -4981,6 +4995,7 @@ impl Input {
 
     #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
     fn maybe_launch_cloud_handoff_request(&mut self, ctx: &mut ViewContext<Self>) -> bool {
+        #[cfg(feature = "cloud_objects")]
         use crate::cloud_object::CloudObjectLookup as _;
 
         if !FeatureFlag::OzHandoff.is_enabled()

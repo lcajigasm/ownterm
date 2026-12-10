@@ -17,6 +17,7 @@ use super::{
     RunAgentsPermission, WriteToPtyPermission,
 };
 use crate::ai::llms::LLMId;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::ServerId;
 use crate::settings::AgentModeCommandExecutionPredicate;
 
@@ -482,6 +483,12 @@ struct ExecutionProfileFile {
     autosync_plans_to_warp_drive: bool,
     #[schemars(description = "Whether the web-search tool is available.")]
     web_search_enabled: bool,
+    #[schemars(
+        description = "Web search provider URL (e.g. https://api.search.brave.com/res/v1/web/search)."
+    )]
+    web_search_api_url: String,
+    #[schemars(description = "Web search provider API key.")]
+    web_search_api_key: String,
 }
 
 impl Default for ExecutionProfileFile {
@@ -530,6 +537,8 @@ impl From<&AIExecutionProfile> for ExecutionProfileFile {
             context_window_limit: profile.context_window_limit,
             autosync_plans_to_warp_drive: profile.autosync_plans_to_warp_drive,
             web_search_enabled: profile.web_search_enabled,
+            web_search_api_url: profile.web_search_api_url.clone(),
+            web_search_api_key: profile.web_search_api_key.clone(),
         }
     }
 }
@@ -581,6 +590,8 @@ impl TryFrom<ExecutionProfileFile> for AIExecutionProfile {
             context_window_limit: file.context_window_limit,
             autosync_plans_to_warp_drive: file.autosync_plans_to_warp_drive,
             web_search_enabled: file.web_search_enabled,
+            web_search_api_url: file.web_search_api_url.clone(),
+            web_search_api_key: file.web_search_api_key.clone(),
         })
     }
 }

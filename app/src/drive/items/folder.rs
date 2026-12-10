@@ -4,6 +4,7 @@ use warpui::{AppContext, Element};
 
 use super::{WarpDriveItem, WarpDriveItemId};
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectMetadata;
 use crate::drive::cloud_object_styling::warp_drive_icon_color;
 use crate::drive::folders::CloudFolder;

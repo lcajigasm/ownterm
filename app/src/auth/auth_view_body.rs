@@ -43,6 +43,13 @@ use crate::{send_telemetry_from_ctx, send_telemetry_sync_from_ctx};
 
 const TOS_URL: &str = "https://www.warp.dev/terms-of-service";
 
+fn tos_link_visible() -> bool {
+    !matches!(
+        warp_core::channel::ChannelState::channel(),
+        warp_core::channel::Channel::Oss
+    )
+}
+
 const COMMON_BODY_UI_FONT_SIZE: f32 = 12.;
 const AUTH_MODAL_GAP: f32 = 16.;
 
@@ -325,33 +332,46 @@ impl AuthViewBody {
             ..Default::default()
         };
 
-        let disclaimer_line_1 = Container::new(
-            Flex::row()
-                .with_child(
-                    ui_builder
-                        .span("By continuing, you agree to Warp's ")
-                        .with_style(disclaimer_styles)
-                        .build()
-                        .finish(),
-                )
-                .with_child(
-                    ui_builder
-                        .link(
-                            "Terms of Service".into(),
-                            Some(TOS_URL.into()),
-                            None,
-                            self.mouse_state_handles.tos_mouse_state_handle.clone(),
-                        )
-                        .soft_wrap(false)
-                        .with_style(link_styles)
-                        .build()
-                        .finish(),
-                )
-                .finish(),
-        )
-        .with_margin_top(AUTH_MODAL_GAP)
-        .with_margin_bottom(8.)
-        .finish();
+        let disclaimer_line_1 = if tos_link_visible() {
+            Container::new(
+                Flex::row()
+                    .with_child(
+                        ui_builder
+                            .span("By continuing, you agree to Warp's ")
+                            .with_style(disclaimer_styles)
+                            .build()
+                            .finish(),
+                    )
+                    .with_child(
+                        ui_builder
+                            .link(
+                                "Terms of Service".into(),
+                                Some(TOS_URL.into()),
+                                None,
+                                self.mouse_state_handles.tos_mouse_state_handle.clone(),
+                            )
+                            .soft_wrap(false)
+                            .with_style(link_styles)
+                            .build()
+                            .finish(),
+                    )
+                    .finish(),
+            )
+            .with_margin_top(AUTH_MODAL_GAP)
+            .with_margin_bottom(8.)
+            .finish()
+        } else {
+            Container::new(
+                ui_builder
+                    .span("By continuing, you agree to our Terms of Service.")
+                    .with_style(disclaimer_styles)
+                    .build()
+                    .finish(),
+            )
+            .with_margin_top(AUTH_MODAL_GAP)
+            .with_margin_bottom(8.)
+            .finish()
+        };
 
         let disclaimer_line_2 = if FeatureFlag::GlobalAIAnalyticsBanner.is_enabled() {
             Align::new(

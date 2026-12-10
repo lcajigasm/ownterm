@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use clap::Parser;
+#[cfg(feature = "cloud_objects")]
+#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::CodeForge;
 use command::blocking::Command as ProcessCommand;
 use futures::FutureExt;
@@ -38,6 +40,7 @@ use crate::ai::agent_sdk::driver::{AgentDriverError, AgentDriverOptions, AgentRu
 use crate::ai::ambient_agents::task::{
     AmbientAgentTask, AmbientAgentTaskState, TaskAttachment, TaskScope,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{AmbientAgentEnvironment, SourceRepo};
 use crate::ai::skills::ResolvedSkill;
 use crate::auth::AuthStateProvider;

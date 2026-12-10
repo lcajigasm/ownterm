@@ -6,6 +6,7 @@ use crate::ai::agent::{
 pub mod discovery;
 pub mod github_auth_notifier;
 pub mod github_auth_url;
+#[cfg(feature = "cloud_objects")]
 pub mod scheduled;
 pub mod spawn;
 pub mod task;

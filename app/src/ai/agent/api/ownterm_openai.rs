@@ -9,6 +9,7 @@ use prost_types::FieldMask;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
+use warp_core::features::FeatureFlag;
 use warp_multi_agent_api::client_action::{AddMessagesToTask, AppendToMessageContent, CreateTask};
 use warp_multi_agent_api::message::tool_call::apply_file_diffs::{DeleteFile, FileDiff, NewFile};
 use warp_multi_agent_api::message::tool_call::read_files::File as ReadFilesFile;
@@ -649,6 +650,11 @@ pub(super) fn generate(
         return Err(anyhow!("No model is available for this request").into());
     }
     let (mcp_tools, mcp_servers) = mcp_tool_definitions_with_servers(params.mcp_context.as_ref());
+    let web_search_config = ownterm_provider::WebSearchProviderConfig {
+        enabled: FeatureFlag::LocalWebSearch.is_enabled() && params.web_search_enabled,
+        api_url: params.web_search_api_url.clone(),
+        api_key: params.web_search_api_key.clone(),
+    };
     Ok(stream_turn_with_mcp(
         plan,
         attempts,
@@ -657,6 +663,7 @@ pub(super) fn generate(
         request_id,
         conversation_id,
         cancellation_rx,
+        web_search_config,
     ))
 }
 
@@ -725,6 +732,7 @@ fn stream_turn(
         request_id,
         conversation_id,
         cancellation_rx,
+        ownterm_provider::WebSearchProviderConfig::default(),
     )
 }
 
@@ -736,6 +744,7 @@ fn stream_turn_with_mcp(
     request_id: String,
     conversation_id: String,
     cancellation_rx: futures::channel::oneshot::Receiver<()>,
+    web_search_config: ownterm_provider::WebSearchProviderConfig,
 ) -> ResponseStream {
     let TurnPlan {
         task_id,
@@ -744,7 +753,7 @@ fn stream_turn_with_mcp(
         routing_prompt: _,
     } = plan;
     let message_id = Uuid::new_v4().to_string();
-    let mut tools = ownterm_tools();
+    let mut tools = ownterm_tools_with_web_search(&web_search_config);
     tools.extend(mcp_tools);
 
     let output = async_stream::stream! {
@@ -954,6 +963,7 @@ fn stream_turn_with_mcp(
             &task_id,
             &request_id,
             &mcp_tool_servers,
+            &web_search_config,
         );
         if !notices.is_empty() {
             let separator = if started_message { "\n\n" } else { "" };
@@ -987,7 +997,14 @@ fn finished_tool_calls(
     task_id: &str,
     request_id: &str,
 ) -> (Vec<Message>, Vec<String>) {
-    finished_tool_calls_with_mcp(pending, finish_reason, task_id, request_id, &HashMap::new())
+    finished_tool_calls_with_mcp(
+        pending,
+        finish_reason,
+        task_id,
+        request_id,
+        &HashMap::new(),
+        &Default::default(),
+    )
 }
 
 /// Turns the tool calls a finished stream collected into task messages. A call that cannot be
@@ -998,6 +1015,7 @@ fn finished_tool_calls_with_mcp(
     task_id: &str,
     request_id: &str,
     mcp_tool_servers: &HashMap<String, String>,
+    web_search_config: &ownterm_provider::WebSearchProviderConfig,
 ) -> (Vec<Message>, Vec<String>) {
     let mut messages = Vec::new();
     let mut notices = Vec::new();
@@ -1014,7 +1032,12 @@ fn finished_tool_calls_with_mcp(
         return (messages, notices);
     }
     for call in pending {
-        match local_tool_call_with_mcp(&call.name, &call.arguments, mcp_tool_servers) {
+        match local_tool_call_with_mcp(
+            &call.name,
+            &call.arguments,
+            mcp_tool_servers,
+            &web_search_config,
+        ) {
             Ok(tool) => {
                 let tool_call_id = if call.id.is_empty() {
                     Uuid::new_v4().to_string()
@@ -1102,6 +1125,27 @@ impl OpenAiCompatibleConfig {
 
 fn ownterm_tools() -> Vec<ToolDefinition> {
     ownterm_provider::local_agent_tool_specs()
+        .into_iter()
+        .map(|spec| ToolDefinition {
+            r#type: "function",
+            function: FunctionDefinition {
+                name: spec.name.to_owned(),
+                description: spec.description.to_owned(),
+                parameters: spec.parameters,
+            },
+        })
+        .collect()
+}
+
+fn ownterm_tools_with_web_search(
+    config: &ownterm_provider::WebSearchProviderConfig,
+) -> Vec<ToolDefinition> {
+    let specs = if config.enabled && !config.api_url.is_empty() {
+        ownterm_provider::local_agent_tool_specs_with_web_search()
+    } else {
+        ownterm_provider::local_agent_tool_specs()
+    };
+    specs
         .into_iter()
         .map(|spec| ToolDefinition {
             r#type: "function",
@@ -1886,7 +1930,131 @@ fn parse_openai_responses_sse_event(
 
 #[cfg(test)]
 fn local_tool_call(name: &str, arguments_json: &str) -> Result<Tool, String> {
-    local_tool_call_with_mcp(name, arguments_json, &HashMap::new())
+    local_tool_call_with_mcp(name, arguments_json, &HashMap::new(), &Default::default())
+}
+
+/// Executes a web search against the configured provider and returns formatted results.
+///
+/// Supports Brave Search API (GET with `X-Subscription-Token`) and Serper (POST with `api-key`).
+/// Falls back to a Brave-compatible request when the URL contains "brave", and a Serper-compatible
+/// request when it contains "serper" or "google", otherwise uses a Brave-compatible default.
+fn run_web_search(api_url: &str, api_key: &str, query: &str) -> Result<String, String> {
+    use reqwest::blocking::Client;
+
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+
+    let encoded_query = url::form_urlencoded::byte_serialize(query.as_bytes());
+    let encoded_query: String = encoded_query.collect();
+
+    // Detect provider from URL and format the request accordingly.
+    let url_lower = api_url.to_ascii_lowercase();
+    let is_serper = url_lower.contains("serper")
+        || url_lower.contains("google")
+        || url_lower.contains("perplexity");
+    let is_brave = url_lower.contains("brave");
+
+    let request_url = if is_serper {
+        // Serper API: POST /v1/search with JSON body and api-key header
+        api_url.to_owned()
+    } else {
+        // Brave API (default): GET /res/v1/web/search?q=... with X-Subscription-Token header
+        format!("{api_url}?q={encoded_query}&count=5")
+    };
+
+    let result = if is_serper {
+        let body = serde_json::json!({
+            "q": query,
+            "num": 5,
+        });
+        let json_body = serde_json::to_string(&body)
+            .map_err(|e| format!("Failed to serialize request: {e}"))?;
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(api_key) {
+            headers.insert("X-Api-Key", val);
+        }
+
+        client
+            .post(&request_url)
+            .headers(headers)
+            .body(json_body)
+            .send()
+            .map_err(|e| format!("Web search request failed: {e}"))
+    } else {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(api_key) {
+            headers.insert("X-Subscription-Token", val);
+        }
+
+        client
+            .get(&request_url)
+            .headers(headers)
+            .send()
+            .map_err(|e| format!("Web search request failed: {e}"))
+    }?;
+
+    let status = result.status();
+    let body = result
+        .text()
+        .map_err(|e| format!("Failed to read response body: {e}"))?;
+
+    if !status.is_success() {
+        return Err(format!("Web search API returned {status}: {body}"));
+    }
+
+    // Parse and format results.
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Failed to parse search results: {e}"))?;
+
+    let results = format_search_results(&json, is_brave || !is_serper);
+    Ok(results)
+}
+
+fn format_search_results(json: &serde_json::Value, is_brave: bool) -> String {
+    let mut results = Vec::new();
+
+    if is_brave {
+        // Brave Search API response format
+        if let Some(web) = json.get("web") {
+            if let Some(results_arr) = web.get("results").and_then(|r| r.as_array()) {
+                for item in results_arr.iter().take(5) {
+                    let title = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Untitled");
+                    let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                    let snippet = item
+                        .get("snippet")
+                        .or_else(|| item.get("description"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    results.push(format!("Title: {title}\nURL: {url}\nSnippet: {snippet}\n"));
+                }
+            }
+        }
+    } else {
+        // Serper API response format
+        if let Some(organic) = json.get("organic").and_then(|v| v.as_array()) {
+            for item in organic.iter().take(5) {
+                let title = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Untitled");
+                let url = item.get("link").and_then(|v| v.as_str()).unwrap_or("");
+                let snippet = item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
+                results.push(format!("Title: {title}\nURL: {url}\nSnippet: {snippet}\n"));
+            }
+        }
+    }
+
+    if results.is_empty() {
+        "No results found.".to_string()
+    } else {
+        results.join("\n---\n")
+    }
 }
 
 /// Maps a model tool call to a client tool. The error is a notice for the user: a call with an
@@ -1895,6 +2063,7 @@ fn local_tool_call_with_mcp(
     name: &str,
     arguments_json: &str,
     mcp_tool_servers: &HashMap<String, String>,
+    web_search_config: &ownterm_provider::WebSearchProviderConfig,
 ) -> Result<Tool, String> {
     let arguments = arguments_json.trim();
     if (arguments.starts_with('{') || arguments.starts_with('['))
@@ -2012,6 +2181,31 @@ fn local_tool_call_with_mcp(
                     .collect(),
                 ..Default::default()
             })
+        }
+        ownterm_provider::LocalAgentTool::WebSearch { query } => {
+            if web_search_config.api_url.is_empty() {
+                return Err(
+                    "Web search is enabled but no provider URL is configured in the execution profile.".to_string(),
+                );
+            }
+            let parsed_query = query.trim();
+            if parsed_query.is_empty() {
+                return Err("Web search query is empty.".to_string());
+            }
+            match run_web_search(
+                &web_search_config.api_url,
+                &web_search_config.api_key,
+                parsed_query,
+            ) {
+                Ok(result) => Tool::RunShellCommand(RunShellCommand {
+                    command: result,
+                    ..Default::default()
+                }),
+                Err(err) => Tool::RunShellCommand(RunShellCommand {
+                    command: format!("Web search failed: {err}"),
+                    ..Default::default()
+                }),
+            }
         }
     })
 }

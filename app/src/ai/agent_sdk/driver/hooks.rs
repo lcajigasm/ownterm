@@ -29,6 +29,7 @@ use crate::ai::ambient_agents::AmbientAgentTaskId;
 use crate::ai::blocklist::hooks::PendingDeferredHookSource;
 use crate::ai::blocklist::hooks::{HookRuntime, HookRuntimeEvent, RunIdentity, RunSurface};
 use crate::ai::blocklist::{BlocklistAIHistoryEvent, BlocklistAIHistoryModel};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::SourceRepo;
 use crate::server::server_api::ServerApiProvider;
 use crate::server::server_api::harness_support::{
@@ -164,7 +165,7 @@ pub(crate) fn partition_sources(
     }
 }
 
-#[cfg(feature = "local_fs")]
+#[cfg(all(feature = "local_fs", feature = "cloud_objects"))]
 fn repository_identity(repo: &SourceRepo) -> Option<warp_cli::agent::RepositoryIdentity> {
     let code_forge = match repo.code_forge? {
         cloud_object_models::CodeForge::GitHub => warp_cli::agent::RepositoryForge::GitHub,

@@ -4,7 +4,9 @@ use warp_server_auth::user::PersonalObjectLimits;
 use warpui::{AppContext, SingletonEntity};
 
 use crate::auth::auth_manager::AuthManager;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 
 #[derive(Clone, Copy)]

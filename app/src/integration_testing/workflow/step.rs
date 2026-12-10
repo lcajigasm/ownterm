@@ -3,14 +3,18 @@ use warpui::windowing::WindowManager;
 use warpui::{SingletonEntity, WindowId, async_assert};
 
 use super::open_workflow_count;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObjectEventEntrypoint, Space};
 use crate::drive::OpenWarpDriveObjectSettings;
 use crate::integration_testing::view_getters::workspace_view;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::{ClientId, SyncId};
 use crate::workflows::WorkflowViewMode;
 use crate::workflows::manager::WorkflowOpenSource;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
 use crate::workspaces::user_workspaces::UserWorkspaces;
 

@@ -12,6 +12,7 @@ use crate::ai::ambient_agents::{
 };
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::auth::AuthStateProvider;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{Owner, ServerGuestSubject};
 use crate::drive::sharing::SharingAccessLevel;
 use crate::server::ids::ServerId;

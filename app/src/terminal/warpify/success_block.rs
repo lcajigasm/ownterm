@@ -6,7 +6,7 @@ use parking_lot::RwLock;
 use warp_core::semantic_selection::SemanticSelection;
 use warp_core::ui::theme::WarpTheme;
 use warpui::elements::{
-    Border, Container, CrossAxisAlignment, Flex, Icon, MainAxisAlignment, MainAxisSize,
+    Border, Container, CrossAxisAlignment, Empty, Flex, Icon, MainAxisAlignment, MainAxisSize,
     MouseStateHandle, ParentElement, SelectableArea, SelectionHandle, Text,
 };
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
@@ -179,6 +179,13 @@ impl WarpifySuccessBlock {
     }
 
     fn render_learn_more_link(&self, appearance: &Appearance) -> Box<dyn Element> {
+        // In OSS mode, hide Warp-hosted documentation links.
+        if matches!(
+            warp_core::channel::ChannelState::channel(),
+            warp_core::channel::Channel::Oss
+        ) {
+            return Box::new(Empty::new());
+        }
         let url = match self.source {
             WarpificationSource::Ssh => SSH_DOCS_URL,
             WarpificationSource::Subshell => SUBSHELL_DOCS_URL,

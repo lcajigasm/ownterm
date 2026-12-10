@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use warpui::{App, EntityId, SingletonEntity};
 
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::{AIExecutionProfile, ActionPermission, ExecutionProfileId};
 
 #[derive(Debug)]

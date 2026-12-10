@@ -45,6 +45,13 @@ use crate::{send_telemetry_from_ctx, send_telemetry_sync_from_ctx};
 
 const TOS_URL: &str = "https://www.warp.dev/terms-of-service";
 
+fn tos_link_visible() -> bool {
+    !matches!(
+        warp_core::channel::ChannelState::channel(),
+        warp_core::channel::Channel::Oss
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Init (keybindings)
 // ---------------------------------------------------------------------------
@@ -638,31 +645,39 @@ impl LoginSlideView {
             ..Default::default()
         };
 
-        let tos_line = Flex::row()
-            .with_child(
-                ui_builder
-                    .span("By continuing, you agree to Warp's ")
-                    .with_style(disclaimer_styles)
-                    .build()
-                    .finish(),
-            )
-            .with_child(
-                ui_builder
-                    .link(
-                        "Terms of Service".into(),
-                        Some(TOS_URL.into()),
-                        None,
-                        self.tos_mouse_state.clone(),
-                    )
-                    .soft_wrap(false)
-                    .with_style(UiComponentStyles {
-                        font_size: Some(12.),
-                        ..Default::default()
-                    })
-                    .build()
-                    .finish(),
-            )
-            .finish();
+        let tos_line = if tos_link_visible() {
+            Flex::row()
+                .with_child(
+                    ui_builder
+                        .span("By continuing, you agree to Warp's ")
+                        .with_style(disclaimer_styles)
+                        .build()
+                        .finish(),
+                )
+                .with_child(
+                    ui_builder
+                        .link(
+                            "Terms of Service".into(),
+                            Some(TOS_URL.into()),
+                            None,
+                            self.tos_mouse_state.clone(),
+                        )
+                        .soft_wrap(false)
+                        .with_style(UiComponentStyles {
+                            font_size: Some(12.),
+                            ..Default::default()
+                        })
+                        .build()
+                        .finish(),
+                )
+                .finish()
+        } else {
+            ui_builder
+                .span("By continuing, you agree to our Terms of Service.")
+                .with_style(disclaimer_styles)
+                .build()
+                .finish()
+        };
 
         let privacy_line = Flex::row()
             .with_child(

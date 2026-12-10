@@ -1,7 +1,11 @@
+#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{AgentConfig, CloudAgentConfig, CloudAgentConfigModel};
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::json_model::JsonModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     GenericStringObjectFormat, GenericStringObjectUniqueKey, JsonObjectType, Revision,
 };

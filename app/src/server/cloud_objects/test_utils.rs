@@ -10,7 +10,9 @@ use warpui::{App, ModelHandle, SingletonEntity};
 use super::update_manager::UpdateManager;
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::AuthManager;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::ObjectActions;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
 use crate::network::NetworkStatus;
 use crate::persistence::ModelEvent;

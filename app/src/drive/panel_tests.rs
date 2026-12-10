@@ -6,11 +6,15 @@ use super::DrivePanel;
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::AuthManager;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
 use crate::drive::index::DriveIndexSection;
 use crate::network::NetworkStatus;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::server_api::ServerApiProvider;
 use crate::server::sync_queue::SyncQueue;

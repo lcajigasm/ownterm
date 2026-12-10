@@ -1,15 +1,22 @@
 use warpui::{Entity, ModelContext, SingletonEntity};
 
 use super::CloudEnvVarCollectionModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::breadcrumbs::ContainingObject;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModelEvent;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, Owner, Revision, Space};
+#[cfg(feature = "cloud_objects")]
 use crate::drive::sharing::{ContentEditability, SharingAccessLevel};
 use crate::env_vars::CloudEnvVarCollection;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, OperationSuccessType, UpdateManagerEvent,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, ServerId, SyncId};
 use crate::{AppContext, CloudModel, UpdateManager};
 

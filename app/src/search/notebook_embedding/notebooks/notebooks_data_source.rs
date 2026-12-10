@@ -2,7 +2,9 @@ use itertools::Itertools;
 use warpui::{AppContext, SingletonEntity};
 
 use super::notebook_search_item::NotebookSearchItem;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, Space};
 use crate::notebooks::CloudNotebook;
 use crate::search::data_source::{Query, QueryResult};

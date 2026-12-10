@@ -5,6 +5,7 @@ use markdown_parser::{FormattedTextLine, parse_markdown};
 use warpui::{AppContext, SingletonEntity};
 
 use crate::ai::agent::AIAgentCitation;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::env_vars::{EnvVarCollection, EnvVarCollectionExt, EnvVarExt, EnvVarValue};
 use crate::notebooks::CloudNotebookModel;

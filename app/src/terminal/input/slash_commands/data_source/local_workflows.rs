@@ -7,6 +7,7 @@ use crate::search::mixer::DataSourceRunErrorWrapper;
 use crate::search::{FuzzyMatchWorkflowResult, SyncDataSource};
 use crate::terminal::input::slash_commands::{AcceptSlashCommandOrSavedPrompt, InlineItem};
 use crate::user_config::WarpConfig;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
 
 const ZERO_STATE_LIMIT: usize = 20;

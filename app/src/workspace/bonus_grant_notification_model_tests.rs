@@ -3,6 +3,7 @@ use warp_graphql::billing::BonusGrantType;
 
 use super::BonusGrantNotificationModel;
 use crate::ai::request_usage_model::{BonusGrant, BonusGrantScope};
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::ServerId;
 use crate::settings::UsageDisplayUnit;
 use crate::workspaces::workspace::WorkspaceUid;

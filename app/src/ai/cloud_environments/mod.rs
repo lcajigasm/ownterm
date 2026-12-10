@@ -5,16 +5,21 @@ pub(crate) use catalog::sort_environments_by_recency;
 #[cfg(feature = "tui")]
 pub use catalog::{CloudEnvironment, CloudEnvironmentCatalogEvent};
 #[cfg_attr(target_family = "wasm", expect(unused_imports))]
+#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{
     AmbientAgentEnvironment, AwsProviderConfig, BaseImage, CloudAmbientAgentEnvironment,
     CloudAmbientAgentEnvironmentModel, GcpProviderConfig, GithubRepo, ProvidersConfig, SourceRepo,
 };
+#[cfg(feature = "cloud_objects")]
 use cloud_objects::cloud_object::Owner;
 use warpui::{AppContext, Entity, SingletonEntity as _, ViewContext};
 
 use crate::auth::AuthStateProvider;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::json_model::JsonModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObject, GenericStringObjectFormat, GenericStringObjectUniqueKey, JsonObjectType, Revision,
 };

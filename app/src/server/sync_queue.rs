@@ -19,17 +19,25 @@ use super::graphql::GraphQLError;
 use super::ids::{ClientId, HashableId, ObjectUid, ServerId, SyncId, ToServerId};
 use super::server_api::auth::UserAuthenticationError;
 use super::server_api::object::ObjectClient;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::ambient_agents::scheduled::CloudScheduledAmbientAgentModel;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_agent_config::CloudAgentConfigModel;
 use crate::ai::cloud_environments::CloudAmbientAgentEnvironmentModel;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::CloudAIExecutionProfileModel;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::CloudAIFactModel;
 use crate::ai::mcp::CloudMCPServerModel;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::mcp::templatable::CloudTemplatableMCPServerModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{
     ObjectAction, ObjectActionHistory, ObjectActionSubtype, ObjectActionType,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     BulkCreateCloudObjectResult, BulkCreateGenericStringObjectsRequest, CloudModelType,
     CloudObject, CloudObjectEventEntrypoint, CreateCloudObjectResult, CreateObjectRequest,
@@ -41,6 +49,7 @@ use crate::drive::CloudObjectTypeAndId;
 use crate::drive::folders::CloudFolderModel;
 use crate::env_vars::CloudEnvVarCollectionModel;
 use crate::notebooks::CloudNotebookModel;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::InitiatedBy;
 use crate::settings::cloud_preferences::CloudPreferenceModel;
 use crate::workflows::CloudWorkflowModel;
@@ -209,11 +218,13 @@ pub enum QueueItem {
         id: SyncId,
         revision: Option<Revision>,
     },
+    #[cfg(feature = "cloud_objects")]
     UpdateScheduledAmbientAgent {
         model: Arc<CloudScheduledAmbientAgentModel>,
         id: SyncId,
         revision: Option<Revision>,
     },
+    #[cfg(feature = "cloud_objects")]
     UpdateCloudAgentConfig {
         model: Arc<CloudAgentConfigModel>,
         id: SyncId,
@@ -448,7 +459,9 @@ impl SyncQueue {
             | QueueItem::UpdateAIExecutionProfile { id, .. }
             | QueueItem::UpdateTemplatableMCPServer { id, .. }
             | QueueItem::UpdateCloudEnvironment { id, .. }
+            #[cfg(feature = "cloud_objects")]
             | QueueItem::UpdateScheduledAmbientAgent { id, .. }
+            #[cfg(feature = "cloud_objects")]
             | QueueItem::UpdateCloudAgentConfig { id, .. } => self.get_update_dependencies(id),
 
             // Update workflow requests should depend on existing requests to that object, as well as
@@ -566,7 +579,9 @@ impl SyncQueue {
                 | QueueItem::UpdateAIExecutionProfile { id, .. }
                 | QueueItem::UpdateTemplatableMCPServer { id, .. }
                 | QueueItem::UpdateCloudEnvironment { id, .. }
+                #[cfg(feature = "cloud_objects")]
                 | QueueItem::UpdateScheduledAmbientAgent { id, .. }
+                #[cfg(feature = "cloud_objects")]
                 | QueueItem::UpdateCloudAgentConfig { id, .. }
                     if id.uid() == item_id =>
                 {
@@ -674,7 +689,9 @@ impl SyncQueue {
                 | QueueItem::UpdateAIExecutionProfile { id, revision, .. }
                 | QueueItem::UpdateTemplatableMCPServer { id, revision, .. }
                 | QueueItem::UpdateCloudEnvironment { id, revision, .. }
+                #[cfg(feature = "cloud_objects")]
                 | QueueItem::UpdateScheduledAmbientAgent { id, revision, .. }
+                #[cfg(feature = "cloud_objects")]
                 | QueueItem::UpdateCloudAgentConfig { id, revision, .. } => {
                     Self::maybe_update_queue_item_with_new_revision(
                         &self.client_id_to_server,
@@ -878,6 +895,7 @@ impl SyncQueue {
                         ctx,
                     );
                 }
+                #[cfg(feature = "cloud_objects")]
                 QueueItem::UpdateScheduledAmbientAgent {
                     model,
                     id,
@@ -892,6 +910,7 @@ impl SyncQueue {
                         ctx,
                     );
                 }
+                #[cfg(feature = "cloud_objects")]
                 QueueItem::UpdateCloudAgentConfig {
                     model,
                     id,
@@ -1305,6 +1324,7 @@ impl SyncQueue {
                                 )
                                 .await
                             }
+                            #[cfg(feature = "cloud_objects")]
                             JsonObjectType::ScheduledAmbientAgent => {
                                 CloudScheduledAmbientAgentModel::send_create_request(
                                     object_client_clone,
@@ -1927,9 +1947,11 @@ impl SyncQueue {
                 QueueItem::UpdateCloudEnvironment { id, .. } => {
                     self.handle_update_failure_response(id, item_id, ctx);
                 }
+                #[cfg(feature = "cloud_objects")]
                 QueueItem::UpdateScheduledAmbientAgent { id, .. } => {
                     self.handle_update_failure_response(id, item_id, ctx);
                 }
+                #[cfg(feature = "cloud_objects")]
                 QueueItem::UpdateCloudAgentConfig { id, .. } => {
                     self.handle_update_failure_response(id, item_id, ctx);
                 }

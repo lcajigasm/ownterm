@@ -1,32 +1,50 @@
+#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{
     CloudEnvVarCollection, CloudEnvVarCollectionModel, EnvVar, EnvVarCollection, EnvVarValue,
 };
+#[cfg(feature = "cloud_objects")]
 use itertools::Itertools;
+#[cfg(feature = "cloud_objects")]
 use warp_util::path::ShellFamily;
 
+#[cfg(feature = "cloud_objects")]
 pub mod active_env_var_collection_data;
+#[cfg(feature = "cloud_objects")]
 pub mod env_var_collection_block;
+#[cfg(feature = "cloud_objects")]
 pub mod manager;
+#[cfg(feature = "cloud_objects")]
 pub mod view;
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::json_model::JsonModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     GenericStringObjectFormat, GenericStringObjectUniqueKey, JsonObjectType, Revision,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::drive::items::WarpDriveItem;
+#[cfg(feature = "cloud_objects")]
 use crate::drive::items::env_var_collection::WarpDriveEnvVarCollection;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
+#[cfg(feature = "cloud_objects")]
 use crate::server::sync_queue::QueueItem;
+#[cfg(feature = "cloud_objects")]
 use crate::terminal::shell::ShellType;
+#[cfg(feature = "cloud_objects")]
 use crate::{Appearance, CloudObjectTypeAndId};
 
+#[cfg(feature = "cloud_objects")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum EnvVarCollectionType {
     /// Saved env vars, saved using cloud-sync. Today, we only support cloud
     Cloud(Box<CloudEnvVarCollection>),
 }
 
+#[cfg(feature = "cloud_objects")]
 impl EnvVarCollectionType {
     pub fn as_cloud_env_var_collection(&self) -> &CloudEnvVarCollection {
         match self {
@@ -35,10 +53,12 @@ impl EnvVarCollectionType {
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 pub trait EnvVarExt {
     fn get_initialization_string(&self, shell_type: ShellType) -> String;
 }
 
+#[cfg(feature = "cloud_objects")]
 impl EnvVarExt for EnvVar {
     fn get_initialization_string(&self, shell_type: ShellType) -> String {
         let shell_family = ShellFamily::from(shell_type);
@@ -59,6 +79,7 @@ impl EnvVarExt for EnvVar {
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 fn get_init_command_for_env_var(value: &EnvVarValue, shell_family: ShellFamily) -> String {
     match value {
         EnvVarValue::Constant(val) => match shell_family {
@@ -72,26 +93,31 @@ fn get_init_command_for_env_var(value: &EnvVarValue, shell_family: ShellFamily) 
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 pub trait EnvVarCollectionExt {
     fn export_variables_for_shell(&self, shell_type: ShellType) -> String;
 }
 
+#[cfg(feature = "cloud_objects")]
 impl EnvVarCollectionExt for EnvVarCollection {
     fn export_variables_for_shell(&self, shell_type: ShellType) -> String {
         serialize_variables_for_shell(self.key_value_iter(), shell_type)
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 trait EnvVarCollectionKeyValueIter {
     fn key_value_iter(&self) -> impl Iterator<Item = (&str, &EnvVarValue)>;
 }
 
+#[cfg(feature = "cloud_objects")]
 impl EnvVarCollectionKeyValueIter for EnvVarCollection {
     fn key_value_iter(&self) -> impl Iterator<Item = (&str, &EnvVarValue)> {
         self.vars.iter().map(|var| (var.name.as_str(), &var.value))
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 impl StringModel for EnvVarCollection {
     type CloudObjectType = CloudEnvVarCollection;
 
@@ -171,12 +197,14 @@ impl StringModel for EnvVarCollection {
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 impl JsonModel for EnvVarCollection {
     fn json_object_type() -> JsonObjectType {
         JsonObjectType::EnvVarCollection
     }
 }
 
+#[cfg(feature = "cloud_objects")]
 pub fn serialize_variables_for_shell<'s, I: IntoIterator<Item = (&'s str, &'s EnvVarValue)>>(
     pairs: I,
     shell_type: ShellType,
@@ -203,6 +231,7 @@ pub fn serialize_variables_for_shell<'s, I: IntoIterator<Item = (&'s str, &'s En
 // ------     -             -   -
 //   ^        ^             ^   ^
 // prefix  separator   postfix  delimiter (in this case 4 spaces, usually one space or newline)
+#[cfg(feature = "cloud_objects")]
 fn serialize_variables_internal<'s, I: IntoIterator<Item = (&'s str, &'s EnvVarValue)>>(
     pairs: I,
     prefix: &str,

@@ -15,6 +15,7 @@ use super::environment_preparation::{FILE_ENV, MODE_ENV, PreparationPolicy};
 use super::*;
 use crate::ai::agent::conversation::AIConversation;
 use crate::ai::ambient_agents::task::TaskAttachment;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{AwsProviderConfig, GcpProviderConfig, ProvidersConfig};
 use crate::server::server_api::ai::MockAIClient;
 use crate::server::server_api::prewarmed_sandbox::PrewarmedSandboxControlEvent;

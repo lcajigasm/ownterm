@@ -23,6 +23,7 @@ use warpui::{AppContext, SingletonEntity as _};
 
 use super::output::{self, TableFormat};
 use crate::auth::UserUid;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Owner;
 use crate::server::ids::ServerId;
 use crate::server::server_api::managed_secrets::AppManagedSecretManager as ManagedSecretManager;

@@ -8,14 +8,18 @@ use warpui::{App, SingletonEntity};
 
 use super::*;
 use crate::auth::AuthStateProvider;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     Owner, Revision, ServerMetadata, ServerPermissions, ServerWorkflow, Space,
 };
 use crate::network::NetworkStatus;
 use crate::notebooks::manager::NotebookManager;
 use crate::search::data_source::Query;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::ServerId;
 use crate::server::server_api::ServerApiProvider;
 use crate::server::server_api::team::MockTeamClient;
@@ -23,7 +27,9 @@ use crate::server::server_api::workspace::MockWorkspaceClient;
 use crate::server::sync_queue::SyncQueue;
 use crate::settings::AISettings;
 use crate::system::SystemStats;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflowModel, WorkflowId};
 use crate::workspaces::team::{Team, TeamVisibility};
 use crate::workspaces::team_tester::TeamTesterStatus;

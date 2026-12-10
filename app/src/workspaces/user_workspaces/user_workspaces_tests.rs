@@ -61,11 +61,14 @@ use crate::ai::llms::{
     AvailableLLMs, LLMInfo, LLMModelHost, LLMProvider, MODELS_BY_FEATURE_CACHE_KEY, ModelsByFeature,
 };
 use crate::auth::AuthManager;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, CloudObjectGuest};
 use crate::drive::sharing::{SharingAccessLevel, Subject, UserKind};
 use crate::features::FeatureFlag;
 use crate::network::NetworkStatus;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::ClientId;
 use crate::server::server_api::ServerApiProvider;
@@ -76,7 +79,9 @@ use crate::settings::{
     AISettings, AgentModeCommandExecutionPredicate, CodeSettings, FocusedTerminalInfo,
 };
 use crate::system::SystemStats;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, CloudWorkflowModel};
 use crate::workspaces::gql_convert::{
     PLACEHOLDER_WORKSPACE_UID, workspaces_metadata_response_from_gql,

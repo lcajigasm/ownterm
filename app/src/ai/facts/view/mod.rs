@@ -14,6 +14,7 @@ use warpui::{
 };
 
 use super::{AIFact, CloudAIFact, CloudAIFactModel};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObject, CloudObjectSyncStatus, GenericStringObjectFormat, JsonObjectType,
 };
@@ -22,6 +23,7 @@ use crate::network::NetworkStatus;
 use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view;
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::server::sync_queue::SyncQueue;
 use crate::ui_components::icons::Icon;
@@ -338,6 +340,7 @@ pub fn is_online(app: &AppContext) -> bool {
     NetworkStatus::as_ref(app).is_online()
 }
 
+#[cfg(feature = "cloud_objects")]
 pub fn is_delete_allowed(ai_fact: CloudAIFact, app: &AppContext) -> bool {
     let cloud_object_type_and_id = CloudObjectTypeAndId::GenericStringObject {
         object_type: GenericStringObjectFormat::Json(JsonObjectType::AIFact),
@@ -348,6 +351,7 @@ pub fn is_delete_allowed(ai_fact: CloudAIFact, app: &AppContext) -> bool {
         && !ai_fact.metadata().has_pending_online_only_change()
 }
 
+#[cfg(feature = "cloud_objects")]
 pub fn is_edit_allowed(ai_fact: CloudAIFact, app: &AppContext) -> bool {
     let cloud_object_type_and_id = CloudObjectTypeAndId::GenericStringObject {
         object_type: GenericStringObjectFormat::Json(JsonObjectType::AIFact),
@@ -356,6 +360,7 @@ pub fn is_edit_allowed(ai_fact: CloudAIFact, app: &AppContext) -> bool {
     is_online(app) || !cloud_object_type_and_id.has_server_id()
 }
 
+#[cfg(feature = "cloud_objects")]
 pub fn is_syncing(ai_fact: CloudAIFact, app: &AppContext) -> bool {
     let sync_queue_is_dequeueing = SyncQueue::as_ref(app).is_dequeueing();
     let sync_status = &ai_fact.metadata().pending_changes_statuses;

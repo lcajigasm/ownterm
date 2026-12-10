@@ -2,6 +2,7 @@ use itertools::Itertools;
 use warpui::{AppContext, SingletonEntity};
 
 use super::EnvVarCollectionSearchItem;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::search::command_search::searcher::CommandSearchItemAction;
 use crate::search::data_source::{Query, QueryResult};

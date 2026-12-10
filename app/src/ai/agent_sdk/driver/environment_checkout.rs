@@ -8,6 +8,7 @@ use anyhow::anyhow;
 use async_compat::Compat;
 use build_cache::metadata::CacheUsage;
 use build_cache::{RepoCacheKey, RepoIdentity};
+#[cfg(feature = "cloud_objects")]
 use cloud_object_models::{CodeForge, SourceRepo};
 use command::Stdio;
 use command::r#async::Command;

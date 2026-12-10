@@ -3,6 +3,7 @@ use warpui::elements::MouseStateHandle;
 
 use super::{WarpDriveItem, WarpDriveItemId};
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObjectMetadata, Space};
 use crate::drive::DriveObjectType;
 use crate::drive::index::DriveIndexAction;

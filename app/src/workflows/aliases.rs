@@ -8,7 +8,9 @@ use warp_core::settings::{RespectUserSyncSetting, Setting, SupportedPlatforms, S
 use warp_errors::report_error;
 use warpui::{AppContext, ModelContext, SingletonEntity};
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObject as _;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
 use crate::drive::CloudObjectTypeAndId;
 use crate::server::ids::SyncId;

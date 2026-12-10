@@ -9,6 +9,7 @@ use warpui::{
     ViewHandle,
 };
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::drive::workflows::enum_creation_dialog::WorkflowEnumData;
 use crate::editor::{
@@ -17,6 +18,7 @@ use crate::editor::{
 };
 use crate::server::ids::SyncId;
 use crate::view_components::{Dropdown, DropdownItem};
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::ArgumentType;
 use crate::workflows::workflow_enum::EnumVariants;
 

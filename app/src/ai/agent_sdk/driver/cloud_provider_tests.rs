@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::aws::AwsCloudProvider;
 use super::gcp::GcpCloudProvider;
 use super::{CloudProvider, collect_env_vars, load_providers};
+#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{AwsProviderConfig, GcpProviderConfig, ProvidersConfig};
 
 #[test]

@@ -8,6 +8,15 @@ use warpui::{Action, AppContext, Element, SingletonEntity};
 
 use crate::appearance::Appearance;
 
+/// Returns `true` when running on the OwnTerm OSS channel, which hides
+/// Warp-hosted documentation links.
+fn is_oss() -> bool {
+    matches!(
+        warp_core::channel::ChannelState::channel(),
+        warp_core::channel::Channel::Oss
+    )
+}
+
 const LOGIN_TROUBLESHOOTING_DOCS_URL: &str = "https://docs.warp.dev/support-and-community/troubleshooting-and-support/troubleshooting-login-issues";
 
 /// Represents reasons why login failed.
@@ -35,6 +44,8 @@ impl LoginFailureReason {
             ]);
             fragments
         }
+        // In OSS mode, hide the troubleshooting docs link (Warp-hosted).
+        let should_add_troubleshooting = !is_oss();
         let fragments = match self {
             LoginFailureReason::InvalidRedirectUrl { was_pasted } => {
                 let text = if *was_pasted {
@@ -43,23 +54,45 @@ impl LoginFailureReason {
                     "Failed to log in. Try manually copying the auth token from the \
                         authentication web page and pasting into the modal."
                 };
-                with_troubleshooting_text(vec![FormattedTextFragment::plain_text(text)])
+                if should_add_troubleshooting {
+                    with_troubleshooting_text(vec![FormattedTextFragment::plain_text(text)])
+                } else {
+                    vec![FormattedTextFragment::plain_text(text)]
+                }
             }
             LoginFailureReason::FailedUserAuthentication => {
-                with_troubleshooting_text(vec![FormattedTextFragment::plain_text(
-                    "Request to log in failed.",
-                )])
+                if should_add_troubleshooting {
+                    with_troubleshooting_text(vec![FormattedTextFragment::plain_text(
+                        "Request to log in failed.",
+                    )])
+                } else {
+                    vec![FormattedTextFragment::plain_text(
+                        "Request to log in failed.",
+                    )]
+                }
             }
             LoginFailureReason::FailedMintCustomToken => {
-                with_troubleshooting_text(vec![FormattedTextFragment::plain_text(
-                    "Request to sign up failed.",
-                )])
+                if should_add_troubleshooting {
+                    with_troubleshooting_text(vec![FormattedTextFragment::plain_text(
+                        "Request to sign up failed.",
+                    )])
+                } else {
+                    vec![FormattedTextFragment::plain_text(
+                        "Request to sign up failed.",
+                    )]
+                }
             }
             LoginFailureReason::InvalidStateParameter
             | LoginFailureReason::MissingStateParameter => {
-                with_troubleshooting_text(vec![FormattedTextFragment::plain_text(
-                    "The redirect URL pasted did not originate from this app. Please click the button below to try again.",
-                )])
+                if should_add_troubleshooting {
+                    with_troubleshooting_text(vec![FormattedTextFragment::plain_text(
+                        "The redirect URL pasted did not originate from this app. Please click the button below to try again.",
+                    )])
+                } else {
+                    vec![FormattedTextFragment::plain_text(
+                        "The redirect URL pasted did not originate from this app. Please click the button below to try again.",
+                    )]
+                }
             }
         };
         FormattedText::new([FormattedTextLine::Line(fragments)])

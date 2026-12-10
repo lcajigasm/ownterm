@@ -520,28 +520,33 @@ impl LaunchConfigSaveModal {
                 .finish(),
         );
 
-        let link_to_docs = Container::new(
-            ConstrainedBox::new(
-                appearance
-                    .ui_builder()
-                    .link(
-                        "Link to Documentation".to_string(),
-                        Some(
-                            "https://docs.warp.dev/terminal/sessions/launch-configurations"
-                                .to_string(),
-                        ),
-                        None,
-                        self.mouse_states.documentation_link_state.clone(),
-                    )
-                    .soft_wrap(false)
-                    .build()
-                    .finish(),
+        let link_to_docs = match warp_core::channel::ChannelState::channel() {
+            warp_core::channel::Channel::Oss => {
+                Shrinkable::new(0.0, Empty::new().finish()).finish()
+            }
+            _ => Container::new(
+                ConstrainedBox::new(
+                    appearance
+                        .ui_builder()
+                        .link(
+                            "Link to Documentation".to_string(),
+                            Some(
+                                "https://docs.warp.dev/terminal/sessions/launch-configurations"
+                                    .to_string(),
+                            ),
+                            None,
+                            self.mouse_states.documentation_link_state.clone(),
+                        )
+                        .soft_wrap(false)
+                        .build()
+                        .finish(),
+                )
+                .with_width(DOC_LINK_WIDTH)
+                .finish(),
             )
-            .with_width(DOC_LINK_WIDTH)
+            .with_uniform_padding(SIDE_PADDING)
             .finish(),
-        )
-        .with_uniform_padding(SIDE_PADDING)
-        .finish();
+        };
 
         let info = match &self.save_state {
             SaveState::Success => header

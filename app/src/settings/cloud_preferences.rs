@@ -1,13 +1,15 @@
+#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{CloudPreference, CloudPreferenceModel, Platform, Preference};
-use settings::macros::define_settings_group;
 use settings::{RespectUserSyncSetting, SupportedPlatforms, SyncToCloud};
 
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::json_model::JsonModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     GenericStringObjectFormat, GenericStringObjectUniqueKey, JsonObjectType, Revision, UniquePer,
 };
-use crate::server::sync_queue::QueueItem;
 define_settings_group!(CloudPreferencesSettings, settings: [
    settings_sync_enabled: IsSettingsSyncEnabled {
        type: bool,
@@ -22,6 +24,7 @@ define_settings_group!(CloudPreferencesSettings, settings: [
 ]);
 
 /// Defines a based model for syncing cloud preferences.
+#[cfg(feature = "cloud_objects")]
 impl StringModel for Preference {
     type CloudObjectType = CloudPreference;
 

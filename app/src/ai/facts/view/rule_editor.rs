@@ -13,16 +13,20 @@ use warpui::{
     ViewHandle,
 };
 
-use super::{AIFact, CloudAIFact, CloudAIFactModel, is_delete_allowed, style};
+use super::{AIFact, CloudAIFact, CloudAIFactModel, style};
 use crate::ai::facts::AIMemory;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, Revision};
 use crate::editor::{
     EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent,
     PropagateAndNoOpNavigationKeys, SingleLineEditorOptions, TextOptions,
 };
 use crate::network::NetworkStatus;
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::ui_components::buttons::icon_button;
 use crate::ui_components::icons::Icon;

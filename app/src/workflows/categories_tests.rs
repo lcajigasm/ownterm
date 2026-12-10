@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::workflows::WorkflowType;
 use crate::workflows::categories::{CategoriesView, WorkflowMatchType};
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
 
 #[test]

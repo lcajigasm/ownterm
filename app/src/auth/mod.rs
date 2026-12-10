@@ -34,19 +34,24 @@ use crate::ai::agent_conversations_model::AgentConversationsModel;
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::ai::blocklist::agent_view::orchestration_pill_bar_model::OrchestrationPillBarModel;
 use crate::ai::chatgpt_subscription::ChatGPTSubscriptionModel;
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::llms::LLMPreferences;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::ai::request_usage_model::AIRequestUsageModel;
 use crate::ai_assistant::requests::REQUEST_LIMIT_INFO_CACHE_KEY;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::code::editor_management::{CodeEditorStatus, CodeEditorSummary};
 use crate::env_vars::manager::EnvVarCollectionManager;
+#[cfg(feature = "cloud_objects")]
 use crate::notebooks::manager::NotebookManager;
 use crate::palette::PaletteMode;
 use crate::root_view::RootView;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
+#[cfg(feature = "cloud_objects")]
 use crate::server::sync_queue::SyncQueue;
 use crate::server::telemetry::{PaletteSource, TelemetryEvent};
 use crate::session_management::{RunningSessionSummary, SessionNavigationData};
@@ -124,6 +129,7 @@ pub fn maybe_log_out(app: &mut AppContext) {
         .long_running_cmds
         .len();
     let num_shared_sessions = crate::session_management::num_shared_sessions(app);
+    #[cfg(feature = "cloud_objects")]
     let num_unsaved_objects =
         CloudModel::as_ref(app).num_unsaved_objects_to_warn_about_before_quitting();
 
@@ -308,21 +314,24 @@ pub fn log_out(app: &mut AppContext) {
     AgentConversationsModel::handle(app).update(app, |agent_conversations_model, _| {
         agent_conversations_model.reset();
     });
-    CloudModel::handle(app).update(app, |cloud_model, _| {
-        cloud_model.reset();
-    });
-    // Clear the sync queue so that we don't try to sync the old user's objects to the new user.
-    SyncQueue::handle(app).update(app, |sync_queue, _| {
-        sync_queue.clear();
-    });
+    #[cfg(feature = "cloud_objects")]
+    {
+        CloudModel::handle(app).update(app, |cloud_model, _| {
+            cloud_model.reset();
+        });
+        // Clear the sync queue so that we don't try to sync the old user's objects to the new user.
+        SyncQueue::handle(app).update(app, |sync_queue, _| {
+            sync_queue.clear();
+        });
 
-    // Stop the cloud object and workspace metadata polling loops that were started on login.
-    UpdateManager::handle(app).update(app, |manager, _| {
-        manager.stop_polling_for_updated_objects();
-    });
-    TeamUpdateManager::handle(app).update(app, |manager, _| {
-        manager.stop_polling_for_workspace_metadata_updates();
-    });
+        // Stop the cloud object and workspace metadata polling loops that were started on login.
+        UpdateManager::handle(app).update(app, |manager, _| {
+            manager.stop_polling_for_updated_objects();
+        });
+        TeamUpdateManager::handle(app).update(app, |manager, _| {
+            manager.stop_polling_for_workspace_metadata_updates();
+        });
+    }
     remove_cloud_persisted_settings(app);
 
     let settings_profiles_are_explicit = AISettings::as_ref(app)
@@ -335,6 +344,7 @@ pub fn log_out(app: &mut AppContext) {
         preferences.reset_session_overrides();
     });
 
+    #[cfg(feature = "cloud_objects")]
     NotebookManager::handle(app).update(app, |manager, _| manager.reset());
     EnvVarCollectionManager::handle(app).update(app, |manager, _| manager.reset());
     WorkflowManager::handle(app).update(app, |manager, _| manager.reset());

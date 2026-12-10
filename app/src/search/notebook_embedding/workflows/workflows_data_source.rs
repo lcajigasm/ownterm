@@ -2,7 +2,9 @@ use itertools::Itertools;
 use warpui::{AppContext, SingletonEntity};
 
 use super::workflow_search_item::WorkflowSearchItem;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, Space};
 use crate::search::data_source::{Query, QueryResult};
 use crate::search::mixer::{DataSourceRunErrorWrapper, SyncDataSource};

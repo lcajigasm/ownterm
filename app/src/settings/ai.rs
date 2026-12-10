@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use ::ai::api_keys::CustomEndpointDefinitions;
 use chrono::{DateTime, Utc};
+#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{
     AgentModeCommandExecutionPredicate, DEFAULT_COMMAND_EXECUTION_ALLOWLIST,
     DEFAULT_COMMAND_EXECUTION_DENYLIST,

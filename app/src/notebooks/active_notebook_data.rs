@@ -2,17 +2,26 @@ use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 use super::{CloudNotebookModel, NotebookId};
 use crate::ai::document::ai_document_model::AIDocumentId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::breadcrumbs::ContainingObject;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::{CloudViewModel, Editor, EditorState};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, Owner, Space};
+#[cfg(feature = "cloud_objects")]
 use crate::drive::sharing::{ContentEditability, SharingAccessLevel};
+#[cfg(feature = "cloud_objects")]
 use crate::notebooks::CloudNotebook;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, OperationSuccessType, UpdateManager, UpdateManagerEvent,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, SyncId};
 
+#[cfg(feature = "cloud_objects")]
 #[derive(Default, Clone)]
 pub enum ActiveNotebook {
     #[default]

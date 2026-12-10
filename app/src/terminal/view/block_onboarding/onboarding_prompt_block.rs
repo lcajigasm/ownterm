@@ -62,17 +62,29 @@ impl OnboardingPromptBlock {
         let font_color = current_theme.main_text_color(current_theme.background());
 
         // Copy - https://docs.google.com/document/d/1zttBLI5Mw07kUupvrMQoC5aTwTXSHIUOIFFnxZ8GQEU/edit
-        const LINE_ONE: &str = "Next, let’s set up your prompt. OwnTerm has a custom prompt builder or you can select PS1 to honor your pre-existing prompt configuration.";
-        const LINE_TWO: &str =
+        let is_oss = matches!(
+            warp_core::channel::ChannelState::channel(),
+            warp_core::channel::Channel::Oss
+        );
+        let line_one = "Next, let's set up your prompt. OwnTerm has a custom prompt builder or you can select PS1 to honor your pre-existing prompt configuration.";
+        let line_two_text =
             "OwnTerm works with many custom prompts like oh-my-zsh, Starship, Powerlevel10K. ";
-        const LINK_TEXT: &str = "Learn more";
-        const LINK_DESTINATION: &str =
-            "https://docs.warp.dev/terminal/appearance/prompt#custom-prompt-compatibility-table";
+        let fragments: Vec<FormattedTextFragment> = if is_oss {
+            vec![FormattedTextFragment::plain_text(line_two_text)]
+        } else {
+            vec![
+                FormattedTextFragment::plain_text(line_two_text),
+                FormattedTextFragment::hyperlink(
+                    "Learn more",
+                    "https://docs.warp.dev/terminal/appearance/prompt#custom-prompt-compatibility-table",
+                ),
+            ]
+        };
 
         Flex::column()
             .with_children([
                 Container::new(
-                    Text::new(LINE_ONE, font_family, font_size)
+                    Text::new(line_one, font_family, font_size)
                         .with_color(font_color.into_solid())
                         .finish(),
                 )
@@ -80,10 +92,7 @@ impl OnboardingPromptBlock {
                 .finish(),
                 Container::new(
                     FormattedTextElement::new(
-                        FormattedText::new([FormattedTextLine::Line(vec![
-                            FormattedTextFragment::plain_text(LINE_TWO),
-                            FormattedTextFragment::hyperlink(LINK_TEXT, LINK_DESTINATION),
-                        ])]),
+                        FormattedText::new([FormattedTextLine::Line(fragments)]),
                         font_size,
                         font_family,
                         font_family,

@@ -22,6 +22,7 @@ use crate::ai::execution_profiles::{
 };
 use crate::ai::llms::LLMPreferences;
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
 use crate::settings::AISettings;
 use crate::ui_components::icons::Icon;

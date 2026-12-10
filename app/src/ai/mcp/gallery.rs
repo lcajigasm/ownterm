@@ -3,9 +3,11 @@ use std::collections::HashMap;
 use uuid::Uuid;
 use warpui::{Entity, ModelContext, SingletonEntity};
 
+#[cfg(feature = "cloud_objects")]
 use crate::ai::mcp::templatable::{
     GalleryData, JsonTemplate, TemplatableMCPServer, TemplateVariable,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{UpdateManager, UpdateManagerEvent};
 
 #[derive(Clone, Debug)]

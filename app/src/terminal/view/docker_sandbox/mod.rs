@@ -39,6 +39,7 @@ use crate::pane_group::TerminalViewResources;
 #[cfg(feature = "local_tty")]
 use crate::persistence::ModelEvent;
 #[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 #[cfg(not(target_family = "wasm"))]
 use crate::server::ids::{ServerId, SyncId};
@@ -282,6 +283,7 @@ impl TerminalView {
                 // Look up the environment by hardcoded ID.
                 let environment = spawner
                     .spawn(|_, ctx| {
+                        #[cfg(feature = "cloud_objects")]
                         use crate::cloud_object::CloudObjectLookup as _;
 
                         let server_id = ServerId::try_from("SVhg783GBFQHk1OfdPfFU9").ok()?;

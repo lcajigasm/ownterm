@@ -28,11 +28,14 @@ use crate::ai::blocklist::{
     AIBlockResponseRating, CommandExecutionPermissionAllowedReason, InputType,
     InputTypeAutoDetectionSource, QueuedQueryOrigin,
 };
+#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::AskUserQuestionPermission;
 use crate::ai::mcp::TemplateVariable;
 use crate::auth::auth_manager::LoginGatedFeature;
 use crate::channel::Channel;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{GenericStringObjectFormat, ObjectType, Space};
 #[cfg(feature = "local_fs")]
 use crate::code::editor_management::CodeSource;
@@ -75,7 +78,9 @@ use crate::tips::WelcomeTipFeature;
 use crate::util::file::external_editor::settings::EditorLayout;
 #[cfg(feature = "local_fs")]
 use crate::util::openable_file_type::FileTarget;
-use crate::workflows::{WorkflowId, WorkflowSelectionSource, WorkflowSource};
+#[cfg(feature = "cloud_objects")]
+use crate::workflows::{WorkflowId, WorkflowSource};
+use crate::workflows::WorkflowSelectionSource;
 use crate::workspace::TabMovement;
 use crate::workspace::tab_settings::{TabCloseButtonPosition, WorkspaceDecorationVisibility};
 
@@ -180,6 +185,7 @@ pub struct CloudObjectTelemetryMetadata {
     pub team_uid: Option<ServerId>,
 }
 
+#[cfg(feature = "cloud_objects")]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WorkflowTelemetryMetadata {
     pub workflow_categories: Option<Vec<String>>,
@@ -1351,7 +1357,9 @@ pub enum TelemetryEvent {
         action: String,
         value: String,
     },
+    #[cfg(feature = "cloud_objects")]
     WorkflowExecuted(WorkflowTelemetryMetadata),
+    #[cfg(feature = "cloud_objects")]
     WorkflowSelected(WorkflowTelemetryMetadata),
     OpenWorkflowSearch,
     OpenQuakeModeWindow,

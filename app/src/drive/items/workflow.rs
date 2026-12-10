@@ -6,12 +6,16 @@ use warpui::{AppContext, Element, SingletonEntity};
 
 use super::{WarpDriveItem, WarpDriveItemId};
 use crate::appearance::Appearance;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectMetadata;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{ObjectActionType, ObjectActions};
 use crate::drive::index::DriveIndexAction;
 use crate::drive::{CloudObjectTypeAndId, DriveObjectType};
 use crate::themes::theme::Fill;
-use crate::workflows::{CloudWorkflow, WorkflowViewMode};
+#[cfg(feature = "cloud_objects")]
+use crate::workflows::CloudWorkflow;
+use crate::workflows::WorkflowViewMode;
 
 #[derive(Clone)]
 pub struct WarpDriveWorkflow {

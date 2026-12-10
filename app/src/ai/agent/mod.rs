@@ -3668,6 +3668,7 @@ pub struct RequestMetadata {
     pub is_auto_resume_after_error: bool,
 }
 
+#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::SuggestedLoggingId;
 
 #[derive(Debug, Clone, Eq, PartialEq)]

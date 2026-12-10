@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use lazy_static::lazy_static;
 
 use super::{compute_workflow_display_data, compute_workflow_display_data_for_history_command};
+#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::{Argument, Workflow};
 
 lazy_static! {

@@ -18,13 +18,17 @@ use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::auth::auth_manager::{AuthManager, AuthManagerEvent};
 use crate::auth::user::{TEST_USER_UID, User};
 use crate::auth::{AuthStateProvider, UserUid};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::ObjectActions;
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
+#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     ObjectIdType, Owner, Revision, ServerAIExecutionProfile, ServerCreationInfo,
     ServerGuestSubject, ServerMetadata, ServerObjectGuest, ServerPermissions, ServerPreference,
 };
 use crate::network::NetworkStatus;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{InitialLoadResponse, UpdateManager};
 use crate::server::ids::{ServerId, ServerIdAndType, SyncId};
 use crate::server::server_api::ServerApiProvider;

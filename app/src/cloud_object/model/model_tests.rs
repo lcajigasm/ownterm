@@ -26,7 +26,9 @@ use crate::drive::DriveIndexVariant;
 use crate::drive::folders::{CloudFolderModel, FolderId};
 use crate::features::FeatureFlag;
 use crate::notebooks::{CloudNotebookModel, NotebookId};
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::listener::ObjectUpdateMessage;
+#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::InitialLoadResponse;
 use crate::server::ids::{ServerId, ServerIdAndType};
 use crate::server::server_api::ServerApiProvider;
