@@ -44,12 +44,13 @@ Rules the adapter keeps:
 
 `crates/ownterm_provider` owns everything about which endpoint and model to call:
 
-- `lib.rs`: provider presets, `~/.ownterm/provider.env`, URL rules (HTTPS unless loopback).
-- `auto.rs`: the `auto` model, which ranks `catalog.json` by price among providers that are reachable.
+- `lib.rs`: provider presets, `ApiProtocol` (`OpenAiChatCompletions`, `OpenAiResponses`, `AnthropicMessages`), `~/.ownterm/provider.env`, URL rules (HTTPS unless loopback / RFC1918 / `*.local`).
+- `models_cache.rs`: persisted live `/models` catalogs (`~/.ownterm/models-cache.json`) for the Settings picker and agent selector.
+- `auto.rs`: the `auto` model, which ranks `catalog.json` by price among providers that are reachable (includes free local open-weight entries for Ollama / LM Studio / vLLM / MLX / llama.cpp).
 - `agent_tools.rs`: the tool schemas sent to the model and the parser for its tool calls.
 - `form.rs`, `workflows.rs`: the Settings form and local workflow files.
 
-API keys are read from an environment variable (`api_key_env`, `OWNTERM_<PROVIDER>_API_KEY`, or `OWNTERM_API_KEY`) or macOS Keychain via `OwnTermProviderFormView` / `ApiKeyManager`, and are never written to `provider.env`. There are no native Anthropic or Google adapters; any endpoint must speak the OpenAI chat-completions format.
+API keys are read from an environment variable (`api_key_env`, `OWNTERM_<PROVIDER>_API_KEY`, `ANTHROPIC_API_KEY` / Claude OAuth setup tokens, or `OWNTERM_API_KEY`) or macOS Keychain via `OwnTermProviderFormView` / `ApiKeyManager`, and are never written to `provider.env`. Local loopback/LAN endpoints may run without a key. There is still no native Google Gemini adapter (`streamGenerateContent`); Gemini works today via the OpenAI-compatible preset.
 
 ## Packaging
 
