@@ -77,7 +77,13 @@ Eliminar las dependencias cloud (`firebase`, `cloud_object_*`, `opentelemetry`, 
 - [ ] Asegurar que warp_server_client compile sin firebase (stub/empty impls)
 
 ### Fase B: Cloud Object Crates (P0)
-- [ ] Hacer cloud_object_* crates opcionales en app/Cargo.toml
+
+**Estado (2026-12-11):** la feature `cloud_objects` y las deps opcionales ya existen, pero el
+gating de call sites sigue incompleto (~2k errores de compile con la feature off). Mientras
+tanto `cloud_objects` permanece en `default` de `app/Cargo.toml` para que release/CI
+compilen; quitarla de `default` es el siguiente paso tras terminar el checklist.
+
+- [x] Hacer cloud_object_* crates opcionales en app/Cargo.toml
 - [ ] Gatear `app/src/cloud_object/` módulo completo
 - [ ] Gatear `app/src/server/cloud_objects/`
 - [ ] Gatear re-exports en app/src/settings/
