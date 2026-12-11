@@ -10,10 +10,15 @@ mod form;
 mod models_cache;
 mod workflows;
 
+#[cfg(test)]
+#[path = "integration_tests.rs"]
+mod integration_tests;
+
 pub use agent_tools::{
     LocalAgentTool, LocalAgentToolSpec, NewFile, SearchReplace, local_agent_tool_specs,
     parse_local_agent_tool,
 };
+use anyhow::{Context, anyhow, bail};
 pub use auto::{
     AUTO_MODEL, Access, Attempt, AttemptFailure, Candidate, CatalogModel, ModelChoice, TaskClass,
     access_from_environment_with_keys, catalog_models, choose_auto_model_with_keys, choose_model,
@@ -25,13 +30,11 @@ pub use form::{ProviderForm, load_provider_form, model_choices, save_provider_fo
 pub use models_cache::{
     available_models, cached_models, default_models_cache_path, store_cached_models,
 };
+pub use url::Url;
 pub use workflows::{
     LocalWorkflow, default_workflows_dir, list_local_workflows, parse_workflow_file,
     write_local_workflow,
 };
-
-use anyhow::{Context, anyhow, bail};
-pub use url::Url;
 
 pub const ENV_PROVIDER: &str = "OWNTERM_PROVIDER";
 pub const ENV_BASE_URL: &str = "OWNTERM_BASE_URL";

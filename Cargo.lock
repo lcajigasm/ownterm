@@ -10014,7 +10014,10 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "log",
+ "mockito",
+ "reqwest",
  "serde_json",
+ "tokio",
  "url",
 ]
 
@@ -15446,7 +15449,7 @@ dependencies = [
 
 [[package]]
 name = "warp"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "addr",
  "aha-reqwest-eventsource",
@@ -16388,7 +16391,7 @@ dependencies = [
 
 [[package]]
 name = "warp_tui"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "ai",
  "anyhow",

@@ -1,0 +1,293 @@
+# Reusable workflow for packaging OwnTerm as .deb, .rpm, and winget packages.
+# This is called from release.yml's publish job.
+#
+# Usage in release.yml:
+#   - name: Package Linux and Windows
+#     uses: ./.github/workflows/package-linux-and-winget.yml
+#     with:
+#       version: ${{ env.TAG }}
+#       binaries-dir: ${{ github.workspace }}/bins
+#       appdata-xml: ${{ github.workspace }}/packaging/appdata/dev.ownterm.OwnTerm.appdata.xml
+#       desktop-file: ${{ github.workspace }}/app/channels/oss/dev.ownterm.OwnTerm.desktop
+#       icons-dir: ${{ github.workspace }}/app/channels/oss/icon/no-padding/
+#       license-agpl: ${{ github.workspace }}/LICENSE-AGPL
+#       license-mit: ${{ github.workspace }}/LICENSE-MIT
+#       readme: ${{ github.workspace }}/README.md
+
+name: Package Linux and Winget
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      binaries-dir:
+        required: true
+        type: string
+      appdata-xml:
+        required: true
+        type: string
+      desktop-file:
+        required: true
+        type: string
+      icons-dir:
+        required: true
+        type: string
+      license-agpl:
+        required: true
+        type: string
+      license-mit:
+        required: true
+        type: string
+      readme:
+        required: true
+        type: string
+
+jobs:
+  linux-deb:
+    name: Build .deb (x86_64)
+    runs-on: ubuntu-22.04
+    outputs:
+      deb-path: ${{ steps.package.outputs.deb-path }}
+      deb-name: ${{ steps.package.outputs.deb-name }}
+      deb-sha: ${{ steps.package.outputs.deb-sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bin-ownterm-linux-x86_64-*
+          path: ${{ inputs.binaries-dir }}
+
+      - name: Package .deb
+        id: package
+        run: |
+          GUI="${{ inputs.binaries-dir }}/bin-ownterm-linux-x86_64-ownterm/ownterm"
+          TUI="${{ inputs.binaries-dir }}/bin-ownterm-linux-x86_64-ownterm-tui/ownterm-tui"
+
+          if [[ ! -f "$GUI" || ! -f "$TUI" ]]; then
+            echo "::error::Binaries not found" >&2
+            exit 1
+          fi
+
+          PKG_DIR=$(mktemp -d)
+          mkdir -p "$PKG_DIR/usr/bin"
+          mkdir -p "$PKG_DIR/usr/share/applications"
+          mkdir -p "$PKG_DIR/usr/share/metainfo"
+          mkdir -p "$PKG_DIR/usr/share/icons/hicolor/{16x16,48x48,256x256,512x512}/apps"
+          mkdir -p "$PKG_DIR/usr/share/doc/ownterm"
+
+          # Binaries
+          cp "$GUI" "$PKG_DIR/usr/bin/ownterm"
+          cp "$TUI" "$PKG_DIR/usr/bin/ownterm-tui"
+          chmod 755 "$PKG_DIR/usr/bin/ownterm" "$PKG_DIR/usr/bin/ownterm-tui"
+
+          # Desktop
+          cp "${{ inputs.desktop-file }}" "$PKG_DIR/usr/share/applications/dev.ownterm.OwnTerm.desktop"
+
+          # AppStream
+          cp "${{ inputs.appdata-xml }}" "$PKG_DIR/usr/share/metainfo/dev.ownterm.OwnTerm.appdata.xml"
+
+          # Icons
+          for size in 16 48 256 512; do
+            cp "${{ inputs.icons-dir }}${size}x${size}.png" \
+               "$PKG_DIR/usr/share/icons/hicolor/${size}x${size}/apps/dev.ownterm.OwnTerm.png"
+          done
+
+          # Licenses and README
+          cp "${{ inputs.license-agpl }}" "$PKG_DIR/usr/share/doc/ownterm/"
+          cp "${{ inputs.license-mit }}" "$PKG_DIR/usr/share/doc/ownterm/"
+          cp "${{ inputs.readme }}" "$PKG_DIR/usr/share/doc/ownterm/README.md"
+
+          # Control file
+          mkdir -p "$PKG_DIR/DEBIAN"
+          cat > "$PKG_DIR/DEBIAN/control" <<EOF
+Package: ownterm
+Version: ${{ inputs.version }}
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: OwnTerm Contributors <maintainers@ownterm.dev>
+Description: Open-source, local-first AI terminal
+ OwnTerm is an open-source AI terminal that runs entirely locally.
+ No account required, no telemetry uploaded, no vendor lock-in.
+Homepage: https://ownterm.dev
+EOF
+
+          # Build deb
+          mkdir -p dist
+          dpkg-deb --build --zstd "$PKG_DIR" "dist/ownterm_${{ inputs.version }}_amd64.deb"
+
+          # SHA256
+          shasum -a 256 "dist/ownterm_${{ inputs.version }}_amd64.deb" > "dist/ownterm_${{ inputs.version }}_amd64.deb.sha256"
+
+          echo "deb-path=dist/ownterm_${{ inputs.version }}_amd64.deb" >> "$GITHUB_OUTPUT"
+          echo "deb-name=ownterm_${{ inputs.version }}_amd64.deb" >> "$GITHUB_OUTPUT"
+          echo "deb-sha=$(cat "dist/ownterm_${{ inputs.version }}_amd64.deb.sha256")" >> "$GITHUB_OUTPUT"
+
+          # Cleanup
+          rm -rf "$PKG_DIR"
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-deb
+          path: dist/*.deb
+          retention-days: 30
+
+  linux-rpm:
+    name: Build .rpm (x86_64)
+    runs-on: ubuntu-22.04
+    if: false # rpmbuild needs build dependencies; skip for now, add when needed
+    outputs:
+      rpm-path: ${{ steps.package.outputs.rpm-path }}
+      rpm-name: ${{ steps.package.outputs.rpm-name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bin-ownterm-linux-x86_64-*
+          path: ${{ inputs.binaries-dir }}
+
+      - name: Install RPM build tools
+        run: sudo dnf install -y rpm-build
+
+      - name: Package .rpm
+        id: package
+        run: |
+          echo "::notice::RPM packaging placeholder — install build-deps to enable"
+          echo "rpm-path=" >> "$GITHUB_OUTPUT"
+          echo "rpm-name=" >> "$GITHUB_OUTPUT"
+
+      - name: Upload .rpm artifact
+        if: steps.package.outputs.rpm-path != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-rpm
+          path: ${{ steps.package.outputs.rpm-path }}
+          retention-days: 30
+
+  winget:
+    name: Generate winget manifest
+    runs-on: ubuntu-22.04
+    outputs:
+      manifest-path: ${{ steps.generate.outputs.manifest-path }}
+      manifest-name: ${{ steps.generate.outputs.manifest-name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download Windows binary
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bin-ownterm-windows-x86_64-*
+          path: ${{ inputs.binaries-dir }}
+
+      - name: Generate winget manifest
+        id: generate
+        run: |
+          ZIP="${{ inputs.binaries-dir }}/bin-ownterm-windows-x86_64-ownterm.zip"
+          EXE="${{ inputs.binaries-dir }}/bin-ownterm-windows-x86_64-ownterm/ownterm.exe"
+
+          if [[ ! -f "$EXE" && ! -f "$ZIP" ]]; then
+            echo "::error::Windows binary not found" >&2
+            exit 1
+          fi
+
+          # Calculate SHA256 of the zip (winget uses the installer)
+          if [[ -f "$ZIP" ]]; then
+            SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
+          else
+            SHA="placeholder"
+          fi
+
+          mkdir -p winget-manifest
+          cat > winget-manifest/ownterm.yaml <<EOF
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.schema.json
+PackageIdentifier: OwnTerm.OwnTerm
+PackageVersion: ${{ inputs.version }}
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.0.0
+
+InstallerList:
+  - Architecture: x64
+    InstallerType: zip
+    InstallerUrl: https://github.com/lcajigasm/ownterm/releases/download/v${{ inputs.version }}/ownterm-windows-x86_64.zip
+    InstallerSha256: $SHA
+    InstallerLocale: en-US
+
+ManifestType: installer
+ManifestVersion: 1.0.0
+
+InstallerList:
+  - Architecture: x64
+    InstallerType: zip
+    InstallerUrl: https://github.com/lcajigasm/ownterm/releases/download/v${{ inputs.version }}/ownterm-windows-x86_64.zip
+    InstallerSha256: $SHA
+    InstallerLocale: en-US
+
+ManifestType: locale
+ManifestVersion: 1.0.0
+
+Locale: en-US
+PackageName: OwnTerm - Open-source AI terminal
+ShortDescription: Open-source, local-first AI terminal. No account required, no telemetry.
+Moniker: ownterm
+Tags:
+  - terminal
+  - shell
+  - ai
+  - agent
+  - private
+  - local-first
+EOF
+
+          echo "manifest-path=winget-manifest/ownterm.yaml" >> "$GITHUB_OUTPUT"
+          echo "manifest-name=ownterm_${{ inputs.version }}_winget.yaml" >> "$GITHUB_OUTPUT"
+
+      - name: Upload winget manifest artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: winget-manifest
+          path: winget-manifest/*.yaml
+          retention-days: 30
+
+  publish:
+    name: Publish Linux/Winget packages
+    needs: [linux-deb, winget]
+    runs-on: ubuntu-22.04
+    if: always() && needs.linux-deb.result == 'success' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: "*"
+          path: artifacts
+
+      - name: Upload packages to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          REPO="${{ github.repository }}"
+
+          # Upload .deb
+          if [ -f artifacts/linux-deb/*.deb ]; then
+            gh release upload "$TAG" artifacts/linux-deb/*.deb --clobber --repo "$REPO"
+            echo "::notice::Uploaded .deb to release $TAG"
+          fi
+
+          # Upload winget manifest
+          if [ -f artifacts/winget-manifest/*.yaml ]; then
+            gh release upload "$TAG" artifacts/winget-manifest/*.yaml --clobber --repo "$REPO"
+            echo "::notice::Uploaded winget manifest to release $TAG"
+          fi
