@@ -49,19 +49,14 @@ use crate::ai::mcp::TemplatableMCPServerInstallation;
 use crate::ai::persisted_workspace::EnablementState;
 use crate::app_state::AppState;
 use crate::auth::auth_manager::PersistedCurrentUserInformation;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::ObjectAction;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::CloudStringObject;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObject, CloudObjectMetadata, ObjectIdType, RevisionAndLastEditor, ServerCreationInfo,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::drive::folders::CloudFolder;
 use crate::notebooks::CloudNotebook;
 use crate::server::experiments::ServerExperiment;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::suggestions::ignored_suggestions_model::SuggestionType;
 use crate::terminal::history::PersistedCommand;

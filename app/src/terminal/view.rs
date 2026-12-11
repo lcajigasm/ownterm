@@ -283,7 +283,6 @@ use crate::ai::conversation_details_panel::ConversationDetailsPanelEvent;
 use crate::ai::conversation_utils;
 use crate::ai::document::ai_document_model::{AIDocumentId, AIDocumentModel, AIDocumentVersion};
 use crate::ai::execution_profiles::ExecutionProfileId;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::get_relevant_files::controller::GetRelevantFilesController;
 use crate::ai::llms::{LLMId, LLMModelHost, LLMPreferences};
@@ -307,11 +306,8 @@ use crate::banner::{
     Banner, BannerAction, BannerEvent, BannerState, BannerTextButton, BannerTextContent,
     DismissalType,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::ObjectActionType;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, GenericStringObjectFormat, JsonObjectType};
 #[cfg(feature = "local_fs")]
 use crate::code::editor_management::CodeSource;
@@ -334,11 +330,8 @@ use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::context_chips::ContextChipKind;
 use crate::context_chips::prompt::{Prompt, PromptSelection};
 use crate::context_chips::prompt_type::PromptType;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::CloudObjectTypeAndId;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::settings::WarpDriveSettings;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::sharing::ShareableObject;
 use crate::editor::{AutosuggestionType, CrdtOperation, EditorAction};
 use crate::env_vars::env_var_collection_block::{
@@ -361,9 +354,7 @@ use crate::resource_center::{
     Tip, TipHint, TipsCompleted, mark_feature_used_and_write_to_user_defaults,
 };
 use crate::search::slash_command_menu::static_commands::commands;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ObjectUid, SyncId};
 use crate::server::server_api::ServerApi;
 use crate::server::telemetry::{
@@ -557,9 +548,7 @@ use crate::util::truncation::truncate_from_end;
 use crate::view_components::action_button::{ActionButton, ButtonSize, KeystrokeSource};
 use crate::view_components::find::{Event as FindEvent, Find, FindDirection, FindWithinBlockState};
 use crate::view_components::{DismissibleToast, ToastFlavor};
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::WorkflowSelectionSource;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
 use crate::workspace::sync_inputs::SyncedInputState;
 use crate::workspace::view::cloud_agent_capacity_modal::CloudAgentCapacityModalVariant;
@@ -17839,25 +17828,20 @@ impl TerminalView {
                 }
 
                 items.push(MenuItem::Separator);
-                if !matches!(
-                    warp_core::channel::ChannelState::channel(),
-                    warp_core::channel::Channel::Oss
-                ) {
-                    items.push(
-                        MenuItemFields::new(share_block_label)
-                            .with_on_select_action(TerminalAction::ContextMenu(
-                                ContextMenuAction::OpenShareBlockModal {
-                                    block_index: tail_block_index,
-                                },
-                            ))
-                            .with_key_shortcut_label(keybinding_name_to_display_string(
-                                "terminal:open_share_block_modal",
-                                ctx,
-                            ))
-                            .with_disabled(is_share_disabled)
-                            .into_item(),
-                    );
-                }
+                items.push(
+                    MenuItemFields::new(share_block_label)
+                        .with_on_select_action(TerminalAction::ContextMenu(
+                            ContextMenuAction::OpenShareBlockModal {
+                                block_index: tail_block_index,
+                            },
+                        ))
+                        .with_key_shortcut_label(keybinding_name_to_display_string(
+                            "terminal:open_share_block_modal",
+                            ctx,
+                        ))
+                        .with_disabled(is_share_disabled)
+                        .into_item(),
+                );
 
                 if FeatureFlag::CreatingSharedSessions.is_enabled()
                     && ContextFlag::CreateSharedSession.is_enabled()

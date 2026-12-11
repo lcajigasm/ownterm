@@ -8,13 +8,9 @@ use crate::ASSETS;
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::AuthManager;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::ObjectActions;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObjectSyncStatus, ObjectIdType, ObjectType, Owner, ServerCreationInfo, Space,
 };
@@ -23,7 +19,6 @@ use crate::drive::items::WarpDriveItemId;
 use crate::menu::MenuItem;
 use crate::network::NetworkStatus;
 use crate::notebooks::{CloudNotebook, CloudNotebookModel};
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::{ClientId, ServerIdAndType, SyncId};
 use crate::server::server_api::ServerApiProvider;
@@ -32,9 +27,7 @@ use crate::server::telemetry::context_provider::AppTelemetryContextProvider;
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
 use crate::terminal::shared_session::permissions_manager::SessionPermissionsManager;
 use crate::test_util::settings::initialize_settings_for_tests;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, CloudWorkflowModel};
 use crate::workspaces::team_tester::TeamTesterStatus;
 use crate::workspaces::user_profiles::UserProfiles;

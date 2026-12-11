@@ -30,7 +30,7 @@ use warpui::{Entity, SingletonEntity};
 use crate::ai::agent_sdk::driver::git_credentials::restricted::{
     active_restricted_child_environment, protected_environment_key,
 };
-#[cfg(all(not(target_family = "wasm"), feature = "cloud_objects"))]
+#[cfg(not(target_family = "wasm"))]
 use crate::ai::mcp::templatable::CloudTemplatableMCPServer;
 use crate::ai::mcp::templatable_installation::TemplatableMCPServerInstallation;
 use crate::ai::mcp::{FileBasedMCPManager, MCPServerState};
@@ -52,7 +52,6 @@ type ReconnectResultSender =
 #[derive(Default)]
 pub struct TemplatableMCPServerManager {
     #[cfg(not(target_family = "wasm"))]
-    #[cfg(feature = "cloud_objects")]
     cloud_templatable_mcp_servers: HashMap<Uuid, CloudTemplatableMCPServer>,
     locally_installed_servers: HashMap<Uuid, TemplatableMCPServerInstallation>,
     server_states: HashMap<Uuid, MCPServerState>,

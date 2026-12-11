@@ -8,26 +8,19 @@ use warpui::{App, SingletonEntity, WindowId};
 
 use super::*;
 use crate::auth::{AuthStateProvider, UserUid};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, UpdateSource};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     Owner, Revision, ServerGuestSubject, ServerMetadata, ServerNotebook, ServerObjectGuest,
     ServerPermissions, ServerWorkflow,
 };
 use crate::features::FeatureFlag;
 use crate::network::NetworkStatus;
-#[cfg(feature = "cloud_objects")]
 use crate::notebooks::manager::NotebookManager;
-#[cfg(feature = "cloud_objects")]
 use crate::notebooks::{CloudNotebookModel, NotebookId};
 use crate::search::data_source::Query;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::SyncId::{self};
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ObjectUid, ServerId};
 use crate::server::server_api::ServerApiProvider;
 use crate::server::server_api::team::MockTeamClient;
@@ -36,9 +29,7 @@ use crate::server::sync_queue::SyncQueue;
 use crate::settings::{AISettings, PrivacySettings};
 use crate::system::SystemStats;
 use crate::test_util::assert_eventually;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflowModel, WorkflowId};
 use crate::workspaces::team::{Team, TeamVisibility};
 use crate::workspaces::team_tester::TeamTesterStatus;

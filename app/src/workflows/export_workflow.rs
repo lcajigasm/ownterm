@@ -13,7 +13,6 @@ use warpui::{AppContext, SingletonEntity};
 
 use super::workflow::{Argument, ArgumentType, Workflow};
 use super::workflow_enum::{EnumVariants, WorkflowEnum};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::server::ids::{ClientId, SyncId};
 

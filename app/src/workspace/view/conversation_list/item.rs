@@ -23,7 +23,6 @@ use crate::ai::agent_conversations_model::{
 };
 use crate::ai::conversation_status_ui::STATUS_ELEMENT_PADDING;
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::sharing::dialog::SharingDialog;
 use crate::editor::EditorView;
 use crate::menu::Menu;

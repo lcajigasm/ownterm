@@ -7,7 +7,6 @@ use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 
 use super::teams_page::TeamsPageAction;
 use crate::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::workspaces::team::Team;
 

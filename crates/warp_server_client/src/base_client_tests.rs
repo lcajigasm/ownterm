@@ -4,10 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use chrono::{Duration, Utc};
-#[cfg(feature = "cloud_objects")]
 use cloud_objects::ids::ServerId;
-#[cfg(not(feature = "cloud_objects"))]
-use crate::ids::ServerId;
 use futures::channel::oneshot;
 use futures::executor::block_on;
 use futures::{join, poll};

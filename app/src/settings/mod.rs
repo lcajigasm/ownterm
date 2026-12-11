@@ -5,9 +5,7 @@ pub mod app_icon;
 pub mod app_installation_detection;
 mod block_visibility;
 mod changelog;
-#[cfg(feature = "cloud_objects")]
 pub mod cloud_preferences;
-#[cfg(feature = "cloud_objects")]
 pub mod cloud_preferences_syncer;
 mod code;
 mod debug;
@@ -53,7 +51,6 @@ pub use ai::*;
 pub use alias_expansion::*;
 pub use block_visibility::*;
 pub use changelog::*;
-#[cfg(feature = "cloud_objects")]
 pub use cloud_preferences::*;
 pub use code::*;
 pub use debug::*;

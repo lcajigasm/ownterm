@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::editor::BlockInsertionSource;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::ServerId;
 use crate::workflows::WorkflowId;
 

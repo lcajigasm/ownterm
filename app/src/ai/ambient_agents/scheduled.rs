@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 
-#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{
     CloudScheduledAmbientAgent, CloudScheduledAmbientAgentModel, ScheduledAmbientAgent,
 };
@@ -11,24 +10,17 @@ use serde_json::{Map, Value};
 use warp_graphql::queries::get_scheduled_agent_history::ScheduledAgentHistory;
 use warpui::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity};
 
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::json_model::JsonModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObjectLookup as _, GenericStringObjectFormat, GenericStringObjectUniqueKey,
     JsonObjectType, Owner, Revision,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::drive::CloudObjectTypeAndId;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, OperationSuccessType, UpdateManager, UpdateManagerEvent,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, SyncId};
 use crate::server::server_api::ServerApiProvider;
 use crate::server::sync_queue::QueueItem;

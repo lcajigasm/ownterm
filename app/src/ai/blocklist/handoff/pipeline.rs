@@ -44,7 +44,6 @@ use crate::ai::blocklist::orchestration_topology::descendant_conversation_ids_in
 use crate::ai::blocklist::{
     BlocklistAIContextModel, BlocklistAIController, BlocklistAIHistoryModel, PendingAttachment,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::CloudAmbientAgentEnvironment;
 use crate::ai::execution_profiles::resolve_cloud_agent_computer_use_state;
 use crate::ai::llms::{LLMId, LLMPreferences};
@@ -53,7 +52,6 @@ use crate::ai::orchestration::{
     classify_cloud_agent_startup_error, oz_run_url, resolve_default_environment_id,
     resolve_default_host_slug, should_disable_snapshot,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectLookup as _;
 use crate::server::ids::{ServerId, SyncId};
 use crate::server::server_api::ai::{

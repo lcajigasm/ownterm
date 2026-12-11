@@ -32,7 +32,6 @@ use super::{
 };
 use crate::ai::mcp::file_based_manager::FileBasedMCPManagerEvent;
 use crate::ai::mcp::parsing::resolve_json;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::mcp::templatable::{CloudTemplatableMCPServer, GalleryData};
 use crate::ai::mcp::templatable_installation::VariableValue;
 use crate::ai::mcp::templatable_manager::FigmaMcpStatus;
@@ -43,9 +42,7 @@ use crate::ai::mcp::{
 };
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::{AuthManager, AuthManagerEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObject, CloudObjectLocation, CloudObjectLookup as _, CloudObjectMetadataExt,
     CloudObjectUuidLookup as _, GenericStringObjectFormat, JsonObjectType, Space,
@@ -54,7 +51,6 @@ use crate::drive::CloudObjectTypeAndId;
 use crate::persistence::{
     ModelEvent, database_file_path_for_current_scope, establish_ro_connection,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{InitiatedBy, UpdateManager};
 use crate::server::ids::{ClientId, ServerId, SyncId};
 use crate::server::server_api::ServerApiProvider;

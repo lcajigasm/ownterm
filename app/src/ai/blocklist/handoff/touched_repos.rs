@@ -31,11 +31,9 @@ use warpui::r#async::FutureExt as _;
 
 use crate::ai::agent::conversation::AIConversation;
 use crate::ai::agent::{AIAgentAction, AIAgentActionType, AIAgentOutputMessageType};
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{
     CloudAmbientAgentEnvironment, GithubRepo, sort_environments_by_recency,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectLookup as _;
 use crate::server::ids::SyncId;
 

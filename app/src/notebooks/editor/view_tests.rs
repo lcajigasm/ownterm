@@ -24,7 +24,6 @@ use warpui::{App, Element, Entity, SingletonEntity, TypedActionView, View, ViewH
 use super::{EditorViewAction, LayoutAffectingAssetLoad, RichTextEditorConfig, RichTextEditorView};
 use crate::appearance::Appearance;
 use crate::auth::AuthStateProvider;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
@@ -70,7 +69,6 @@ impl TypedActionView for TestView {
     type Action = ();
 }
 
-#[cfg(feature = "cloud_objects")]
 fn initialize_editor(
     app: &mut App,
 ) -> (
@@ -91,7 +89,6 @@ fn initialize_editor(
     app.add_singleton_model(FileSearchModel::new);
     app.add_singleton_model(NotebookKeybindings::new);
     app.add_singleton_model(TerminalKeybindings::new);
-    #[cfg(feature = "cloud_objects")]
     app.add_singleton_model(CloudModel::mock);
     app.add_singleton_model(|_| AuthStateProvider::new_for_test());
     #[cfg(feature = "voice_input")]

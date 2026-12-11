@@ -10,7 +10,6 @@ use settings::{Setting as _, SupportedPlatforms, SyncToCloud};
 use warp_cli::agent::Harness;
 use warp_errors::report_if_error;
 
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::workspaces::user_workspaces::TeamScope;
 

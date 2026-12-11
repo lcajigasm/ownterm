@@ -7,7 +7,6 @@ use anyhow::Error;
 use warpui::ModelSpawner;
 
 use super::terminal::TerminalDriver;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::ProvidersConfig;
 
 mod aws;

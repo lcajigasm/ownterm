@@ -493,10 +493,6 @@ pub enum FeatureFlag {
     /// Enables the web search UI (when the model executes a web search).
     WebSearchUI,
 
-    /// Enables the local web search tool for the local agent (OwnTerm OSS channel).
-    /// The user configures a provider URL and API key via execution profile settings.
-    LocalWebSearch,
-
     /// Enables the web fetch UI (when the model fetches content from URLs).
     WebFetchUI,
 

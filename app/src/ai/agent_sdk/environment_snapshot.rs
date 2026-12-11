@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::CodeForge;
 use warpui::r#async::executor::Background;
 use warpui::r#async::{FutureExt as _, Timer};

@@ -5,7 +5,6 @@ use crate::integration_testing::cloud_object::assert_metadata_revision;
 use crate::integration_testing::view_getters::workflow_view;
 use crate::server::ids::SyncId;
 use crate::workflows::workflow_view::WorkflowView;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflowModel, WorkflowId};
 
 /// Asserts metadata exists for the workflow with the given key and that the revision in that

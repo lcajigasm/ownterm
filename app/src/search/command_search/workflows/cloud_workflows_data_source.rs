@@ -4,7 +4,6 @@ use futures_lite::future::yield_now;
 use warpui::{AppContext, SingletonEntity, WindowId};
 
 use super::WorkflowSearchItem;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::search::QueryFilter;
 use crate::search::async_snapshot_data_source::AsyncSnapshotDataSource;

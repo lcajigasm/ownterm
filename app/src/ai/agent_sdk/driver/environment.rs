@@ -9,7 +9,6 @@ use ai::index::full_source_code_embedding::manager::{
     CodebaseIndexManager, CodebaseIndexManagerEvent,
 };
 use chrono::Utc;
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::CodeForge;
 use futures::channel::oneshot;
 use futures::future::{Either, join_all, select};
@@ -38,7 +37,6 @@ use crate::ai::agent_sdk::environment_snapshot::{
     EnvironmentSnapshot, EnvironmentSnapshotReporter, RepositoryRevision,
 };
 use crate::ai::agent_sdk::setup_observability::{SetupClientEventReporter, SetupStep};
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{AmbientAgentEnvironment, SourceRepo};
 use crate::server::telemetry::secret_redaction::redact_secrets_in_string;
 use crate::terminal::model::BlockId;

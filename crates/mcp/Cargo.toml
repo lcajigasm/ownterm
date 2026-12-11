@@ -5,15 +5,12 @@ edition = "2024"
 publish.workspace = true
 license.workspace = true
 
-[features]
-cloud_objects = ["dep:cloud_object_models"]
-
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true
 async-trait.workspace = true
 cfg-if.workspace = true
-cloud_object_models = { workspace = true, optional = true }
+cloud_object_models.workspace = true
 futures.workspace = true
 handlebars.workspace = true
 http = "1"

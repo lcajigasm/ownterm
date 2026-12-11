@@ -1,4 +1,3 @@
-#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{
     AIExecutionProfile, ActionPermission, AskUserQuestionPermission, CloudAIExecutionProfile,
     CloudAIExecutionProfileModel, ComputerUsePermission, PROFILE_NAME_MAX_LENGTH,
@@ -9,11 +8,8 @@ use warp_core::features::FeatureFlag;
 use warpui::{AppContext, SingletonEntity};
 
 use super::llms::{LLMContextWindow, LLMInfo, LLMPreferences, LLMProvider};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::json_model::JsonModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     GenericStringObjectFormat, GenericStringObjectUniqueKey, JsonObjectType, Revision, UniquePer,
 };
@@ -34,10 +30,8 @@ pub(crate) fn long_context_pricing_warning_title() -> FormattedTextInline {
 }
 
 mod config;
-#[cfg(feature = "cloud_objects")]
 pub mod editor;
 pub mod model_menu_items;
-#[cfg(feature = "cloud_objects")]
 pub mod profiles;
 pub use config::{ExecutionProfileId, ExecutionProfilesConfig};
 

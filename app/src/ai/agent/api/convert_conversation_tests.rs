@@ -10,7 +10,6 @@ use crate::ai::agent::conversation::{
 };
 use crate::ai::agent::{AIAgentInput, UserQueryMode};
 use crate::ai::ambient_agents::AmbientAgentTaskId;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{Revision, ServerMetadata, ServerPermissions};
 use crate::persistence::model::ConversationUsageMetadata;
 use crate::server::ids::ServerId;

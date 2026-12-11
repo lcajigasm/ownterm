@@ -12,18 +12,13 @@ use warpui::{
 
 use super::CloudNotebook;
 use super::notebook::NotebookView;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Owner;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::drive::OpenWarpDriveObjectSettings;
 use crate::pane_group::{NotebookPane, PaneContent};
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, OperationSuccessType, UpdateManager, UpdateManagerEvent,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::workspace::PaneViewLocator;
 use crate::{safe_debug, safe_warn};

@@ -4,7 +4,6 @@ use warpui::{AppContext, Element, Entity, ModelHandle, View, ViewContext, ViewHa
 
 use crate::ai::blocklist::agent_view::AgentViewController;
 use crate::search::slash_command_menu::SlashCommandId;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::terminal::input::buffer_model::InputBufferModel;
 use crate::terminal::input::inline_menu::{InlineMenuEvent, InlineMenuPositioner, InlineMenuView};

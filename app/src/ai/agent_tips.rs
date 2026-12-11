@@ -446,28 +446,9 @@ impl WorkspaceAction {
     }
 }
 
-/// Returns `true` when running on the OwnTerm OSS channel, which hides
-/// links to Warp-hosted documentation.
-fn is_oss() -> bool {
-    matches!(
-        warp_core::channel::ChannelState::channel(),
-        warp_core::channel::Channel::Oss
-    )
-}
-
 /// Helper function to build the list of agent tips, including the voice tip if enabled.
-/// In OSS mode, tips pointing to Warp documentation are hidden.
 pub fn get_agent_tips(ctx: &AppContext) -> Vec<AgentTip> {
     let mut tips = DEFAULT_TIPS.clone();
-
-    // In OSS mode, remove tips that link to Warp-hosted documentation
-    if is_oss() {
-        tips.retain(|tip| {
-            tip.link
-                .as_ref()
-                .map_or(true, |url| !url.contains("docs.warp.dev"))
-        });
-    }
 
     if cfg!(feature = "voice_input")
         && UserWorkspaces::as_ref(ctx).is_voice_enabled()

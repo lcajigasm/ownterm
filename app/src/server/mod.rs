@@ -1,5 +1,4 @@
 pub mod block;
-#[cfg(feature = "cloud_objects")]
 pub mod cloud_objects;
 pub mod experiments;
 pub mod graphql;

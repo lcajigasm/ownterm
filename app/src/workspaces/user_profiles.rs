@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::UserProfileWithUID;
 use warpui::{Entity, SingletonEntity};
 
@@ -9,7 +8,6 @@ use crate::auth::UserUid;
 pub enum UserProfilesEvent {}
 
 #[cfg(not(target_family = "wasm"))]
-#[cfg(feature = "cloud_objects")]
 pub fn user_profile_from_persistence(
     user_profile: crate::persistence::model::UserProfile,
 ) -> UserProfileWithUID {
@@ -39,7 +37,6 @@ pub struct UserProfiles {
 }
 
 impl UserProfiles {
-    #[cfg(feature = "cloud_objects")]
     pub fn new(user_profiles: Vec<UserProfileWithUID>) -> Self {
         let mut model = Self {
             users_by_id: HashMap::new(),
@@ -52,7 +49,6 @@ impl UserProfiles {
 
     /// Accepts a vector of user profiles and inserts them into the model, overwriting
     /// the old version of a profile if it already exists.
-    #[cfg(feature = "cloud_objects")]
     pub fn insert_profiles(&mut self, user_profiles: &Vec<UserProfileWithUID>) {
         for user_profile in user_profiles {
             self.users_by_id.insert(

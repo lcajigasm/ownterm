@@ -9,17 +9,13 @@ use super::{
     build_non_oz_model_snapshot, build_oz_model_snapshot, build_runner_snapshot,
     environment_snapshot,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{
     AmbientAgentEnvironment, CloudAmbientAgentEnvironment, CloudAmbientAgentEnvironmentModel,
 };
 use crate::ai::local_harness_setup::LocalHarnessSetupState;
 use crate::ai::orchestration::config_state::{AuthSecretSelection, OrchestrationConfigState};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObjectMetadata, CloudObjectPermissions, Owner};
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ServerId, SyncId};
 use crate::workspaces::user_workspaces::TeamContextForOperation;
 

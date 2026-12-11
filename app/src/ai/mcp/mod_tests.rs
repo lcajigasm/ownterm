@@ -6,15 +6,12 @@ use warp_managed_secrets::ManagedSecretValue;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::mcp::parsing::normalize_codex_toml_to_json;
 use crate::ai::mcp::parsing::resolve_json;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::mcp::{
     CLIServer, JsonTemplate, MCPProvider, MCPServer, MCPServerExt,
     ParsedTemplatableMCPServerResult, ServerSentEvents, StaticEnvVar, StaticHeader,
     TemplatableMCPServer, TemplatableMCPServerInstallation, TemplateVariable, TransportType,
     VariableType, VariableValue, mcp_provider_from_file_path,
 };
-#[cfg(not(feature = "cloud_objects"))]
-use crate::ai::mcp::{MCPProvider, MCPServer, MCPServerExt, mcp_provider_from_file_path};
 
 #[test]
 fn mcp_provider_from_file_path_recognizes_warp_home_path() {

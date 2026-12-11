@@ -10,8 +10,6 @@ use ai::hooks::test_util::{LatencyRunner, ScriptedRunner, test_binding, test_sou
 use ai::hooks::{HookBoundary, HookRegistry};
 use ai::skills::{SkillReference, SkillScope};
 use chrono::Local;
-#[cfg(feature = "cloud_objects")]
-#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::CodeForge;
 use command::blocking::Command as ProcessCommand;
 use futures::channel::oneshot;
@@ -72,7 +70,6 @@ use crate::ai::blocklist::{
     BlocklistAIHistoryEvent, BlocklistAIHistoryModel, QueuedQuery, QueuedQueryModel,
     QueuedQueryOrigin, RequestInput, ResponseStream, ResponseStreamId,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{GithubRepo, SourceRepo};
 use crate::ai::llms::LLMId;
 use crate::ai::skills::{SkillDescriptor, SkillManager};

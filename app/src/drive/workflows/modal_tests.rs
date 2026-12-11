@@ -7,7 +7,6 @@ use warpui::{App, SingletonEntity, ViewHandle};
 use super::WorkflowModal;
 use crate::UserWorkspaces;
 use crate::auth::AuthStateProvider;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::editor::PlainTextEditorViewAction as EditorAction;
 use crate::server::server_api::ServerApiProvider;

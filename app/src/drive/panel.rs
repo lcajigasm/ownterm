@@ -19,13 +19,9 @@ use super::index::{DriveIndex, DriveIndexAction, DriveIndexEvent};
 use super::items::WarpDriveItemId;
 use super::{CloudObjectTypeAndId, DriveObjectType};
 use crate::ai::document::ai_document_model::AIDocumentId;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::CloudAIFactModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObjectEventEntrypoint, GenericStringObjectFormat, JsonObjectType, Owner, Space,
 };
@@ -33,14 +29,11 @@ use crate::env_vars::CloudEnvVarCollection;
 use crate::env_vars::manager::EnvVarCollectionSource;
 use crate::notebooks::CloudNotebook;
 use crate::notebooks::manager::NotebookSource;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{InitiatedBy, UpdateManager};
 use crate::server::ids::{ClientId, ServerId, SyncId};
 use crate::server::telemetry::SharingDialogSource;
 use crate::workflows::manager::WorkflowOpenSource;
-#[cfg(feature = "cloud_objects")]
-use crate::workflows::CloudWorkflow;
-use crate::workflows::WorkflowViewMode;
+use crate::workflows::{CloudWorkflow, WorkflowViewMode};
 use crate::workspaces::user_workspaces::UserWorkspaces;
 
 pub const MIN_SIDEBAR_WIDTH: f32 = 250.;

@@ -14,7 +14,6 @@ use crate::ai::ambient_agents::task::{AmbientAgentTask, AmbientAgentTaskState, T
 use crate::ai::blocklist::history_model::BlocklistAIHistoryModel;
 use crate::ai::blocklist::{InputConfig, InputType};
 use crate::auth::user::TEST_USER_UID;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{Owner, Revision, ServerMetadata, ServerObjectGuest, ServerPermissions};
 use crate::server::ids::ServerId;
 use crate::settings::UsageDisplayUnit;

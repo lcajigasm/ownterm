@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use build_cache::metadata::CacheUsage;
 use build_cache::{CacheSetupError, CacheSetupReport, RepoIdentity, RepositoryCacheSource};
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::SourceRepo;
 use warp_completer::completer::CommandExitStatus;
 use warp_errors::report_error;

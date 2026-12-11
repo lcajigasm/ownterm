@@ -7,8 +7,6 @@ use std::sync::Arc;
 use ai::hooks::test_util::RecordingMessenger;
 use ai::hooks::{DiagnosticSeverity, HookFormat, HookRegistry, HookSourceKind, HookSourcePolicy};
 use ai::skills::{ParsedSkill, SkillProvider};
-#[cfg(all(test, feature = "cloud_objects"))]
-#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::CodeForge;
 #[cfg(all(unix, feature = "local_tty"))]
 use futures::FutureExt as _;

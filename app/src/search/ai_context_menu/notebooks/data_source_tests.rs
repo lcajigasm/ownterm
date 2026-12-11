@@ -7,18 +7,14 @@ use warpui::{App, SingletonEntity};
 
 use crate::NetworkStatus;
 use crate::auth::AuthStateProvider;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{Owner, Revision, ServerMetadata, ServerNotebook, ServerPermissions};
 use crate::notebooks::CloudNotebookModel;
 use crate::notebooks::manager::NotebookManager;
 use crate::search::ai_context_menu::notebooks::data_source::NotebookDataSource;
 use crate::search::data_source::Query;
 use crate::search::mixer::SyncDataSource;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::{ServerId, SyncId};
 use crate::server::server_api::ServerApiProvider;

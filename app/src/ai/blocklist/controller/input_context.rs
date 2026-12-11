@@ -16,14 +16,10 @@ use crate::ai::agent::{
 use crate::ai::block_context::BlockContext;
 use crate::ai::blocklist::{BlocklistAIContextModel, SessionContext};
 use crate::ai::document::ai_document_model::{AIDocumentId, AIDocumentModel};
-#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::CloudAIFactModel;
 use crate::ai::skills::list_skills_if_changed;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::{CloudStringObject, GenericStringObjectId};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     GenericCloudObject, GenericStringObjectFormat, JsonObjectType, ObjectType,
 };

@@ -24,16 +24,11 @@ use crate::auth::AuthStateProvider;
 // The auth-completion trigger for the legacy import is compiled out for eval builds.
 #[cfg(not(feature = "agent_mode_evals"))]
 use crate::auth::auth_manager::{AuthManager, AuthManagerEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModelEvent, UpdateSource};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject as _, GenericStringObjectFormat, JsonObjectType};
 use crate::drive::CloudObjectTypeAndId;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, SyncId};
 use crate::settings::cloud_preferences::CloudPreferencesSettings;
 use crate::settings::cloud_preferences_syncer::CloudPreferencesSyncer;
@@ -1685,64 +1680,6 @@ impl AIExecutionProfilesModel {
             TelemetryEvent::AIExecutionProfileSettingUpdated {
                 setting_type: "web_search_enabled".to_string(),
                 setting_value: format!("{enabled}"),
-            },
-            ctx
-        );
-    }
-
-    pub fn set_web_search_api_url(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        api_url: String,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                if profile.web_search_api_url != api_url {
-                    profile.web_search_api_url = api_url.clone();
-                    return true;
-                }
-                false
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "web_search_api_url".to_string(),
-                setting_value: api_url,
-            },
-            ctx
-        );
-    }
-
-    pub fn set_web_search_api_key(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        api_key: String,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                if profile.web_search_api_key != api_key {
-                    profile.web_search_api_key = api_key.clone();
-                    return true;
-                }
-                false
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "web_search_api_key".to_string(),
-                setting_value: if api_key.is_empty() {
-                    "unset".to_string()
-                } else {
-                    "set".to_string()
-                },
             },
             ctx
         );

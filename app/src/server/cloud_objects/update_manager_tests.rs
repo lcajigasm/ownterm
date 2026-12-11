@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use cloud_object_client::MockObjectClient;
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::JsonSerializer;
 use futures_lite::future;
 use settings::{RespectUserSyncSetting, SyncToCloud};
@@ -20,15 +19,11 @@ use crate::ai::cloud_environments::{
 };
 use crate::auth::UserUid;
 use crate::auth::user::TEST_USER_UID;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{
     ObjectAction, ObjectActionHistory, ObjectActionSubtype, ObjectActionType, ObjectActions,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent, UpdateSource};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     BulkCreateCloudObjectResult, CloudModelType, CloudObjectEventEntrypoint, CloudObjectGuest,
     CloudObjectLocation, ConflictStatus, CreateCloudObjectResult, CreatedCloudObject,
@@ -56,13 +51,10 @@ use crate::server::ids::{
 };
 use crate::server::sync_queue::SyncQueue;
 use crate::settings::{CloudPreferenceModel, Preference};
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::{Argument, ArgumentType, Workflow};
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow_enum::{
     CloudWorkflowEnum, CloudWorkflowEnumModel, EnumVariants, WorkflowEnum,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, CloudWorkflowModel, WorkflowId};
 use crate::workspaces::user_profiles::{UserProfileWithUID, UserProfiles};
 
@@ -1236,7 +1228,6 @@ fn test_create_sets_editor() {
     });
 }
 
-#[cfg(feature = "cloud_objects")]
 #[test]
 fn test_bulk_create_generic_string_objects() {
     App::test(ASSETS, |mut app| async move {

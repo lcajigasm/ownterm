@@ -4,7 +4,6 @@ use strum_macros::{EnumDiscriminants, EnumIter};
 use warp_core::features::FeatureFlag;
 use warp_core::telemetry::{EnablementState, TelemetryEvent, TelemetryEventDesc};
 
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::ServerId;
 
 /// The entry point through which Cloud Mode was entered.

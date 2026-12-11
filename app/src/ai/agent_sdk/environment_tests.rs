@@ -7,23 +7,18 @@ use warpui::{App, SingletonEntity};
 
 use super::{EnvironmentCommandRunner, validate_default_runner};
 use crate::ASSETS;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{
     AmbientAgentEnvironment, CloudAmbientAgentEnvironment, CloudAmbientAgentEnvironmentModel,
 };
 use crate::auth::UserUid;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudObjectMetadata, CloudObjectPermissions, Owner, Revision, RevisionAndLastEditor,
     UpdateCloudObjectResult,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::test_utils::{
     create_update_manager_struct, initialize_app, mock_server_api,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, ObjectOperationResult, OperationSuccessType, UpdateManagerEvent,
 };

@@ -8,10 +8,9 @@ license.workspace = true
 
 [features]
 agent_mode_evals = ["dep:rand"]
-cloud_objects = ["dep:cloud_object_client", "dep:cloud_object_models", "dep:cloud_objects", "dep:firebase"]
 integration_tests = ["warp_server_auth/integration_tests"]
 skip_login = ["warp_server_auth/skip_login"]
-test-util = ["cloud_objects", "cloud_object_client/test-util", "dep:mockall"]
+test-util = ["cloud_object_client/test-util", "cloud_objects/test-util", "dep:mockall"]
 
 [dependencies]
 anyhow.workspace = true
@@ -24,13 +23,13 @@ bounded-vec-deque.workspace = true
 bytes.workspace = true
 cfg-if.workspace = true
 chrono.workspace = true
-cloud_object_client = { workspace = true, optional = true }
-cloud_object_models = { workspace = true, optional = true }
-cloud_objects = { workspace = true, optional = true }
+cloud_object_client.workspace = true
+cloud_object_models.workspace = true
+cloud_objects.workspace = true
 command.workspace = true
 cynic.workspace = true
 derivative.workspace = true
-firebase = { workspace = true, optional = true }
+firebase.workspace = true
 futures.workspace = true
 http.workspace = true
 http_client.workspace = true

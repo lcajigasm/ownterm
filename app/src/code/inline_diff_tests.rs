@@ -12,7 +12,6 @@ use warpui::platform::WindowStyle;
 
 use super::*;
 use crate::AuthStateProvider;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::code::editor::view::CodeEditorRenderOptions;
 use crate::notebooks::editor::keys::NotebookKeybindings;

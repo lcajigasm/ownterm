@@ -13,7 +13,6 @@ use async_trait::async_trait;
 use base64::Engine;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::CodeForge;
 use cynic::{MutationBuilder, QueryBuilder};
 use itertools::Itertools;
@@ -757,15 +756,12 @@ pub struct AgentRunClientSetupMetricPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
 }
-#[cfg(feature = "cloud_objects")]
-#[derive(Debug, Clone, serde::Serialize)]
-pub(crate) struct AgentRunEnvironmentSnapshotRequest {
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct AgentRunEnvironmentSnapshotRequest {
     pub captured_at: DateTime<Utc>,
     pub repositories: Vec<AgentRunRepositoryRevision>,
 }
 
-#[cfg(feature = "cloud_objects")]
-#[cfg(feature = "cloud_objects")]
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct AgentRunRepositoryRevision {
     pub code_forge: CodeForge,
@@ -2045,7 +2041,6 @@ pub trait AIClient: 'static + Send + Sync {
         run_id: &AmbientAgentTaskId,
         request: AgentRunClientEventRequest,
     ) -> anyhow::Result<(), anyhow::Error>;
-    #[cfg(feature = "cloud_objects")]
     async fn post_agent_run_environment_snapshot(
         &self,
         run_id: &AmbientAgentTaskId,
@@ -3957,7 +3952,6 @@ impl AIClient for ServerApi {
         .await?;
         Ok(())
     }
-    #[cfg(feature = "cloud_objects")]
     async fn post_agent_run_environment_snapshot(
         &self,
         run_id: &AmbientAgentTaskId,

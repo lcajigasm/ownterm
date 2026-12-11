@@ -4,7 +4,6 @@ use warpui::{Entity, ModelHandle, SingletonEntity};
 
 use super::LocalWorkflowSlashSource;
 use crate::ai::skills::SkillManager;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::search::SyncDataSource;
 use crate::search::data_source::{Query, QueryResult};

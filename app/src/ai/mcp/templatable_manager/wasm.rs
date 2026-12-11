@@ -5,12 +5,9 @@ use warpui::{AppContext, ModelContext};
 
 use super::TemplatableMCPServerManager;
 use crate::ai::mcp::MCPServerUpdate;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::mcp::templatable::{CloudTemplatableMCPServer, TemplatableMCPServer};
 use crate::ai::mcp::templatable_installation::{TemplatableMCPServerInstallation, VariableValue};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::InitiatedBy;
 use crate::server::ids::ServerId;
 

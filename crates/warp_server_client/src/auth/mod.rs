@@ -1,4 +1,3 @@
-mod firebase_stub;
 mod session;
 
 use std::result::Result as StdResult;
@@ -6,12 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 use async_trait::async_trait;
-#[cfg(feature = "cloud_objects")]
 use cloud_objects::ids::ServerId;
-#[cfg(not(feature = "cloud_objects"))]
-use crate::ids::ServerId;
 use cynic::{MutationBuilder, QueryBuilder};
-#[cfg(feature = "cloud_objects")]
 use firebase::FirebaseError;
 use instant::Duration;
 #[cfg(any(test, feature = "test-util"))]
@@ -46,8 +41,6 @@ use warp_graphql::queries::get_user_settings::{GetUserSettings, GetUserSettingsV
 use warp_server_auth::credentials::{AuthToken, Credentials, FirebaseToken, LoginToken};
 pub use warp_server_auth::user_uid;
 
-#[cfg(not(feature = "cloud_objects"))]
-use crate::auth::firebase_stub::FirebaseError;
 use crate::base_client::{BaseClient, TEAM_UID_HEADER};
 use crate::graphql_helpers::{send_graphql_request, send_graphql_request_with_options};
 use crate::ids::ApiKeyUid;

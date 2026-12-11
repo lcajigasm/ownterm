@@ -8,13 +8,9 @@ use super::NotebookManager;
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::AuthManager;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Owner;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::ObjectActions;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
 use crate::network::NetworkStatus;
 use crate::notebooks::editor::keys::NotebookKeybindings;
@@ -22,7 +18,6 @@ use crate::notebooks::notebook::NotebookView;
 use crate::pane_group::NotebookPane;
 use crate::persistence::ModelEvent;
 use crate::search::files::model::FileSearchModel;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::server_api::ServerApiProvider;
 use crate::server::sync_queue::SyncQueue;

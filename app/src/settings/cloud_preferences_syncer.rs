@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::JsonSerializer;
 use lazy_static::lazy_static;
 use settings::{Setting as _, SyncToCloud};
@@ -18,26 +17,18 @@ use warpui_extras::user_preferences::toml_backed::TomlBackedUserPreferences;
 
 use super::PrivacySettings;
 use super::ai::{CustomEndpoints, ExecutionProfiles};
-#[cfg(feature = "cloud_objects")]
 use super::cloud_preferences::{CloudPreferencesSettings, CloudPreferencesSettingsChangedEvent};
 use super::manager::SettingsEvent;
 use crate::auth::auth_state::AuthState;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObjectEventEntrypoint, GenericStringObjectFormat, JsonObjectType};
-#[cfg(feature = "cloud_objects")]
 use crate::drive::CloudObjectTypeAndId;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     GenericStringObjectInput, InitiatedBy, UpdateManager, UpdateManagerEvent,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, SyncId};
 use crate::server::sync_queue::{SyncQueue, SyncQueueEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::settings::cloud_preferences::{
     CloudPreference, CloudPreferenceModel, Platform, Preference,
 };
@@ -47,14 +38,11 @@ use crate::workspaces::user_workspaces::UserWorkspaces;
 /// Provides client ids for creating cloud preferences.
 /// We define this as a trait so tests can track what client ids are created and use
 /// them for mocking server responses.
-#[cfg(feature = "cloud_objects")]
 pub trait ClientIdProvider {
     fn next_client_id(&self) -> ClientId;
 }
 
-#[cfg(feature = "cloud_objects")]
 struct DefaultClientIdProvider;
-#[cfg(feature = "cloud_objects")]
 impl ClientIdProvider for DefaultClientIdProvider {
     fn next_client_id(&self) -> ClientId {
         ClientId::new()

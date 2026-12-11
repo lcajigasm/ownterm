@@ -33,9 +33,7 @@ use warpui::{
 };
 
 use crate::ai::cloud_environments::CloudAmbientAgentEnvironment;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectLookup as _;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
 use crate::editor::{
     EditorOptions, EditorView, Event as EditorEvent, PropagateAndNoOpNavigationKeys, TextOptions,

@@ -24,7 +24,6 @@ use crate::settings::{FontSettings, derived_notebook_font_size};
 use crate::themes::theme::Fill;
 use crate::ui_components::icons::Icon;
 use crate::util::color::{ContrastingColor, MinimumAllowedContrast};
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, WorkflowSource, WorkflowType};
 
 mod block_insertion_menu;

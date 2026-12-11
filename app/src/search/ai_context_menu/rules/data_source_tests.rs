@@ -6,16 +6,11 @@ use settings::manager::SettingsManager;
 use warpui::{App, SingletonEntity};
 
 use crate::NetworkStatus;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::{AIFact, AIMemory, CloudAIFactModel};
 use crate::auth::AuthStateProvider;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     GenericServerObject, Owner, Revision, ServerMetadata, ServerPermissions,
 };
@@ -23,7 +18,6 @@ use crate::notebooks::manager::NotebookManager;
 use crate::search::ai_context_menu::rules::data_source::RulesDataSource;
 use crate::search::data_source::Query;
 use crate::search::mixer::SyncDataSource;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::{ServerId, SyncId};
 use crate::server::server_api::ServerApiProvider;

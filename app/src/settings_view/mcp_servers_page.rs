@@ -15,10 +15,8 @@ use crate::ai::mcp::{
     TemplatableMCPServerManager,
 };
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
 use crate::modal::{Modal, ModalViewState};
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::InitiatedBy;
 use crate::settings_view::SettingsSection;
 use crate::settings_view::mcp_servers::edit_page::{

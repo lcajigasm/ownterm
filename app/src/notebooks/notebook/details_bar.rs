@@ -12,11 +12,8 @@ use warpui::{AppContext, Element, SingletonEntity};
 use super::super::active_notebook_data::ActiveNotebookData;
 use super::{EDIT_BUTTON_MARGIN, NotebookAction};
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::breadcrumbs::ContainingObject;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::{Editor, EditorState};
-#[cfg(feature = "cloud_objects")]
 use crate::drive::sharing::ContentEditability;
 use crate::notebooks::active_notebook_data::Mode;
 use crate::notebooks::styles;

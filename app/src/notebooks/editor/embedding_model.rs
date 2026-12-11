@@ -28,14 +28,11 @@ use super::notebook_command::{
 use super::view::EditorViewAction;
 use super::{NotebookWorkflow, rich_text_styles};
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObject;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::completer::SessionAgnosticContext;
 use crate::notebooks::styles::block_footer_action_button;
 use crate::notebooks::telemetry::{ActionEntrypoint, BlockInfo};
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{HashableId, ToServerId};
 use crate::settings::FontSettings;
 use crate::terminal::input::decorations::{
@@ -44,7 +41,6 @@ use crate::terminal::input::decorations::{
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::ui_components::icons::Icon;
 use crate::util::bindings::CustomAction;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, WorkflowId};
 
 #[derive(Default)]

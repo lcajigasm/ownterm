@@ -13,7 +13,6 @@ mod banner;
 mod billing;
 mod changelog_model;
 mod chip_configurator;
-#[cfg(feature = "cloud_objects")]
 mod cloud_object;
 mod code;
 mod code_review;
@@ -151,13 +150,11 @@ pub use ai::agent::todos::AIAgentTodoList;
 pub use ai::agent::{AIAgentActionResultType, FileEdit, TodoOperation};
 use ai::agent_conversations_model::AgentConversationsModel;
 use ai::agent_management::AgentNotificationsModel;
-#[cfg(feature = "cloud_objects")]
 use ai::ambient_agents::scheduled::ScheduledAgentManager;
 use ai::blocklist::hooks::HookRuntime;
 use ai::blocklist::{BlocklistAIHistoryModel, BlocklistAIPermissions};
 use ai::chatgpt_subscription::ChatGPTSubscriptionModel;
 use ai::execution_profiles::editor::ExecutionProfileEditorManager;
-#[cfg(feature = "cloud_objects")]
 use ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use ai::metadata_project_rules::read_project_rule_contents;
 use ai::persisted_workspace::PersistedWorkspace;
@@ -271,11 +268,8 @@ use crate::antivirus::AntivirusInfo;
 use crate::app_state::AppState;
 use crate::autoupdate::{AutoupdateState, RelaunchModel};
 use crate::changelog_model::ChangelogModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{ObjectAction, ObjectActions};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
 use crate::code::global_buffer_model::GlobalBufferModel;
 #[cfg(feature = "local_fs")]
@@ -289,11 +283,8 @@ use crate::experiments::ImprovedPaletteSearch;
 pub use crate::global_resource_handles::{GlobalResourceHandles, GlobalResourceHandlesProvider};
 use crate::gpu_state::GPUState;
 use crate::network::NetworkStatus;
-#[cfg(feature = "cloud_objects")]
 use crate::notebooks::CloudNotebook;
-#[cfg(feature = "cloud_objects")]
 use crate::notebooks::editor::keys::NotebookKeybindings;
-#[cfg(feature = "cloud_objects")]
 use crate::notebooks::manager::NotebookManager;
 use crate::notification::NotificationContext;
 use crate::palette::PaletteMode;
@@ -303,9 +294,7 @@ use crate::projects::ProjectManagementModel;
 use crate::root_view::{
     OpenFromRestoredArg, OpenPath, quake_mode_window_id, quake_mode_window_is_open,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::listener::Listener;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::experiments::ServerExperiments;
 #[cfg(not(target_family = "wasm"))]
@@ -317,7 +306,6 @@ pub use crate::server::telemetry::{
 };
 use crate::server::telemetry::{AppStartupInfo, CloseTarget, PaletteSource, TelemetryCollector};
 use crate::session_management::{RunningSessionSummary, SessionNavigationData};
-#[cfg(feature = "cloud_objects")]
 use crate::settings::cloud_preferences_syncer::{
     CloudPreferencesSyncerEvent, initialize_cloud_preferences_syncer,
 };
@@ -2335,84 +2323,58 @@ pub(crate) fn initialize_app(
         VoiceTranscriber::new(Arc::new(ServerVoiceTranscriber::new(server_api.clone())))
     });
 
-    #[cfg(feature = "cloud_objects")]
-    {
-        let notebooks = cloud_objects
-            .iter()
-            .filter_map(|object| {
-                let notebook: Option<&CloudNotebook> = object.into();
-                notebook
+    let notebooks = cloud_objects
+        .iter()
+        .filter_map(|object| {
+            let notebook: Option<&CloudNotebook> = object.into();
+            notebook
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let mut all_queue_items = Vec::new();
+    let objects_with_pending_changes = cloud_objects
+        .iter()
+        .filter(|object| object.metadata().has_pending_content_changes())
+        .cloned()
+        .collect::<Vec<_>>();
+    all_queue_items.extend(QueueItem::from_cached_objects(
+        objects_with_pending_changes.into_iter(),
+    ));
+
+    let cloud_model = ctx.add_singleton_model(|_ctx| {
+        CloudModel::new(
+            persistence_writer.sender(),
+            cloud_objects,
+            time_of_next_force_object_refresh,
+        )
+    });
+    ctx.add_singleton_model(ai::cloud_environments::CloudEnvironmentCatalog::new);
+
+    let unsynced_actions: Vec<(CloudObjectTypeAndId, ObjectAction)> = object_actions
+        .iter()
+        .filter(|action| action.is_pending())
+        .filter_map(|action| {
+            cloud_model.read(ctx, |model, _| {
+                let object = model.get_by_uid(&action.uid);
+                object.map(|o| (o.cloud_object_type_and_id(), action.clone()))
             })
-            .cloned()
-            .collect::<Vec<_>>();
+        })
+        .collect::<Vec<_>>();
 
-        let mut all_queue_items = Vec::new();
-        let objects_with_pending_changes = cloud_objects
-            .iter()
-            .filter(|object| object.metadata().has_pending_content_changes())
-            .cloned()
-            .collect::<Vec<_>>();
-        all_queue_items.extend(QueueItem::from_cached_objects(
-            objects_with_pending_changes.into_iter(),
-        ));
+    all_queue_items.extend(QueueItem::from_unsynced_actions(
+        unsynced_actions.into_iter(),
+    ));
 
-        let cloud_model = ctx.add_singleton_model(|_ctx| {
-            CloudModel::new(
-                persistence_writer.sender(),
-                cloud_objects,
-                time_of_next_force_object_refresh,
-            )
-        });
-        #[cfg(feature = "cloud_objects")]
-        ctx.add_singleton_model(ai::cloud_environments::CloudEnvironmentCatalog::new);
+    ctx.add_singleton_model(|ctx| {
+        SyncQueue::new(
+            all_queue_items,
+            server_api_provider.as_ref(ctx).get_cloud_objects_client(),
+            ctx,
+        )
+    });
 
-        let unsynced_actions: Vec<(CloudObjectTypeAndId, ObjectAction)> = object_actions
-            .iter()
-            .filter(|action| action.is_pending())
-            .filter_map(|action| {
-                cloud_model.read(ctx, |model, _| {
-                    let object = model.get_by_uid(&action.uid);
-                    object.map(|o| (o.cloud_object_type_and_id(), action.clone()))
-                })
-            })
-            .collect::<Vec<_>>();
-
-        all_queue_items.extend(QueueItem::from_unsynced_actions(
-            unsynced_actions.into_iter(),
-        ));
-
-        ctx.add_singleton_model(|ctx| {
-            SyncQueue::new(
-                all_queue_items,
-                server_api_provider.as_ref(ctx).get_cloud_objects_client(),
-                ctx,
-            )
-        });
-
-        ctx.add_singleton_model(|ctx| {
-            UpdateManager::new(
-                persistence_writer.sender(),
-                server_api_provider.as_ref(ctx).get_cloud_objects_client(),
-                ctx,
-            )
-        });
-
-        // CloudViewModel subscribes to UpdateManager so that it can be notified when objects are
-        // created on the server.
-        ctx.add_singleton_model(CloudViewModel::new);
-
-        // AIDocumentModel subscribes to UpdateManager so that it can be notified when notebooks are created on the server.
-        ctx.add_singleton_model(AIDocumentModel::new);
-
-        ctx.add_singleton_model(|ctx| NotebookManager::new(notebooks, ctx));
-
-        ctx.add_singleton_model(|ctx| {
-            Listener::new(
-                server_api_provider.as_ref(ctx).get_cloud_objects_client(),
-                ctx,
-            )
-        });
-    }
+    // Seed the orchestration pin set from persisted conversation data
     // before the conversations vec is consumed by the singletons below.
     // Each conversation's `AgentConversationData.pinned` is the source of
     // truth; the singleton mirrors them in memory for fast cross-pane lookups.
@@ -2490,7 +2452,6 @@ pub(crate) fn initialize_app(
 
     ctx.add_singleton_model(|_| UserProfiles::new(restored_user_profiles));
 
-    #[cfg(feature = "cloud_objects")]
     ctx.add_singleton_model(|_| ObjectActions::new(object_actions));
 
     ctx.add_singleton_model(|_| AudibleBell::new());
@@ -2507,7 +2468,6 @@ pub(crate) fn initialize_app(
         )
     });
 
-    #[cfg(feature = "cloud_objects")]
     ctx.add_singleton_model(|ctx| {
         UpdateManager::new(
             persistence_writer.sender(),
@@ -2516,22 +2476,19 @@ pub(crate) fn initialize_app(
         )
     });
 
-    #[cfg(feature = "cloud_objects")]
-    {
-        let toml_file_path = settings::user_preferences_toml_file_path();
-        let cloud_preferences_syncer = ctx.add_singleton_model(move |ctx| {
-            initialize_cloud_preferences_syncer(
-                toml_file_path,
-                startup_toml_parse_error_for_syncer.as_deref(),
-                ctx,
-            )
-        });
-        ctx.subscribe_to_model(&cloud_preferences_syncer, |_, event, ctx| {
-            if let CloudPreferencesSyncerEvent::InitialLoadCompleted = event {
-                window_settings::migrate_legacy_background_backdrop(ctx);
-            }
-        });
-    }
+    let toml_file_path = settings::user_preferences_toml_file_path();
+    let cloud_preferences_syncer = ctx.add_singleton_model(move |ctx| {
+        initialize_cloud_preferences_syncer(
+            toml_file_path,
+            startup_toml_parse_error_for_syncer.as_deref(),
+            ctx,
+        )
+    });
+    ctx.subscribe_to_model(&cloud_preferences_syncer, |_, event, ctx| {
+        if let CloudPreferencesSyncerEvent::InitialLoadCompleted = event {
+            window_settings::migrate_legacy_background_backdrop(ctx);
+        }
+    });
     ai::custom_endpoints::init(launch_mode, ctx);
 
     // LogManager must be registered before any subsystem (e.g. MCP, LSP) that creates file-based loggers.
@@ -2566,7 +2523,6 @@ pub(crate) fn initialize_app(
 
     // CloudViewModel subscribes to UpdateManager so that it can be notified when objects are
     // created on the server.
-    #[cfg(feature = "cloud_objects")]
     ctx.add_singleton_model(CloudViewModel::new);
 
     // AIDocumentModel subscribes to UpdateManager so that it can be notified when notebooks are created on the server.
@@ -2579,15 +2535,12 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(ByoLlmAuthBannerSessionState::new);
 
     ctx.add_singleton_model(ExportManager::new);
-    #[cfg(feature = "cloud_objects")]
     ctx.add_singleton_model(|ctx| NotebookManager::new(notebooks, ctx));
     ctx.add_singleton_model(|_| CodeManager::default());
     ctx.add_singleton_model(|_| OpenedFilesModel::new());
-    #[cfg(feature = "cloud_objects")]
     ctx.add_singleton_model(NotebookKeybindings::new);
     ctx.add_singleton_model(TerminalKeybindings::new);
     ctx.add_singleton_model(|_| ActiveSession::default());
-    #[cfg(feature = "cloud_objects")]
     ctx.add_singleton_model(|ctx| {
         Listener::new(
             server_api_provider.as_ref(ctx).get_cloud_objects_client(),
@@ -2921,14 +2874,11 @@ pub(crate) fn app_callbacks(
             );
         })),
         on_will_terminate: Some(Box::new(move |ctx| {
-            #[cfg(feature = "cloud_objects")]
-            {
-                NotebookManager::handle(ctx).update(ctx, |manager, ctx| {
-                    // Notebooks are only saved periodically, so ensure that any pending changes have
-                    // been sent to the writer thread before terminating.
-                    manager.close_notebooks(ctx);
-                });
-            }
+            NotebookManager::handle(ctx).update(ctx, |manager, ctx| {
+                // Notebooks are only saved periodically, so ensure that any pending changes have
+                // been sent to the writer thread before terminating.
+                manager.close_notebooks(ctx);
+            });
 
             PersistenceWriter::handle(ctx).update(ctx, |writer, _ctx| {
                 writer.terminate();

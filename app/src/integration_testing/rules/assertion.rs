@@ -1,12 +1,9 @@
 use warpui::integration::{AssertionCallback, AssertionWithDataCallback};
 use warpui::{AppContext, SingletonEntity, async_assert, async_assert_eq};
 
-#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::CloudAIFactModel;
 use crate::ai::facts::view::AIFactPage;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::integration_testing::view_getters::workspace_view;
 use crate::server::ids::SyncId;

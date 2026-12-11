@@ -49,7 +49,7 @@ Rules the adapter keeps:
 - `agent_tools.rs`: the tool schemas sent to the model and the parser for its tool calls.
 - `form.rs`, `workflows.rs`: the Settings form and local workflow files.
 
-API keys are read from an environment variable (`api_key_env`, `OWNTERM_<PROVIDER>_API_KEY`, or `OWNTERM_API_KEY`) or macOS Keychain via `OwnTermProviderFormView` / `ApiKeyManager`, and are never written to `provider.env`. Native adapters for Anthropic Messages (`ApiProtocol::AnthropicMessages`, `x-api-key` / OAuth) and OpenAI Responses (`ApiProtocol::OpenAiResponses`) are implemented in `crates/ownterm_provider`. Google Gemini has a preset routed via OpenAI-compatible proxy (`/v1beta/openai`); a native `streamGenerateContent` adapter is not yet implemented.
+API keys are read from an environment variable (`api_key_env`, `OWNTERM_<PROVIDER>_API_KEY`, or `OWNTERM_API_KEY`) or macOS Keychain via `OwnTermProviderFormView` / `ApiKeyManager`, and are never written to `provider.env`. There are no native Anthropic or Google adapters; any endpoint must speak the OpenAI chat-completions format.
 
 ## Packaging
 

@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::{CodeForge, SourceRepo};
 use futures::future::{self, BoxFuture};
 use futures::stream::BoxStream;

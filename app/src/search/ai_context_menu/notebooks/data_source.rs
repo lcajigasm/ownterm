@@ -2,9 +2,7 @@ use fuzzy_match::FuzzyMatchResult;
 use warpui::{AppContext, SingletonEntity};
 
 use super::search_item::NotebookSearchItem;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudModelType;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::notebooks::manager::{NotebookManager, NotebookSource};
 use crate::search::ai_context_menu::mixer::AIContextMenuSearchableAction;

@@ -18,9 +18,7 @@ use warpui::{
     ViewHandle,
 };
 
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Revision;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::editor::{
     EditorOptions, EditorView, Event, PropagateAndNoOpNavigationKeys, SingleLineEditorOptions,

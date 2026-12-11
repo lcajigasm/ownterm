@@ -23,7 +23,6 @@ use ai::hooks::{
     HookMessenger, HookNotice, HookNoticeKind, HookOnAsk, HookRegistry, HookSourceKind,
     HookSourcePolicy, RunMetadata, load_explicit_sources,
 };
-#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::CodeForge;
 use instant::Instant;
 use serde_json::{Value, json};
@@ -59,7 +58,6 @@ use crate::ai::agent_sdk::driver::hooks::{
 use crate::ai::agent_sdk::driver::terminal::TerminalDriver;
 use crate::ai::agent_sdk::driver::{AgentDriver, AgentDriverError, SDKConversationOutputStatus};
 use crate::ai::blocklist::{BlocklistAIActionModel, BlocklistAIHistoryModel};
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::SourceRepo;
 use crate::ai::execution_profiles::ActionPermission;
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;

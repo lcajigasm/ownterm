@@ -41,7 +41,6 @@ use crate::ai::execution_profiles::ExecutionProfileId;
 use crate::ai::execution_profiles::model_menu_items::{
     CollapsedModelVariants, available_model_menu_items, has_reasoning_variants, is_auto,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::{
     AIExecutionProfilesModel, AIExecutionProfilesModelEvent,
 };
@@ -54,7 +53,6 @@ use crate::ai::llms::{
     is_using_chatgpt_subscription_for_model, should_show_key_icon_for_model,
 };
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel;
 use crate::context_chips::display_chip::{udi_font_size, udi_icon_size};
 use crate::context_chips::spacing;

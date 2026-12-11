@@ -5,7 +5,6 @@ use warpui::elements::{Highlight, Text};
 use warpui::{AppContext, SingletonEntity};
 
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObject;
 use crate::notebooks::CloudNotebook;
 use crate::notebooks::manager::NotebookManager;

@@ -3,7 +3,6 @@ use std::result::Result as StdResult;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-#[cfg(feature = "cloud_objects")]
 use firebase::{FetchAccessTokenResponse, FirebaseError};
 use futures::lock::Mutex as AsyncMutex;
 use http::StatusCode;
@@ -22,8 +21,6 @@ use warp_server_auth::user::FirebaseAuthTokens;
 use warpui_core::r#async::{BoxFuture, Timer};
 
 use super::UserAuthenticationError;
-#[cfg(not(feature = "cloud_objects"))]
-use super::firebase_stub::{FetchAccessTokenResponse, FirebaseError};
 
 const FETCH_ACCESS_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_PROXY_RETRY_DELAY: Duration = Duration::from_secs(30);

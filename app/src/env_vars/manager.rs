@@ -3,17 +3,13 @@ use std::collections::hash_map::Entry;
 
 use warpui::{Entity, EntityId, ModelContext, ModelHandle, SingletonEntity, WeakViewHandle};
 
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Owner;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::env_vars::view::env_var_collection::EnvVarCollectionView;
 use crate::pane_group::{EnvVarCollectionPane, PaneContent};
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, OperationSuccessType, UpdateManager, UpdateManagerEvent,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 use crate::{PaneViewLocator, WindowId, safe_warn};
 

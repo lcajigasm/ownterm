@@ -16,9 +16,7 @@ use warpui::{
 
 use super::modal_body::{ImportModalBody, ImportModalBodyAction, ImportModalBodyEvent};
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, Owner};
 use crate::server::ids::SyncId;
 use crate::server::sync_queue::SyncQueue;

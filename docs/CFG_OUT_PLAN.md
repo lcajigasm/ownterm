@@ -78,12 +78,10 @@ Eliminar las dependencias cloud (`firebase`, `cloud_object_*`, `opentelemetry`, 
 
 ### Fase B: Cloud Object Crates (P0)
 
-**Estado (2026-12-11):** la feature `cloud_objects` y las deps opcionales ya existen, pero el
-gating de call sites sigue incompleto (~2k errores de compile con la feature off). Mientras
-tanto `cloud_objects` permanece en `default` de `app/Cargo.toml` para que release/CI
-compilen; quitarla de `default` es el siguiente paso tras terminar el checklist.
+**Estado (2026-12-11):** el gating incompleto de Phase B se revirtió del árbol de release porque rompía compile (incluso con el feature en `default`). Las deps vuelven a ser obligatorias como en master; este plan sigue siendo la hoja de ruta para un segundo intento.
 
-- [x] Hacer cloud_object_* crates opcionales en app/Cargo.toml
+
+- [ ] Hacer cloud_object_* crates opcionales en app/Cargo.toml
 - [ ] Gatear `app/src/cloud_object/` módulo completo
 - [ ] Gatear `app/src/server/cloud_objects/`
 - [ ] Gatear re-exports en app/src/settings/

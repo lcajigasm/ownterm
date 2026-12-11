@@ -1,8 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(all(test, feature = "cloud_objects"))]
-#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::CodeForge;
 use command::blocking::Command;
 use futures::channel::oneshot;
@@ -29,7 +27,6 @@ use super::{
     validate_repository_preparation_overrides,
 };
 use crate::ai::agent_sdk::driver::AgentDriverError;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{AmbientAgentEnvironment, SourceRepo};
 use crate::terminal::shell::ShellType;
 

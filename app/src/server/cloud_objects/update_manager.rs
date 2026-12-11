@@ -28,36 +28,26 @@ use warpui::{
 use super::listener::ObjectUpdateMessage;
 use crate::ai::agent::conversation::AIConversationId;
 use crate::ai::ambient_agents::AmbientAgentTaskId;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::ambient_agents::scheduled::{
     CloudScheduledAmbientAgentModel, ScheduledAmbientAgent,
 };
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::ai::cloud_environments::{AmbientAgentEnvironment, CloudAmbientAgentEnvironmentModel};
-#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
-
-#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::{AIExecutionProfile, CloudAIExecutionProfileModel};
-#[cfg(feature = "cloud_objects")]
 use crate::ai::facts::{AIFact, CloudAIFactModel};
-#[cfg(all(not(target_family = "wasm"), feature = "cloud_objects"))]
+#[cfg(not(target_family = "wasm"))]
 use crate::ai::mcp::templatable::{CloudTemplatableMCPServerModel, TemplatableMCPServer};
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::AuthManager;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{
     ObjectAction, ObjectActionHistory, ObjectActionType, ObjectActions,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::{
     GenericStringModel, GenericStringObjectId, Serializer, StringModel,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent, UpdateSource};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::{CloudViewModel, Editor, EditorState};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudLinkSharing, CloudModelType, CloudObject, CloudObjectEventEntrypoint, CloudObjectLocation,
     CloudObjectSyncStatus, CreateCloudObjectResult, CreateObjectRequest, GenericCloudObject,
@@ -93,11 +83,8 @@ use crate::server::sync_queue::{
     CreationFailureReason, GenericStringObjectToCreate, QueueItem, SyncQueue, SyncQueueEvent,
 };
 use crate::settings::cloud_preferences::Preference;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow_enum::{CloudWorkflowEnum, CloudWorkflowEnumModel, WorkflowEnum};
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflowModel, WorkflowId};
 use crate::workspaces::team_tester::{TeamTesterStatus, TeamTesterStatusEvent};
 use crate::workspaces::update_manager::TeamUpdateManager;

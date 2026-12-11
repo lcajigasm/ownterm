@@ -1,6 +1,5 @@
 use ai::api_keys::ApiKeyManager;
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
-use warp_core::channel::{Channel, ChannelState};
 use warp_core::ui::appearance::Appearance;
 use warpui::elements::{
     ConstrainedBox, Container, CrossAxisAlignment, Flex, FormattedTextElement,
@@ -10,6 +9,8 @@ use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext,
     WeakViewHandle,
 };
+
+use warp_core::channel::{Channel, ChannelState};
 
 use crate::ai::AIRequestUsageModel;
 use crate::ai::blocklist::error_color;

@@ -32,9 +32,7 @@ use super::workflow_view::env_var_selector::{EnvVarSelector, EnvVarSelectorEvent
 use super::{AIWorkflowOrigin, CloudWorkflow};
 use crate::ai::blocklist::ai_brand_color;
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectMetadataExt;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::actions::{ObjectActionType, ObjectActions};
 use crate::server::ids::SyncId;
 use crate::settings::InputModeSettings;

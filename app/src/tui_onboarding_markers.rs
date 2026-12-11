@@ -1,21 +1,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "cloud_objects")]
 use cloud_object_models::JsonSerializer;
 use settings::{RespectUserSyncSetting, SyncToCloud};
 use warpui::r#async::Timer;
 use warpui::{Entity, ModelContext, SingletonEntity};
 
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectEventEntrypoint;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     GenericStringObjectInput, UpdateManager, UpdateManagerEvent,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::ClientId;
 use crate::server::server_api::ServerApiProvider;
 use crate::server::server_api::tui_onboarding::{
@@ -86,7 +81,6 @@ pub struct TuiOnboardingMarkers {
 }
 
 impl TuiOnboardingMarkers {
-    #[cfg(feature = "cloud_objects")]
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
         let onboarding_client = ServerApiProvider::as_ref(ctx).get_tui_onboarding_client();
         ctx.subscribe_to_model(&UpdateManager::handle(ctx), |markers, _, event, ctx| {
@@ -108,20 +102,6 @@ impl TuiOnboardingMarkers {
             load_generation: 0,
             persist_markers: true,
             onboarding_client: Some(onboarding_client),
-            load_timeout: MARKER_LOAD_TIMEOUT,
-        }
-    }
-
-    #[cfg(not(feature = "cloud_objects"))]
-    pub fn new(_ctx: &mut ModelContext<Self>) -> Self {
-        Self {
-            state: TuiOnboardingMarkersState::Ready {
-                first_zero_state_available: false,
-                first_credit_gate_available: false,
-            },
-            load_generation: 0,
-            persist_markers: false,
-            onboarding_client: None,
             load_timeout: MARKER_LOAD_TIMEOUT,
         }
     }
@@ -267,11 +247,6 @@ impl TuiOnboardingMarkers {
         }
     }
 
-    #[cfg(not(feature = "cloud_objects"))]
-    fn persist_consumed_marker(&self, _marker: TuiOnboardingMarker, _ctx: &mut ModelContext<Self>) {
-    }
-
-    #[cfg(feature = "cloud_objects")]
     fn persist_consumed_marker(&self, marker: TuiOnboardingMarker, ctx: &mut ModelContext<Self>) {
         let storage_key = marker.storage_key();
         let existing = CloudModel::as_ref(ctx)

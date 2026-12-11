@@ -10,21 +10,14 @@ use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 use super::model::block::{AgentInteractionMetadata, Block, SerializedAIMetadata, SerializedBlock};
 use super::shell::ShellType;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, HashableId as _, SyncId};
 use crate::terminal::model::session::{Session, SessionId};
 use crate::util::dedupe_from_last;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::local_workflows::LocalWorkflows;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{WorkflowId, WorkflowSource, WorkflowType};
 
 mod up_arrow;

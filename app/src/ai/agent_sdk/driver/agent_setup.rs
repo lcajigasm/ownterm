@@ -37,7 +37,6 @@ use crate::ai::agent_sdk::environment_snapshot::{
 use crate::ai::agent_sdk::setup_observability::{SetupClientEventReporter, SetupStep};
 #[cfg(feature = "local_tty")]
 use crate::ai::blocklist::hooks::HookRuntime;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{GithubRepo, SourceRepo};
 use crate::ai::skills::{
     SkillManager, SkillWatcher, factory_deferred_repositories_skill_path, filter_skills_by_spec,

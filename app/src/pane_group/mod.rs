@@ -67,7 +67,6 @@ use crate::ai::blocklist::suggested_rule_modal::SuggestedRuleAndId;
 use crate::ai::blocklist::{BlocklistAIHistoryModel, InputConfig, SerializedBlockListItem};
 use crate::ai::document::ai_document_model::{AIDocumentId, AIDocumentModel, AIDocumentVersion};
 use crate::ai::execution_profiles::ExecutionProfileId;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::llms::{LLMId, LLMPreferences};
 use crate::ai::restored_conversations::RestoredAgentConversations;
@@ -85,7 +84,6 @@ use crate::auth::auth_manager::AuthManager;
 use crate::auth::auth_view_modal::AuthViewVariant;
 use crate::banner::{Banner, BannerEvent, BannerState, BannerTextContent, DismissalType};
 use crate::channel::{Channel, ChannelState};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Space;
 use crate::code::active_file::ActiveFileModel;
 use crate::code::buffer_location::LocalOrRemotePath;
@@ -94,9 +92,7 @@ use crate::code::editor_management::CodeSource;
 use crate::code::view::{CodeView, CodeViewAction};
 use crate::code_review::comments::{AttachedReviewComment, PendingImportedReviewComment};
 use crate::code_review::diff_state::DiffMode;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::items::WarpDriveItemId;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::{CloudObjectTypeAndId, OpenWarpDriveObjectArgs};
 use crate::env_vars::EnvVarCollectionType;
 use crate::features::FeatureFlag;
@@ -115,9 +111,8 @@ use crate::quit_warning::UnsavedStateSummary;
 use crate::resource_center::{
     Tip, TipAction, TipsCompleted, mark_feature_used_and_write_to_user_defaults,
 };
-#[cfg(feature = "cloud_objects")]
+#[cfg(target_family = "wasm")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ObjectUid, SyncId};
 use crate::server::server_api::{ServerApi, ServerApiProvider};
 use crate::server::telemetry::{
@@ -173,7 +168,6 @@ use crate::util::bindings::{CustomAction, is_binding_pty_compliant};
 #[cfg(feature = "local_fs")]
 use crate::util::openable_file_type::FileTarget;
 use crate::view_components::ToastFlavor;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
 use crate::workflows::{WorkflowSelectionSource, WorkflowSource, WorkflowType};
 use crate::workspace::tab_group::TabGroupId;
@@ -275,21 +269,6 @@ fn resolve_tab_config_shell(name: &str, ctx: &AppContext) -> Option<AvailableShe
 }
 const WARP_SHELL_COMPATIBILITY_DOCS: &str =
     "https://docs.warp.dev/getting-started/supported-shells";
-
-fn shell_compatibility_banner_fragments() -> markdown_parser::FormattedTextInline {
-    use warp_core::channel::{Channel, ChannelState};
-
-    let mut fragments = vec![FormattedTextFragment::plain_text(
-        "OwnTerm doesn't currently support your default shell, falling back to zsh.  ",
-    )];
-    if ChannelState::channel() != Channel::Oss {
-        fragments.push(FormattedTextFragment::hyperlink(
-            "Learn more",
-            WARP_SHELL_COMPATIBILITY_DOCS,
-        ));
-    }
-    fragments
-}
 // Default minimum width for a newly created Agent Mode pane so that it is legible. Called "default"
 // because this value may be too large for small windows. In that case, we fall back to 50% of the
 // window width.
@@ -3124,7 +3103,12 @@ impl PaneGroup {
 
         let user_default_shell_changed_banner = ctx.add_typed_action_view(|_| {
             Banner::<PaneGroupAction>::new_permanently_dismissible(
-                BannerTextContent::formatted_text(shell_compatibility_banner_fragments()),
+                BannerTextContent::formatted_text(vec![
+                    FormattedTextFragment::plain_text(
+                        "OwnTerm doesn't currently support your default shell, falling back to zsh.  ",
+                    ),
+                    FormattedTextFragment::hyperlink("Learn more", WARP_SHELL_COMPATIBILITY_DOCS),
+                ]),
             )
         });
 

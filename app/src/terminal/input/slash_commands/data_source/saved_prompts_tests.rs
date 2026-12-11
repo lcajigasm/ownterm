@@ -4,9 +4,7 @@ use ordered_float::OrderedFloat;
 
 use super::{SavedPromptCandidate, SavedPromptsSnapshot, fuzzy_match_saved_prompts};
 use crate::server::ids::{ClientId, SyncId};
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::CloudWorkflowModel;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
 
 const TEST_FONT_FAMILY: warpui::fonts::FamilyId = warpui::fonts::FamilyId(0);

@@ -9,7 +9,6 @@ use super::*;
 use crate::ai::agent::api::ServerConversationToken;
 use crate::ai::agent::conversation::{AIAgentHarness, ServerAIConversationMetadata};
 use crate::auth::user::TEST_USER_UID;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{Owner, Revision, ServerMetadata, ServerObjectGuest, ServerPermissions};
 use crate::persistence::model::{
     AgentConversationData, ChargedUsageTotals, ConversationUsageMetadata,

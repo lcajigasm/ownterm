@@ -46,23 +46,14 @@ use super::{CloudNotebookModel, NotebookId, NotebookLocation, styles};
 use crate::ai::blocklist::secret_redaction::find_secrets_in_text;
 use crate::ai::document::ai_document_model::AIDocumentId;
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::grab_edit_access_modal::{GrabEditAccessModal, GrabEditAccessModalEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent, UpdateSource};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::{Editor, EditorState};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObject, CloudObjectEventEntrypoint, ObjectType, Owner, Space};
-#[cfg(feature = "cloud_objects")]
 use crate::drive::drive_helpers::has_feature_gated_anonymous_user_reached_notebook_limit;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::export::ExportManager;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::items::WarpDriveItemId;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::sharing::ShareableObject;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::{CloudObjectTypeAndId, OpenWarpDriveObjectSettings};
 use crate::editor::{
     EditOrigin, EditorView, Event as EditorEvent, InteractionState, PropagateAndNoOpNavigationKeys,
@@ -77,9 +68,7 @@ use crate::notebooks::editor::rich_text_styles;
 use crate::pane_group::focus_state::{PaneFocusHandle, PaneGroupFocusEvent};
 use crate::pane_group::pane::view;
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{FetchSingleObjectOption, UpdateManager};
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ClientId, ServerId, SyncId};
 use crate::server::telemetry::{
     CloudObjectTelemetryMetadata, NotebookActionEvent, NotebookTelemetryMetadata,

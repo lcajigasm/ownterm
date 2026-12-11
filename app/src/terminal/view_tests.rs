@@ -45,9 +45,7 @@ use crate::ai::cloud_environments::{
 };
 use crate::ai::llms::LLMId;
 use crate::auth::user::TEST_USER_UID;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObjectMetadata, CloudObjectPermissions};
 use crate::code_review::comments::{
     AttachedReviewComment, AttachedReviewCommentTarget, CommentOrigin,

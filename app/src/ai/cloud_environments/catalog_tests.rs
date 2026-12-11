@@ -5,11 +5,8 @@ use chrono::{Duration, Utc};
 use warpui::{App, SingletonEntity as _};
 
 use super::*;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{AmbientAgentEnvironment, CloudAmbientAgentEnvironmentModel};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObjectMetadata, CloudObjectPermissions};
 use crate::server::ids::{ClientId, SyncId};
 use crate::test_util::settings::initialize_settings_for_tests;

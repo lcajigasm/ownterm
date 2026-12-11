@@ -21,15 +21,10 @@ use warpui::{
 use super::command_dialog::EnvVarCommandDialog;
 use super::menus::Menus;
 use crate::ai::blocklist::block::secret_redaction::find_secrets_in_text_with_levels;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::breadcrumbs::ContainingObject;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{CloudObjectEventEntrypoint, Owner};
-#[cfg(feature = "cloud_objects")]
 use crate::drive::items::WarpDriveItemId;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::sharing::{ContentEditability, ShareableObject};
 use crate::editor::EditorView;
 use crate::env_vars::active_env_var_collection_data::{
@@ -47,9 +42,7 @@ use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view;
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
 use crate::search::external_secrets::view::ExternalSecretsMenu;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{FetchSingleObjectOption, UpdateManager};
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ServerId, SyncId};
 use crate::terminal::model::secrets::SecretLevel;
 use crate::terminal::safe_mode_settings::get_secret_obfuscation_mode;

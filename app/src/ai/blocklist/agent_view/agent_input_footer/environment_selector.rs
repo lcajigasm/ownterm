@@ -16,12 +16,10 @@ use warpui::{
 
 use super::{AgentInputButtonTheme, AmbientAgentViewModel};
 use crate::ai::ambient_agents::telemetry::CloudAgentTelemetryEvent;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{
     CloudAmbientAgentEnvironment, CloudEnvironmentCatalog, environment_matches_scope,
 };
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectLookup as _;
 use crate::context_chips::display_menu::{
     ChipMenuType, DisplayChipMenu, FixedFooter, GenericMenuItem, PromptDisplayMenuEvent,

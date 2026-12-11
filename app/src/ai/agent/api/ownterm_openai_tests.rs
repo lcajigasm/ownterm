@@ -798,26 +798,16 @@ fn mcp_tools_are_exposed_dispatched_and_round_tripped() {
     assert_eq!(defs[0].function.parameters["type"], "object");
     assert_eq!(defs[1].function.name, "read_file");
 
-    let call = local_tool_call_with_mcp(
-        "search_docs",
-        r#"{"query":"keychain"}"#,
-        &servers,
-        &Default::default(),
-    )
-    .expect("allowed MCP tool should parse");
+    let call = local_tool_call_with_mcp("search_docs", r#"{"query":"keychain"}"#, &servers)
+        .expect("allowed MCP tool should parse");
     let Tool::CallMcpTool(ref mcp_call) = call else {
         panic!("expected CallMcpTool");
     };
     assert_eq!(mcp_call.name, "search_docs");
     assert_eq!(mcp_call.server_id, "local-1");
 
-    let alias_call = local_tool_call_with_mcp(
-        "read_file",
-        r#"{"path":"README.md"}"#,
-        &servers,
-        &Default::default(),
-    )
-    .expect("MCP tool matching built-in alias should dispatch to MCP");
+    let alias_call = local_tool_call_with_mcp("read_file", r#"{"path":"README.md"}"#, &servers)
+        .expect("MCP tool matching built-in alias should dispatch to MCP");
     let Tool::CallMcpTool(ref alias_mcp) = alias_call else {
         panic!("expected CallMcpTool for MCP read_file");
     };

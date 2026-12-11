@@ -28,7 +28,6 @@ use warp_graphql::queries::get_ai_overages_for_workspace::{
 use super::ServerApi;
 use super::team::TeamClient;
 use crate::auth::UserUid;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectEventEntrypoint;
 use crate::server::graphql::{get_request_context, get_user_facing_error_message};
 use crate::server::ids::ServerId;

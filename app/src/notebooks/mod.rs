@@ -12,32 +12,24 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
-#[cfg(feature = "cloud_objects")]
 pub use cloud_object_models::{CloudNotebook, CloudNotebookModel, NotebookId, SerializedNotebook};
 use serde::{Deserialize, Serialize};
 use warpui::AppContext;
 
 use crate::appearance::Appearance;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     CloudModelType, CloudObjectEventEntrypoint, CloudObjectUpsertParams, CreateCloudObjectResult,
     CreateObjectRequest, GenericServerObject, ObjectType, Owner, Revision, UpdateCloudObjectResult,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::drive::CloudObjectTypeAndId;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::items::WarpDriveItem;
-#[cfg(feature = "cloud_objects")]
 use crate::drive::items::notebook::WarpDriveNotebook;
 use crate::persistence::ModelEvent;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::InitiatedBy;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::{ServerId, SyncId};
 use crate::server::server_api::object::ObjectClient;
 use crate::server::sync_queue::{QueueItem, SerializedModel};
 
-#[cfg(feature = "cloud_objects")]
 #[cfg_attr(not(target_family = "wasm"), async_trait)]
 #[cfg_attr(target_family = "wasm", async_trait(?Send))]
 impl CloudModelType for CloudNotebookModel {
@@ -191,7 +183,6 @@ pub enum NotebookLocation {
     RemoteFile,
 }
 
-#[cfg(feature = "cloud_objects")]
 impl From<Owner> for NotebookLocation {
     fn from(owner: Owner) -> Self {
         // TODO(ben): Account for shared objects in notebook telemetry.

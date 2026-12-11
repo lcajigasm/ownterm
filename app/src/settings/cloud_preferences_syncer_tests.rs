@@ -15,22 +15,17 @@ use super::{
 };
 use crate::ASSETS;
 use crate::auth::auth_state::AuthState;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::GenericStringObjectId;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::{
     BulkCreateCloudObjectResult, CreatedCloudObject, GenericStringObjectFormat,
     GenericStringObjectUniqueKey, JsonObjectType, ObjectDeleteResult, ObjectIdType, Owner,
     Revision, RevisionAndLastEditor, ServerMetadata, ServerObject, ServerPermissions,
     ServerPreference, UniquePer, UpdateCloudObjectResult,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::fake_object_client::FakeObjectClient;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::test_utils::{
     UpdateManagerStruct, create_update_manager_struct, initialize_app,
 };
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{InitialLoadResponse, UpdateManager};
 use crate::server::ids::{ClientId, ServerId, ServerIdAndType, SyncId};
 use crate::server::sync_queue::SyncQueue;

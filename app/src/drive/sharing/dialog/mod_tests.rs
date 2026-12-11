@@ -4,11 +4,8 @@ use warpui::{App, SingletonEntity, TypedActionView, ViewHandle};
 
 use super::{SharingDialog, SharingDialogAction, SharingDialogMode};
 use crate::auth::UserUid;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::Owner;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::CloudModel;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::view::CloudViewModel;
 use crate::drive::sharing::{ShareableObject, SharingAccessLevel};
 use crate::server::ids::{ClientId, ServerId, SyncId};
@@ -20,7 +17,6 @@ use crate::test_util::terminal::{
     add_window_with_id_and_terminal, initialize_app_for_terminal_view,
 };
 use crate::workflows::workflow::Workflow;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::{CloudWorkflow, CloudWorkflowModel};
 use crate::workspaces::team::{Team, TeamVisibility};
 use crate::workspaces::user_profiles::UserProfiles;

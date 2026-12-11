@@ -3,8 +3,6 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use build_cache::metadata::write_cache_metadata;
-#[cfg(all(test, feature = "cloud_objects"))]
-#[cfg(all(test, feature = "cloud_objects"))]
 use cloud_object_models::{CodeForge, SourceRepo};
 use warp_isolation_platform::IsolationPlatformType;
 

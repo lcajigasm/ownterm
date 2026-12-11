@@ -13,7 +13,6 @@ use warpui::{ModelSpawner, SingletonEntity as _};
 
 use super::super::terminal::TerminalDriver;
 use super::{CloudProvider, CloudProviderSetupError, Result};
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::GcpProviderConfig;
 use crate::auth::AuthStateProvider;
 

@@ -5,17 +5,12 @@ use warp_errors::report_if_error;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity as _};
 
 use super::CloudAmbientAgentEnvironment;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_agent_settings::CloudAgentSettings;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::CloudObjectLookup as _;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::generic_string_model::StringModel as _;
-#[cfg(feature = "cloud_objects")]
 use crate::cloud_object::model::persistence::{CloudModel, CloudModelEvent};
-#[cfg(all(feature = "tui", feature = "cloud_objects"))]
+#[cfg(feature = "tui")]
 use crate::server::cloud_objects::update_manager::UpdateManager;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::SyncId;
 
 /// Environment identity and display data consumed by frontend selectors.

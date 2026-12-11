@@ -31,7 +31,6 @@ use crate::editor::{
 use crate::pane_group::PaneEvent;
 use crate::ui_components::buttons::icon_button;
 use crate::ui_components::icons::Icon;
-#[cfg(feature = "cloud_objects")]
 use crate::workflows::workflow::Workflow;
 use crate::workspace::WorkspaceAction;
 

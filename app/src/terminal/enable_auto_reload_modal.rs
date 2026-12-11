@@ -227,24 +227,17 @@ impl EnableAutoReloadModalBody {
 
     fn render_content(&self, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
-        let is_oss = matches!(
-            warp_core::channel::ChannelState::channel(),
-            warp_core::channel::Channel::Oss
-        );
-        let auto_reload_docs_url = "https://docs.warp.dev/support-and-community/plans-and-billing/add-on-credits#id-2.-enable-auto-reload";
-        let mut explanation_fragments = vec![
+        let explanation_fragments = vec![
             FormattedTextFragment::plain_text("When enabled, "),
             FormattedTextFragment::bold("auto-reload"),
             FormattedTextFragment::plain_text(
                 " will automatically purchase your selected package when you run out. ",
             ),
-        ];
-        if !is_oss {
-            explanation_fragments.push(FormattedTextFragment::hyperlink(
+            FormattedTextFragment::hyperlink(
                 "Learn more",
-                auto_reload_docs_url,
-            ));
-        }
+                "https://docs.warp.dev/support-and-community/plans-and-billing/add-on-credits#id-2.-enable-auto-reload",
+            ),
+        ];
         let explanation_text = warpui::elements::FormattedTextElement::new(
             FormattedText::new([FormattedTextLine::Line(explanation_fragments)]),
             appearance.ui_font_size(),

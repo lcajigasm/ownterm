@@ -186,7 +186,8 @@ impl OwnTermProviderFormView {
                 dropdown.set_top_bar_max_width(DROPDOWN_MAX_WIDTH);
                 dropdown.set_render_popup_externally(true, ctx);
                 dropdown.set_match_menu_width_to_top_bar(true, ctx);
-                let (items, selected) = model_dropdown_items(&provider, &model, &fetched_models);
+                let (items, selected) =
+                    model_dropdown_items(&provider, &model, &fetched_models);
                 dropdown.set_items(items, ctx);
                 dropdown.set_selected_by_index(selected, ctx);
                 dropdown

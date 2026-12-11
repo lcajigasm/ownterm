@@ -28,7 +28,6 @@ use warpui::{
 
 use crate::LLMPreferences;
 use crate::ai::blocklist::inline_action::host_picker::HostPicker;
-#[cfg(feature = "cloud_objects")]
 use crate::ai::cloud_environments::{CloudEnvironmentCatalog, environment_matches_scope};
 use crate::ai::execution_profiles::model_menu_items::{
     CollapsedModelVariants, available_model_menu_items,

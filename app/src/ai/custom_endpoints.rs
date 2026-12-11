@@ -8,7 +8,6 @@ use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 use crate::LaunchMode;
 use crate::global_resource_handles::GlobalResourceHandlesProvider;
-#[cfg(feature = "cloud_objects")]
 use crate::settings::cloud_preferences_syncer::{
     CloudPreferencesSyncer, CloudPreferencesSyncerEvent,
 };
@@ -63,8 +62,6 @@ impl CustomEndpointSettingsModel {
                 }
             },
         );
-        #[cfg(not(feature = "cloud_objects"))]
-        let _ = &ctx;
         let mut model = Self {
             imports_legacy_endpoints: matches!(
                 launch_mode,
@@ -88,13 +85,8 @@ impl CustomEndpointSettingsModel {
             set_active_definitions(setting.value().clone(), ctx);
             return;
         }
-        #[cfg(feature = "cloud_objects")]
         if !CloudPreferencesSyncer::as_ref(ctx).has_completed_initial_load() {
             return;
-        }
-        #[cfg(not(feature = "cloud_objects"))]
-        {
-            let _ = &self.imports_legacy_endpoints;
         }
         let legacy = ApiKeyManager::as_ref(ctx).keys().custom_endpoints.clone();
         if legacy.is_empty() {

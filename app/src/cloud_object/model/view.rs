@@ -11,7 +11,6 @@ use crate::cloud_object::{CloudObject, CloudObjectLocation, Space};
 use crate::drive::folders::CloudFolder;
 use crate::drive::sharing::{ContentEditability, SharingAccessLevel};
 use crate::safe_info;
-#[cfg(feature = "cloud_objects")]
 use crate::server::cloud_objects::update_manager::{
     ObjectOperation, OperationSuccessType, UpdateManager, UpdateManagerEvent,
 };

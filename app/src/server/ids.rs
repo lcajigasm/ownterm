@@ -1,20 +1,10 @@
 // Re-export types from cloud_objects.
-#[cfg(feature = "cloud_objects")]
 #[allow(unused_imports)]
 pub use cloud_objects::ids::GenericStringObjectId;
-
-#[cfg(feature = "cloud_objects")]
 pub use cloud_objects::ids::{
     ApiKeyUid, ClientId, HashableId, HashedSqliteId, ObjectUid, ServerId, ServerIdAndType, SyncId,
     ToServerId, parse_sqlite_id_to_uid,
 };
-
-#[cfg(not(feature = "cloud_objects"))]
-#[path = "stub_ids.rs"]
-mod stub_ids;
-
-#[cfg(not(feature = "cloud_objects"))]
-pub use stub_ids::*;
 
 /// server_id_traits is a macro used for generating implementations for the type aliases on
 /// ServerId. It implements different To/From and Display, and HashableId traits.

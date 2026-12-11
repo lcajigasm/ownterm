@@ -6,7 +6,6 @@ use super::OneTimeModalModel;
 use crate::appearance::Appearance;
 use crate::menu::{MenuItem, MenuItemFields};
 use crate::pane_group::PaneId;
-#[cfg(feature = "cloud_objects")]
 use crate::server::ids::ServerId;
 use crate::terminal::TerminalView;
 use crate::ui_components::icons::Icon;
