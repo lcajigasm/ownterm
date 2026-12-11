@@ -103,6 +103,7 @@ jobs:
           cp "${{ inputs.readme }}" "$PKG_DIR/usr/share/doc/ownterm/README.md"
 
           # Control file
+          mkdir -p "$PKG_DIR/DEBIAN"
           cat > "$PKG_DIR/DEBIAN/control" <<EOF
 Package: ownterm
 Version: ${{ inputs.version }}

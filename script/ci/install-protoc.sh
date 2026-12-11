@@ -60,7 +60,19 @@ fi
 
 rm -rf "$dest"
 mkdir -p "$dest"
-unzip -q "$archive" -d "$dest"
+# Newer windows-latest images no longer ship unzip in Git Bash.
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q "$archive" -d "$dest"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+    "$archive" "$dest"
+elif command -v python >/dev/null 2>&1; then
+  python -c 'import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+    "$archive" "$dest"
+else
+  echo "need unzip or python to extract $asset" >&2
+  exit 1
+fi
 rm -f "$archive"
 
 if [[ -n "${GITHUB_PATH:-}" ]]; then
