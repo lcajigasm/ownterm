@@ -270,7 +270,7 @@ EOF
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: *
+          pattern: "*"
           path: artifacts
 
       - name: Upload packages to release
