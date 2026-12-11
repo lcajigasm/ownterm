@@ -15,8 +15,8 @@ mod workflows;
 mod integration_tests;
 
 pub use agent_tools::{
-    LocalAgentTool, LocalAgentToolSpec, NewFile, SearchReplace, WebSearchProviderConfig,
-    local_agent_tool_specs, local_agent_tool_specs_with_web_search, parse_local_agent_tool,
+    LocalAgentTool, LocalAgentToolSpec, NewFile, SearchReplace, local_agent_tool_specs,
+    parse_local_agent_tool,
 };
 use anyhow::{Context, anyhow, bail};
 pub use auto::{

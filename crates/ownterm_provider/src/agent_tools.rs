@@ -13,14 +13,6 @@ pub struct LocalAgentToolSpec {
     pub parameters: Value,
 }
 
-/// Configuration for the local web search tool, provided by the execution profile.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WebSearchProviderConfig {
-    pub enabled: bool,
-    pub api_url: String,
-    pub api_key: String,
-}
-
 /// A tool call after the model's JSON arguments have been read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalAgentTool {
@@ -43,9 +35,6 @@ pub enum LocalAgentTool {
         replacements: Vec<SearchReplace>,
         new_files: Vec<NewFile>,
         deleted_files: Vec<String>,
-    },
-    WebSearch {
-        query: String,
     },
 }
 
@@ -162,23 +151,6 @@ pub fn local_agent_tool_specs() -> Vec<LocalAgentToolSpec> {
     ]
 }
 
-/// Additional tools for the local agent when web search is enabled.
-pub fn local_agent_tool_specs_with_web_search() -> Vec<LocalAgentToolSpec> {
-    let mut tools = local_agent_tool_specs();
-    tools.push(LocalAgentToolSpec {
-        name: "web_search",
-        description: "Search the web using a configured search provider. Results include title, URL, and snippet.",
-        parameters: serde_json::json!({
-            "type": "object",
-            "properties": {
-                "query": { "type": "string", "description": "The search query." }
-            },
-            "required": ["query"]
-        }),
-    });
-    tools
-}
-
 /// Reads a model tool call. `None` means the name is not one of OwnTerm's tools.
 pub fn parse_local_agent_tool(name: &str, arguments_json: &str) -> Option<LocalAgentTool> {
     let args = serde_json::from_str::<Value>(arguments_json).unwrap_or(Value::Null);
@@ -198,9 +170,6 @@ pub fn parse_local_agent_tool(name: &str, arguments_json: &str) -> Option<LocalA
             search_dir: first_string(&args, &["search_dir", "path"]).unwrap_or_default(),
         }),
         "apply_file_diffs" | "edit_file" | "str_replace" => Some(parse_edit(&args)),
-        "web_search" => Some(LocalAgentTool::WebSearch {
-            query: first_string(&args, &["query", "q"]).unwrap_or_default(),
-        }),
         _ => None,
     }
 }
