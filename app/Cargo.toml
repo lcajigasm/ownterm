@@ -596,6 +596,8 @@ default = [
     "artifact_command",
     "conversation_api",
     "cloud_environments",
+    # Stay on until Phase B call-site gating compiles with the feature off.
+    "cloud_objects",
     "create_environment_slash_command",
     "code_review_find",
     "async_find",
