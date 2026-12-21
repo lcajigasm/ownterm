@@ -1,4 +1,6 @@
 category	owner	file	literal	count
+attribution	managed_secrets	crates/managed_secrets/src/envelope/hybrid_decrypt_factory.rs	http://www.apache.org/licenses/LICENSE-2.0	1
+attribution	managed_secrets	crates/managed_secrets/src/envelope/hybrid_encrypt_factory.rs	http://www.apache.org/licenses/LICENSE-2.0	1
 attribution	mcp	crates/mcp/src/sse_transport/auth_impl.rs	https://github.com/modelcontextprotocol/rust-sdk/blob/main/LICENSE	1
 attribution	mcp	crates/mcp/src/sse_transport/client_side_sse.rs	https://github.com/modelcontextprotocol/rust-sdk/blob/main/LICENSE	1
 attribution	mcp	crates/mcp/src/sse_transport/reqwest_impl.rs	https://github.com/modelcontextprotocol/rust-sdk/blob/main/LICENSE	1

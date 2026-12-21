@@ -45,9 +45,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91 # 1.94.0
+        uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91 # 1.94.1
         with:
-          toolchain: 1.94.0
+          toolchain: 1.94.1
           components: rustfmt, clippy
 
       - name: Install system libraries
@@ -104,9 +104,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91 # 1.94.0
+        uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91 # 1.94.1
         with:
-          toolchain: 1.94.0
+          toolchain: 1.94.1
 
       - name: Install Protoc
         shell: bash
@@ -277,9 +277,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91 # 1.94.0
+        uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91 # 1.94.1
         with:
-          toolchain: 1.94.0
+          toolchain: 1.94.1
 
       - name: Install Protoc
         run: bash script/ci/install-protoc.sh

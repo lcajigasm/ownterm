@@ -7,14 +7,15 @@ use warp_graphql::managed_secrets::ManagedSecretType;
 use crate::secret_value::ManagedSecretValue;
 
 mod hpke_impl;
+#[cfg(test)]
+mod hybrid_decrypt_factory;
+mod hybrid_encrypt_factory;
 
 static INIT: Once = Once::new();
 
 /// Initialize cryptography providers for secret enveloping. This is safe to call multiple times.
 pub fn init() {
     INIT.call_once(|| {
-        tink_hybrid::init();
-
         use std::sync::Arc;
 
         use hpke_impl::{HpkePrivateKeyManager, HpkePublicKeyManager};
@@ -52,7 +53,7 @@ impl UploadKey {
 
         let keyset = tink_core::keyset::Handle::read_with_no_secrets(&mut key_reader)?;
 
-        let primitive = tink_hybrid::new_encrypt(&keyset)?;
+        let primitive = hybrid_encrypt_factory::new_encrypt(&keyset)?;
         Ok(UploadKey {
             public_key: keyset,
             encrypt: primitive,

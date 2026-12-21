@@ -192,7 +192,7 @@ fn abrupt_exit_during_migration_recovers_committed_wal() {
         fs::File::create_new(&path).unwrap();
         let mut conn = open(&path);
         seed(&mut conn);
-        interrupt_migration_utils::register_impl(&conn, || -> i32 {
+        interrupt_migration_utils::register_impl(&mut conn, || -> i32 {
             // Bypass destructors, including Diesel's normal transaction rollback.
             std::process::exit(73)
         })

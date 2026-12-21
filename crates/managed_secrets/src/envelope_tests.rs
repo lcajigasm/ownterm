@@ -13,7 +13,7 @@ fn llm_provider_ciphertext_is_bound_to_its_envelope_type() {
     let public_key = read_keyset_json(TEST_PUBLIC_KEY);
     let private_key = read_keyset_json(TEST_PRIVATE_KEY);
     let upload_key = UploadKey {
-        encrypt: tink_hybrid::new_encrypt(&public_key).unwrap(),
+        encrypt: super::hybrid_encrypt_factory::new_encrypt(&public_key).unwrap(),
         public_key,
     };
     let secret = ManagedSecretValue::llm_provider_api_key("google", "private-key", None);
@@ -21,7 +21,7 @@ fn llm_provider_ciphertext_is_bound_to_its_envelope_type() {
         .encrypt_secret("user123", "GOOGLE_KEY", &secret)
         .unwrap();
     let ciphertext = base64::prelude::BASE64_STANDARD.decode(encrypted).unwrap();
-    let decrypt = tink_hybrid::new_decrypt(&private_key).unwrap();
+    let decrypt = super::hybrid_decrypt_factory::new_decrypt(&private_key).unwrap();
 
     assert_eq!(
         decrypt
@@ -122,7 +122,8 @@ fn test_encrypt_managed_secret() {
 
     let keyset = read_keyset_json(TEST_PUBLIC_KEY);
     let upload_key = UploadKey {
-        encrypt: tink_hybrid::new_encrypt(&keyset).expect("failed to create encrypt primitive"),
+        encrypt: super::hybrid_encrypt_factory::new_encrypt(&keyset)
+            .expect("failed to create encrypt primitive"),
         public_key: keyset,
     };
 
@@ -146,10 +147,10 @@ fn test_encrypt_decrypt() {
     let private_key = read_keyset_json(TEST_PRIVATE_KEY);
     let public_key = read_keyset_json(TEST_PUBLIC_KEY);
 
-    let encrypt =
-        tink_hybrid::new_encrypt(&public_key).expect("failed to create encrypt primitive");
-    let decrypt =
-        tink_hybrid::new_decrypt(&private_key).expect("failed to create decrypt primitive");
+    let encrypt = super::hybrid_encrypt_factory::new_encrypt(&public_key)
+        .expect("failed to create encrypt primitive");
+    let decrypt = super::hybrid_decrypt_factory::new_decrypt(&private_key)
+        .expect("failed to create decrypt primitive");
 
     let context = b"I am context";
     let plaintext = b"hello from rust";
@@ -183,7 +184,8 @@ fn test_encrypt_decrypt_docker_registry_context_and_payload() {
     let public_key = read_keyset_json(TEST_PUBLIC_KEY);
 
     let upload_key = UploadKey {
-        encrypt: tink_hybrid::new_encrypt(&public_key).expect("failed to create encrypt primitive"),
+        encrypt: super::hybrid_encrypt_factory::new_encrypt(&public_key)
+            .expect("failed to create encrypt primitive"),
         public_key,
     };
 
@@ -199,8 +201,8 @@ fn test_encrypt_decrypt_docker_registry_context_and_payload() {
         .decode(&encrypted)
         .expect("ciphertext is not valid base64");
 
-    let decrypt =
-        tink_hybrid::new_decrypt(&private_key).expect("failed to create decrypt primitive");
+    let decrypt = super::hybrid_decrypt_factory::new_decrypt(&private_key)
+        .expect("failed to create decrypt primitive");
 
     let context = format!("1:{actor_uid}:{secret_name}:docker_registry");
     let decrypted = decrypt
@@ -233,7 +235,8 @@ fn test_encrypt_decrypt_aws_ecr_credential_context_and_payload() {
     let public_key = read_keyset_json(TEST_PUBLIC_KEY);
 
     let upload_key = UploadKey {
-        encrypt: tink_hybrid::new_encrypt(&public_key).expect("failed to create encrypt primitive"),
+        encrypt: super::hybrid_encrypt_factory::new_encrypt(&public_key)
+            .expect("failed to create encrypt primitive"),
         public_key,
     };
 
@@ -251,8 +254,8 @@ fn test_encrypt_decrypt_aws_ecr_credential_context_and_payload() {
         .decode(&encrypted)
         .expect("ciphertext is not valid base64");
 
-    let decrypt =
-        tink_hybrid::new_decrypt(&private_key).expect("failed to create decrypt primitive");
+    let decrypt = super::hybrid_decrypt_factory::new_decrypt(&private_key)
+        .expect("failed to create decrypt primitive");
 
     let context = format!("1:{actor_uid}:{secret_name}:aws_ecr_credential");
     let decrypted = decrypt
@@ -289,7 +292,8 @@ fn test_seal_with_context_byo_roundtrip() {
     let private_key = read_keyset_json(TEST_PRIVATE_KEY);
 
     let upload_key = UploadKey {
-        encrypt: tink_hybrid::new_encrypt(&public_key).expect("failed to create encrypt primitive"),
+        encrypt: super::hybrid_encrypt_factory::new_encrypt(&public_key)
+            .expect("failed to create encrypt primitive"),
         public_key,
     };
 
@@ -306,8 +310,8 @@ fn test_seal_with_context_byo_roundtrip() {
         .decode(&sealed)
         .expect("sealed blob is not valid base64");
 
-    let decrypt =
-        tink_hybrid::new_decrypt(&private_key).expect("failed to create decrypt primitive");
+    let decrypt = super::hybrid_decrypt_factory::new_decrypt(&private_key)
+        .expect("failed to create decrypt primitive");
     let decrypted = decrypt
         .decrypt(&ciphertext, context.as_bytes())
         .expect("failed to unseal BYO credential");

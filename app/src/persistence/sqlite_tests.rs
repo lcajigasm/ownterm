@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ai::workspace::WorkspaceMetadata;
-use chrono::{Local, Utc};
+use chrono::{Local, NaiveDateTime, Utc};
 use cloud_object_persistence::to_cloud_object_permissions;
 use diesel::connection::SimpleConnection;
+use diesel::dsl::sql;
+use diesel::sql_types::{Text, Timestamp};
+use diesel::{Connection, RunQueryDsl, SqliteConnection};
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use warp_core::features::FeatureFlag;
@@ -43,6 +46,21 @@ use crate::workspace::tab_group::TabGroupId;
 use crate::workspaces::team::{MembershipRole, Team, TeamMember};
 use crate::workspaces::user_profiles::UserProfileWithUID;
 use crate::workspaces::workspace::Workspace;
+
+#[test]
+fn legacy_sqlite_timestamp_preserves_fractional_seconds_in_json_and_sql() {
+    let mut db = SqliteConnection::establish(":memory:").unwrap();
+    let timestamp = diesel::select(sql::<Timestamp>("'2024-02-29 23:59:59.123456'"))
+        .get_result::<NaiveDateTime>(&mut db)
+        .unwrap();
+    let json = serde_json::to_string(&timestamp).unwrap();
+    assert_eq!(json, r#""2024-02-29T23:59:59.123456""#);
+    let restored: NaiveDateTime = serde_json::from_str(&json).unwrap();
+    let stored = diesel::select(sql::<Text>("").bind::<Timestamp, _>(restored))
+        .get_result::<String>(&mut db)
+        .unwrap();
+    assert_eq!(stored, "2024-02-29 23:59:59.123456");
+}
 
 #[test]
 fn app_scope_database_path_matches_app_database_path() {

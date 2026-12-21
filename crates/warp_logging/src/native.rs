@@ -81,32 +81,25 @@ fn format_for_terminal_output(
     buf: &mut env_logger::fmt::Formatter,
     record: &log::Record,
 ) -> std::io::Result<()> {
-    let level = record.level();
-    let mut level_style = buf.default_level_style(record.level());
-    // Adjust colors to match what we're used to from simplelog.
-    match &level {
-        log::Level::Info => {
-            level_style.set_color(env_logger::fmt::Color::Blue);
-        }
-        log::Level::Debug => {
-            level_style.set_color(env_logger::fmt::Color::Green);
-        }
-        _ => {}
-    }
-    let level = level_style.value(format!("[{level}]"));
+    use env_logger::fmt::style::{AnsiColor, Style};
 
-    let mut target_style = buf.style();
+    let level = record.level();
+    let level_style = match level {
+        log::Level::Info => AnsiColor::Blue.on_default(),
+        log::Level::Debug => AnsiColor::Green.on_default(),
+        log::Level::Trace | log::Level::Warn | log::Level::Error => buf.default_level_style(level),
+    };
     let target = if cfg!(debug_assertions) {
-        target_style.set_dimmed(true);
-        target_style.value(format!("[{}] ", record.target()))
+        let dim = Style::new().dimmed();
+        format!("{dim}[{}]{dim:#} ", record.target())
     } else {
-        target_style.value(String::default())
+        String::new()
     };
 
     let time = chrono::Local::now();
     writeln!(
         buf,
-        "{} {level} {target}{}",
+        "{} {level_style}[{level}]{level_style:#} {target}{}",
         time.format("%H:%M:%S%.3f"),
         record.args()
     )

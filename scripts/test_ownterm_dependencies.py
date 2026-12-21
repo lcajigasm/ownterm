@@ -1,4 +1,5 @@
 import os
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -7,6 +8,16 @@ import ownterm_dependencies as deps
 
 
 class TestDependencies(unittest.TestCase):
+    def test_time_dependencies_use_the_maintained_implementations(self):
+        packages = tomllib.loads((deps.ROOT / "Cargo.lock").read_text())["package"]
+        adapters = [p for p in packages if p["name"] == "chrono"]
+        self.assertEqual(len(adapters), 1)
+        self.assertNotIn("source", adapters[0])
+        self.assertEqual(adapters[0]["dependencies"], ["sad-chrono"])
+        names = {p["name"] for p in packages}
+        self.assertNotIn("humantime", names)
+        self.assertIn("awhile", names)
+
     def test_graph_keeps_repeated_edges_and_features(self):
         node = "firebase v0.1.0 (crates/firebase)"
         graph = deps.summarize(
