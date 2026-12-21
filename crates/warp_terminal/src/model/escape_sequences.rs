@@ -157,6 +157,41 @@ pub fn tmux_passthrough(sequence: &str) -> String {
 pub const BRACKETED_PASTE_START: &[u8] = &[C0::ESC, b'[', b'2', b'0', b'0', b'~'];
 pub const BRACKETED_PASTE_END: &[u8] = &[C0::ESC, b'[', b'2', b'0', b'1', b'~'];
 
+/// Encodes clipboard text for a foreground program without submitting an unbracketed line.
+pub fn encode_pty_paste(text: &str, bracketed: bool) -> Result<Vec<u8>, &'static str> {
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+    {
+        return Err("Paste blocked because the clipboard contains terminal control characters.");
+    }
+    if !bracketed {
+        let line = text.trim_end_matches(['\r', '\n']);
+        if line.contains(['\r', '\n']) {
+            return Err(
+                "This program does not support bracketed paste. Paste one line at a time to avoid running commands.",
+            );
+        }
+        return Ok(line.as_bytes().to_vec());
+    }
+    let mut bytes =
+        Vec::with_capacity(BRACKETED_PASTE_START.len() + text.len() + BRACKETED_PASTE_END.len());
+    bytes.extend_from_slice(BRACKETED_PASTE_START);
+    let mut previous_cr = false;
+    for byte in text.bytes() {
+        if byte == b'\n' {
+            if !previous_cr {
+                bytes.push(b'\r');
+            }
+        } else {
+            bytes.push(byte);
+        }
+        previous_cr = byte == b'\r';
+    }
+    bytes.extend_from_slice(BRACKETED_PASTE_END);
+    Ok(bytes)
+}
+
 #[allow(non_snake_case)]
 pub mod EscCodes {
     use super::{C0, C1, ModeProvider, TermMode};
@@ -246,6 +281,7 @@ impl<T: ModeProvider> ToEscapeSequence<T> for KeystrokeWithDetails<'_> {
             self.keystroke,
             self.key_without_modifiers,
             self.chars,
+            KeyEventKind::Press,
             mode_provider,
         ) {
             return Some(csi_u);
@@ -264,7 +300,83 @@ impl<T: ModeProvider> ToEscapeSequence<T> for KeystrokeWithDetails<'_> {
     }
 }
 
+/// Phase of a physical key event delivered by a frontend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyEventKind {
+    Press = 1,
+    Repeat = 2,
+    Release = 3,
+}
+
 impl KeystrokeWithDetails<'_> {
+    /// Encodes a complete key event. Legacy applications receive repeated presses and no releases.
+    pub fn to_pty_bytes_for_event<T: ModeProvider>(
+        &self,
+        mode_provider: &T,
+        event: KeyEventKind,
+    ) -> Option<Vec<u8>> {
+        if event == KeyEventKind::Press
+            || !mode_provider.is_term_mode_set(TermMode::KEYBOARD_REPORT_EVENT_TYPES)
+        {
+            return if event == KeyEventKind::Release {
+                None
+            } else {
+                self.to_pty_bytes(mode_provider)
+            };
+        }
+        let key = self.keystroke.key.as_str();
+        if event == KeyEventKind::Release
+            && matches!(key, "enter" | "tab" | "backspace")
+            && !mode_provider.is_term_mode_set(TermMode::KEYBOARD_REPORT_ALL_AS_ESCAPE)
+        {
+            return None;
+        }
+        if let Some(sequence) = maybe_convert_keystroke_to_csi_u(
+            self.keystroke,
+            self.key_without_modifiers,
+            self.chars,
+            event,
+            mode_provider,
+        ) {
+            return Some(sequence);
+        }
+        // Cursor and function keys keep their historic final byte even with event reporting.
+        let (code, suffix) = match key {
+            "up" => (1, 'A'),
+            "down" => (1, 'B'),
+            "right" => (1, 'C'),
+            "left" => (1, 'D'),
+            "home" => (1, 'H'),
+            "end" => (1, 'F'),
+            "insert" => (2, '~'),
+            "delete" => (3, '~'),
+            "pageup" => (5, '~'),
+            "pagedown" => (6, '~'),
+            "f1" => (1, 'P'),
+            "f2" => (1, 'Q'),
+            "f3" => (13, '~'),
+            "f4" => (1, 'S'),
+            "f5" => (15, '~'),
+            "f6" => (17, '~'),
+            "f7" => (18, '~'),
+            "f8" => (19, '~'),
+            "f9" => (20, '~'),
+            "f10" => (21, '~'),
+            "f11" => (23, '~'),
+            "f12" => (24, '~'),
+            _ => {
+                return if event == KeyEventKind::Repeat {
+                    self.to_pty_bytes(mode_provider)
+                } else {
+                    None
+                };
+            }
+        };
+        let modifiers = modifier_param(self.keystroke);
+        let phase = event as u8;
+        Some(format!("\x1b[{code};{modifiers}:{phase}{suffix}").into_bytes())
+    }
+
     /// Full keystroke → PTY bytes for a frontend that receives a single key
     /// event per press — e.g. the headless TUI, whose crossterm input has no
     /// separate typed-characters event and doesn't pre-encode `Ctrl+<letter>`.

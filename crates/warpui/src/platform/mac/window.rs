@@ -1561,12 +1561,22 @@ extern "C-unwind" fn warp_update_ime_state(this: &mut Object, ime_active: bool) 
     state.ime_active.set(ime_active);
 }
 
-/// Converts an NSRange to a Rust Range<usize>
-/// NSRange has location (start) and length, while Rust Range has start and end
-fn nsrange_to_rust_range(ns_range: NSRange) -> std::ops::Range<usize> {
-    let start = ns_range.location;
-    let end = start + ns_range.length;
-    start..end
+/// AppKit counts UTF-16 code units. Editor columns count Unicode scalar values.
+fn marked_character_range(text: &str, range: NSRange) -> std::ops::Range<usize> {
+    let end = range.location.saturating_add(range.length);
+    let mut units = 0;
+    let mut selected = 0..0;
+    for ch in text.chars() {
+        units += ch.len_utf16();
+        if units > end {
+            break;
+        }
+        if units <= range.location {
+            selected.start += 1;
+        }
+        selected.end += 1;
+    }
+    selected
 }
 
 #[unsafe(no_mangle)]
@@ -1578,7 +1588,7 @@ extern "C-unwind" fn warp_marked_text_updated(
     let state = unsafe { get_window_state(this) };
     // SAFETY: `marked_text` is a valid `NSString`.
     let marked_text = unsafe { &*marked_text.cast::<NSString>() }.to_string();
-    let selected_range = nsrange_to_rust_range(selected_range);
+    let selected_range = marked_character_range(&marked_text, selected_range);
     app::callback_dispatcher()
         .for_window(&Window(state.clone()))
         .dispatch_event(Event::SetMarkedText {
@@ -1769,3 +1779,7 @@ fn as_objc_object(object: &AnyObject) -> &Object {
     // to the same Objective-C instance; only the Rust view of it differs.
     unsafe { &*(object as *const AnyObject).cast::<Object>() }
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod tests;

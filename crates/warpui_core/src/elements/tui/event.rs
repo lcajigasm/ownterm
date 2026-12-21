@@ -35,6 +35,10 @@ pub enum TuiEvent {
         details: KeyEventDetails,
         is_composing: bool,
     },
+    KeyUp {
+        keystroke: Keystroke,
+        details: KeyEventDetails,
+    },
     ModifierKeyChanged {
         key_code: KeyCode,
         state: KeyState,
@@ -93,6 +97,7 @@ impl TuiEvent {
             Self::FocusGained
             | Self::FocusLost
             | Self::KeyDown { .. }
+            | Self::KeyUp { .. }
             | Self::ModifierKeyChanged { .. }
             | Self::Paste { .. } => None,
         }

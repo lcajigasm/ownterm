@@ -2318,11 +2318,7 @@ impl GridHandler {
 
     /// Set the active keyboard mode.
     ///
-    /// This is the single entry point for changing which keyboard flags are
-    /// active. It updates the `keyboard_mode` field and syncs the
-    /// corresponding TermMode bitflags. It does **not** touch the
-    /// push/pop stack — `push_keyboard_mode` and `pop_keyboard_modes`
-    /// manage the stack and then delegate here.
+    /// Updates the active frame so a nested application restores the latest flags.
     pub fn set_keyboard_mode(&mut self, mode: KeyboardModes, apply: KeyboardModesApplyBehavior) {
         let current = self.ansi_handler_state.keyboard_mode;
         let new_mode = match apply {
@@ -2331,6 +2327,10 @@ impl GridHandler {
             KeyboardModesApplyBehavior::Difference => current & !mode,
         };
 
+        let stack = &mut self.ansi_handler_state.keyboard_mode_stack;
+        if stack.pop_back().is_some() {
+            stack.push_back(new_mode);
+        }
         self.ansi_handler_state.keyboard_mode = new_mode;
 
         // Sync TermMode bitflags to match the new active mode.

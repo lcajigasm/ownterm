@@ -165,3 +165,45 @@ fn evicts_oldest_versioned_local_file_assets_over_limit() {
         Some(AssetStateInternal::Loaded { .. })
     ));
 }
+
+fn raw_handle(index: usize) -> AssetHandle {
+    AssetHandle {
+        source: AssetSource::Raw {
+            id: format!("terminal:test:{index}"),
+        },
+        asset_type: TypeId::of::<String>(),
+    }
+}
+
+#[test]
+fn raw_budget_replaces_in_place_and_evicts_oldest_by_bytes() {
+    let mut budget = super::RawBudget::default();
+    let limit = AssetCache::MAX_RAW_ASSET_SIZE;
+    assert!(budget.record(raw_handle(1), limit - 1, false).is_empty());
+    assert!(budget.record(raw_handle(2), 1, false).is_empty());
+    assert!(budget.record(raw_handle(1), 2, true).is_empty());
+    assert_eq!(budget.bytes, 3);
+    assert_eq!(
+        budget.record(raw_handle(3), limit - 2, false),
+        vec![raw_handle(2)]
+    );
+    assert_eq!(
+        budget.record(raw_handle(1), usize::MAX, true),
+        vec![raw_handle(1)]
+    );
+    assert_eq!(budget.bytes, limit - 2);
+    assert_eq!(budget.entries.len(), 1);
+}
+
+#[test]
+fn raw_budget_bounds_empty_and_invalid_entries() {
+    let mut budget = super::RawBudget::default();
+    for index in 0..AssetCache::MAX_RAW_ENTRIES {
+        assert!(budget.record(raw_handle(index), 0, false).is_empty());
+    }
+    assert_eq!(
+        budget.record(raw_handle(AssetCache::MAX_RAW_ENTRIES), 0, false),
+        vec![raw_handle(0)]
+    );
+    assert_eq!(budget.entries.len(), AssetCache::MAX_RAW_ENTRIES);
+}

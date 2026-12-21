@@ -1,3 +1,4 @@
+use pathfinder_geometry::vector::Vector2F;
 use warp_core::features::FeatureFlag;
 
 use crate::SizeInfo;
@@ -6,8 +7,10 @@ use crate::model::ansi::{self, Handler};
 use crate::model::blockgrid::{BlockGrid, CursorDisplayPoint};
 use crate::model::grid::Dimensions;
 use crate::model::grid::grid_handler::PerformResetGridChecks;
+use crate::model::image_map::StoredImageMetadata;
 use crate::model::index::{Point, VisibleRow};
-use crate::model::kitty::{CursorMovementPolicy, KittyAction};
+use crate::model::iterm_image::{ITermImage, ITermImageDimensionUnit};
+use crate::model::kitty::{CursorMovementPolicy, DisplayStoredImage, KittyAction};
 use crate::model::secrets::ObfuscateSecrets;
 use crate::test_util::{
     mock_blockgrid, test_kitty_image_metadata_map, test_kitty_store_and_display_action,
@@ -276,4 +279,68 @@ pub fn test_cursor_display_point_not_clipped_when_trimming_disabled() {
         block_grid.cursor_display_point(),
         Some(CursorDisplayPoint::HiddenCache(Point::new(0, 1)))
     );
+}
+
+#[test]
+fn kitty_subpixel_height_preserves_cursor_and_subsequent_text() {
+    let _kitty_images = FeatureFlag::KittyImages.override_enabled(true);
+    let mut grid = BlockGrid::new(
+        SizeInfo::new_without_font_metrics(10, 10),
+        1000,
+        ChannelEventListener::new_for_test(),
+        ObfuscateSecrets::No,
+        PerformResetGridChecks::default(),
+    );
+    grid.start();
+    let mut metadata = test_kitty_image_metadata_map(1);
+    let Some(StoredImageMetadata::Kitty(image)) = metadata.get_mut(&1) else {
+        panic!("expected Kitty metadata");
+    };
+    image.image_size = Vector2F::new(16384.0, 1.0);
+    let KittyAction::StoreAndDisplay(mut store) = test_kitty_store_and_display_action(1, 1) else {
+        panic!("expected a combined Kitty transmission");
+    };
+    store.placement_data.rows = None;
+    let display = DisplayStoredImage {
+        placement_data: store.placement_data.clone(),
+        image_id: 1,
+        placement_id: 2,
+    };
+    for action in [
+        KittyAction::StoreAndDisplay(store),
+        KittyAction::DisplayStoredImage(display),
+    ] {
+        grid.handle_completed_kitty_action(action, &mut metadata)
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(grid.grid_handler().cursor_point(), Point::new(0, 2));
+    grid.input('x');
+    assert_eq!(grid.grid_handler().cursor_point(), Point::new(0, 3));
+}
+
+#[test]
+fn iterm_fractional_percent_survives_and_scrollback_reclaims_placement() {
+    let _iterm_images = FeatureFlag::ITermImages.override_enabled(true);
+    let mut grid = BlockGrid::new(
+        SizeInfo::new_without_font_metrics(10, 10),
+        10,
+        ChannelEventListener::new_for_test(),
+        ObfuscateSecrets::No,
+        PerformResetGridChecks::default(),
+    );
+    grid.start();
+    let mut image = ITermImage::default();
+    image.metadata.image_size = Vector2F::new(1.0, 1.0);
+    image.metadata.desired_width = Some((1, ITermImageDimensionUnit::Percent));
+    image.metadata.desired_height = Some((1, ITermImageDimensionUnit::Percent));
+    grid.handle_completed_iterm_image(image);
+    assert_eq!(grid.grid_handler().cursor_point(), Point::new(0, 1));
+    assert!(grid.grid_handler().has_visible_images());
+    for _ in 0..100 {
+        grid.linefeed();
+    }
+    grid.on_finish_byte_processing(&ansi::ProcessorInput::new(&[]));
+    assert!(grid.grid_handler().num_lines_truncated() > 0);
+    assert!(!grid.grid_handler().has_visible_images());
 }

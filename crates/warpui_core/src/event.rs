@@ -62,6 +62,8 @@ impl From<Event> for DispatchedEvent {
 /// Additional metadata about key events.
 #[derive(Clone, Debug, Default)]
 pub struct KeyEventDetails {
+    /// True for auto-repeat while a key remains down.
+    pub is_repeat: bool,
     // allows distinguishing between left and right alt
     pub left_alt: bool,
     pub right_alt: bool,

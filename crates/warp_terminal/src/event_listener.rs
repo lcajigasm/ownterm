@@ -2,6 +2,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use async_channel::Sender;
+use parking_lot::Mutex;
 
 use crate::event::Event as TerminalEvent;
 
@@ -18,7 +19,7 @@ pub struct ChannelEventListener {
     /// We have a dedicated channel for "wakeup"s because we throttle the receiver
     /// so that we can coalesce successive wakeup events during situations of high
     /// throughput (e.g. running `yes`).
-    wakeups_tx: Sender<()>,
+    wakeups_tx: Arc<Mutex<Sender<()>>>,
     send_terminal_event: SendTerminalEvent,
     send_app_event: SendAppEvent,
     #[cfg_attr(not(any(test, feature = "integration_tests")), allow(dead_code))]
@@ -48,7 +49,7 @@ impl ChannelEventListener {
         let is_terminal_event_queue_empty: IsTerminalEventQueueEmpty =
             Arc::new(move || terminal_events_tx.is_empty());
         ChannelEventListener {
-            wakeups_tx,
+            wakeups_tx: Arc::new(Mutex::new(wakeups_tx)),
             send_terminal_event,
             send_app_event,
             is_terminal_event_queue_empty,
@@ -58,13 +59,17 @@ impl ChannelEventListener {
 
     #[cfg(any(test, feature = "integration_tests", feature = "test-util"))]
     pub fn are_any_events_pending(&self) -> bool {
-        !self.wakeups_tx.is_empty()
+        !self.wakeups_tx.lock().is_empty()
             || !(self.is_terminal_event_queue_empty)()
             || !self.pty_reads_tx.is_empty()
     }
 
     pub fn send_wakeup_event(&self) {
-        if let Err(e) = self.wakeups_tx.try_send(()) {
+        // A pending redraw already covers all changes up to the receiver's next read.
+        let wakeups = self.wakeups_tx.lock();
+        if wakeups.is_empty()
+            && let Err(e) = wakeups.try_send(())
+        {
             log::warn!("Failed to send Wakeup event: {e:?}");
         }
     }

@@ -28,7 +28,6 @@ use super::{
 };
 use crate::accessibility::{AccessibilityVerbosity, ActionAccessibilityContent};
 use crate::actions::StandardAction;
-use crate::app_focus_telemetry::AppFocusInfo;
 use crate::assets::AssetProvider;
 use crate::assets::asset_cache::{AssetCache, AssetHandle, AssetSource, AssetState};
 use crate::r#async::executor::{self, Background, Foreground, ForegroundTask};
@@ -671,7 +670,6 @@ pub struct AppContext {
     pub(super) pending_effects: VecDeque<Effect>,
     pending_flushes: usize,
     flushing_effects: bool,
-    app_focus_info: AppFocusInfo,
     #[allow(clippy::type_complexity)]
     first_frame_callback: Option<Box<dyn Fn(&mut AppContext)>>,
     frame_drawn_callback: Option<Box<FrameDrawnCallback>>,
@@ -830,7 +828,6 @@ impl AppContext {
             pending_effects: VecDeque::new(),
             pending_flushes: 0,
             flushing_effects: false,
-            app_focus_info: AppFocusInfo::new(),
             first_frame_callback: None,
             frame_drawn_callback: None,
             global_shortcuts: Default::default(),
@@ -4239,18 +4236,28 @@ impl AppContext {
     {
         // Spawn a background task to poll the stream, and forward items to the
         // main thread (foreground executor).
-        let (tx, rx) = async_channel::unbounded();
+        // A fast producer can otherwise keep allocating while a window is closing.
+        const STREAM_BATCH: usize = 32;
+        let (tx, rx) = async_channel::bounded(STREAM_BATCH);
+        let (cancel, cancelled) = futures::channel::oneshot::channel::<()>();
         self.background
             .spawn(async move {
-                let mut stream = pin!(stream);
-                while let Some(item) = stream.next().await {
-                    // If we fail to send the item, the foreground task has dropped the receiver,
-                    // meaning the entity that spawned the stream no longer exists, and we can
-                    // stop polling the stream.
-                    if tx.send(item).await.is_err() {
-                        break;
-                    }
-                }
+                // A stream can go idle after the last item for a closed view. Release it
+                // without waiting for another item to discover that the receiver is gone.
+                futures_lite::future::or(
+                    async {
+                        let _ = cancelled.await;
+                    },
+                    async {
+                        let mut stream = pin!(stream);
+                        while let Some(item) = stream.next().await {
+                            if tx.send(item).await.is_err() {
+                                break;
+                            }
+                        }
+                    },
+                )
+                .await;
             })
             .detach();
 
@@ -4261,7 +4268,13 @@ impl AppContext {
         self.foreground
             .spawn(async move {
                 let mut stream = pin!(rx);
+                let mut batch = 0;
                 loop {
+                    if batch == STREAM_BATCH {
+                        futures_lite::future::yield_now().await;
+                        batch = 0;
+                    }
+                    batch += 1;
                     match stream.next().await {
                         Some(item) => {
                             if let Some(app) = app.upgrade() {
@@ -4282,11 +4295,12 @@ impl AppContext {
                                 let mut app = app.borrow_mut();
                                 app.stream_completed(task_id);
                             }
-                            let _ = done_tx.send(());
                             break;
                         }
                     }
                 }
+                drop(cancel);
+                let _ = done_tx.send(());
             })
             .detach();
         task_id
@@ -4369,10 +4383,10 @@ impl AppContext {
     }
 
     fn relay_task_output(&mut self, task_id: usize, output: Box<dyn Any>) -> Result<()> {
-        self.pending_flushes += 1;
         let Some(task_callback) = self.task_callbacks.remove(&task_id) else {
             return Err(anyhow!("Unable to retrieve task callback."));
         };
+        self.pending_flushes += 1;
 
         let mut result = Ok(());
 
@@ -4475,10 +4489,10 @@ impl AppContext {
     }
 
     fn stream_completed(&mut self, task_id: usize) {
-        self.pending_flushes += 1;
         let Some(task_callback) = self.task_callbacks.remove(&task_id) else {
             return;
         };
+        self.pending_flushes += 1;
         match task_callback {
             TaskCallback::ModelFromStream {
                 model_id, on_done, ..
@@ -4578,23 +4592,6 @@ impl AppContext {
         self.add_window(options, |ctx| {
             crate::debug::DebugRootView::new(target_window_id, view_parents, root_view_id, ctx)
         });
-    }
-
-    pub fn record_app_focus(&mut self, user_id: Option<String>, anonymous_id: String) {
-        self.app_focus_info.record_app_focus(user_id, anonymous_id);
-    }
-
-    pub fn record_app_blur(&mut self, user_id: Option<String>, anonymous_id: String) {
-        self.app_focus_info.record_app_blur(user_id, anonymous_id);
-    }
-
-    pub fn try_record_daily_app_focus_duration(
-        &mut self,
-        user_id: Option<String>,
-        anonymous_id: String,
-    ) {
-        self.app_focus_info
-            .try_record_daily_app_focus_duration(user_id, anonymous_id);
     }
 
     pub fn is_screen_reader_enabled(&self) -> Option<bool> {

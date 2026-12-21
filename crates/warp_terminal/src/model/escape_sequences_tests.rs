@@ -1108,8 +1108,7 @@ fn test_keyboard_enhancement_alternate_keys_with_associated_text() {
 #[test]
 fn test_keyboard_enhancement_event_types() {
     // With REPORT_EVENT_TYPES (flag 2): press is the default event type and is omitted.
-    // This flag only changes behavior for repeat/release events (not yet handled for
-    // regular keystrokes). Verify that enabling it doesn't change press encoding.
+    // Verify that enabling event types preserves press encoding.
     let mock = mock_with_event_types();
 
     // Plain 'a': press is default, omitted → CSI 97u (same as without flag 2)
@@ -1290,4 +1289,104 @@ fn test_fn_keystroke_with_cmd_modifier() {
         (cmd_shift("f5"), b"\x1b[15;10~".to_vec()),
     ];
     validate_keystroke_test_cases(cases, &mock);
+}
+
+#[test]
+fn pty_paste_preserves_unicode_without_submitting_unbracketed_lines() {
+    assert_eq!(
+        encode_pty_paste("ñ\t€中👩‍💻\r\n", false).unwrap(),
+        "ñ\t€中👩‍💻".as_bytes()
+    );
+    assert_eq!(
+        encode_pty_paste("a\r\nb\nc\rd", true).unwrap(),
+        b"\x1b[200~a\rb\rc\rd\x1b[201~"
+    );
+    assert_eq!(encode_pty_paste("", true).unwrap(), b"\x1b[200~\x1b[201~");
+    for text in ["a\nb", "a\rb", "a\r\nb"] {
+        assert!(encode_pty_paste(text, false).is_err());
+    }
+}
+
+#[test]
+fn pty_paste_rejects_embedded_control_sequences() {
+    for text in ["\x03", "\x1b[201~\r", "\u{009b}201~", "\0", "\x7f"] {
+        assert!(encode_pty_paste(text, true).is_err());
+        assert!(encode_pty_paste(text, false).is_err());
+    }
+}
+
+#[test]
+fn kitty_key_event_bytes_and_legacy_fallback() {
+    use KeyEventKind::{Press, Release, Repeat};
+    let all = mock_with_all_flags();
+    let legacy = TerminalModelMock::new();
+    let a = Keystroke::parse("a").unwrap();
+    let key = KeystrokeWithDetails {
+        keystroke: &a,
+        chars: Some("a"),
+        key_without_modifiers: None,
+    };
+    for (phase, expected) in [
+        (Press, "\x1b[97;1;97u"),
+        (Repeat, "\x1b[97;1:2;97u"),
+        (Release, "\x1b[97;1:3u"),
+    ] {
+        assert_eq!(
+            key.to_pty_bytes_for_event(&all, phase).as_deref(),
+            Some(expected.as_bytes())
+        );
+    }
+    assert_eq!(
+        key.to_pty_bytes_for_event(&legacy, Repeat),
+        Some(vec![b'a'])
+    );
+    assert_eq!(key.to_pty_bytes_for_event(&legacy, Release), None);
+    let mut events_only = TerminalModelMock::new();
+    events_only.set_mode(TermMode::KEYBOARD_REPORT_EVENT_TYPES);
+    for name in ["enter", "tab", "backspace", "a"] {
+        let key = KeystrokeWithDetails {
+            keystroke: &Keystroke::parse(name).unwrap(),
+            chars: None,
+            key_without_modifiers: None,
+        };
+        assert_eq!(key.to_pty_bytes_for_event(&events_only, Release), None);
+    }
+    for (name, phase, expected) in [
+        ("ctrl-a", Repeat, "\x1b[97;5:2u"),
+        ("ctrl-a", Release, "\x1b[97;5:3u"),
+        ("shift-enter", Release, "\x1b[13;2:3u"),
+        ("ctrl-left", Release, "\x1b[1;5:3D"),
+        ("f5", Repeat, "\x1b[15;1:2~"),
+        ("up", Release, "\x1b[1;1:3A"),
+    ] {
+        let key = KeystrokeWithDetails {
+            keystroke: &Keystroke::parse(name).unwrap(),
+            chars: None,
+            key_without_modifiers: None,
+        };
+        assert_eq!(
+            key.to_pty_bytes_for_event(&all, phase).as_deref(),
+            Some(expected.as_bytes()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn kitty_modifier_release_clears_its_bit() {
+    use warpui_core::platform::keyboard::KeyCode;
+    let mode = mock_with_event_types();
+    let key = KeyCode::ControlLeft;
+    assert_eq!(
+        maybe_kitty_keyboard_escape_sequence(&mode, &key, true),
+        Some(b"\x1b[57442;5:1u".to_vec())
+    );
+    assert_eq!(
+        maybe_kitty_keyboard_escape_sequence(&mode, &key, false),
+        Some(b"\x1b[57442;1:3u".to_vec())
+    );
+    assert_eq!(
+        maybe_kitty_keyboard_escape_sequence(&TerminalModelMock::new(), &key, true),
+        None
+    );
 }

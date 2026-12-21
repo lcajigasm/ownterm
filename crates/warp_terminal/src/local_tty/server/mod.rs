@@ -172,7 +172,11 @@ impl TerminalServer {
 
             let program = std::env::current_exe()
                 .context("Failed to determine path to current executable")?;
-            let server = Command::new(program)
+            let mut command = Command::new(program);
+            for name in warp_core::child_environment::inherited_client_credentials() {
+                command.env_remove(name);
+            }
+            let server = command
                 .pre_exec(move || {
                     // Make sure the server file descriptor is at the index
                     // we expect.

@@ -38,7 +38,7 @@ use crate::model::image_map::{ImagePlacementData, ImageType, StoredImageMetadata
 use crate::model::index::{Point, VisibleRow};
 use crate::model::iterm_image::{ITermImage, ITermImageDimensionUnit};
 use crate::model::kitty::{
-    CursorMovementPolicy, KittyAction, KittyError, KittyResponse, StorageError,
+    CursorMovementPolicy, KittyAction, KittyError, KittyResponse, StorageError, fits_dimensions,
 };
 use crate::model::selection::ScrollDelta;
 use crate::model::{KeyboardModes, KeyboardModesApplyBehavior, ObfuscateSecrets};
@@ -720,7 +720,13 @@ impl ansi::Handler for GridHandler {
     }
 
     fn move_forward_tabs(&mut self, count: u16) {
-        log::trace!("[unimplemented] Moving forward {count} tabs")
+        let current = self.grid.cursor().point.col;
+        let columns = self.columns();
+        let target = (current.saturating_add(1)..columns)
+            .filter(|&col| self.ansi_handler_state.tabs[col])
+            .nth(usize::from(count.saturating_sub(1)))
+            .unwrap_or_else(|| columns.saturating_sub(1));
+        self.move_forward(target.saturating_sub(current));
     }
 
     fn save_cursor_position(&mut self) {
@@ -782,7 +788,7 @@ impl ansi::Handler for GridHandler {
                 for cell in &mut row[..] {
                     *cell = bg.into();
                 }
-                end_point.col = usize::MAX;
+                start_point.col = 0;
                 end_point.col = usize::MAX;
             }
         }
@@ -792,8 +798,6 @@ impl ansi::Handler for GridHandler {
             AbsolutePoint::from_point(end_point, self),
             vec![ImageType::ITerm],
         );
-
-        // TODO(alokedesai): Need to handle selection here.
     }
 
     fn clear_screen(&mut self, mode: ansi::ClearMode) {
@@ -1193,6 +1197,9 @@ impl ansi::Handler for GridHandler {
             .send_terminal_event(Event::ClipboardLoad(
                 clipboard_type,
                 Arc::new(move |text| {
+                    if text.len() > ansi::MAX_OSC52_TEXT_BYTES {
+                        return String::new();
+                    }
                     let base64 = base64::engine::general_purpose::STANDARD.encode(text);
                     format!("\x1b]52;{};{}{}", clipboard as char, base64, terminator)
                 }),
@@ -1245,6 +1252,10 @@ impl ansi::Handler for GridHandler {
 
         self.maybe_scan_dirty_cells_for_secrets();
 
+        if !self.images.is_empty() {
+            self.images
+                .evict_truncated_absolute_points(self.num_lines_truncated());
+        }
         if self.finished && self.num_lines_truncated() > 0 {
             // Occasionally upon finishing the grid there are truncated rows that we have
             // not yet accounted for.
@@ -1283,7 +1294,10 @@ impl ansi::Handler for GridHandler {
     }
 
     fn handle_completed_iterm_image(&mut self, image: ITermImage) {
-        if !FeatureFlag::ITermImages.is_enabled() {
+        if !FeatureFlag::ITermImages.is_enabled()
+            || self.ansi_handler_state.cell_width == 0
+            || self.ansi_handler_state.cell_height == 0
+        {
             return;
         }
 
@@ -1311,7 +1325,7 @@ impl ansi::Handler for GridHandler {
         if let Some((width, width_units)) = image.metadata.desired_width {
             desired_width_px = match width_units {
                 ITermImageDimensionUnit::Cell => {
-                    ((self.ansi_handler_state.cell_width as u32) * width) as f32
+                    self.ansi_handler_state.cell_width as f32 * width as f32
                 }
                 ITermImageDimensionUnit::Percent => {
                     (self.columns() as f32)
@@ -1326,7 +1340,7 @@ impl ansi::Handler for GridHandler {
         if let Some((height, height_units)) = image.metadata.desired_height {
             desired_height_px = match height_units {
                 ITermImageDimensionUnit::Cell => {
-                    ((self.ansi_handler_state.cell_height as u32) * height) as f32
+                    self.ansi_handler_state.cell_height as f32 * height as f32
                 }
                 ITermImageDimensionUnit::Percent => {
                     self.ansi_handler_state.pane_size.y() * (height as f32) * 0.01
@@ -1339,14 +1353,20 @@ impl ansi::Handler for GridHandler {
         // This logic ensures that when an image's size is calculated based on the current state of the terminal,
         // it will not be rendered partially off the right of the screen. At max, it will occupy the columns from the
         // cursor to the right edge.
-        let max_width = (self.columns() as u32 - self.cursor_point().col as u32)
-            * (self.ansi_handler_state.cell_width as u32);
+        let max_width = self
+            .columns()
+            .saturating_sub(self.cursor_point().col)
+            .saturating_mul(self.ansi_handler_state.cell_width);
+        if max_width == 0 {
+            return;
+        }
 
-        let desired_width_px = min(desired_width_px as u32, max_width);
+        let desired_width_px = min((desired_width_px as u32).max(1), max_width as u32);
 
-        let max_height = MAX_IMAGE_CELL_HEIGHT * self.ansi_handler_state.cell_height as u32;
+        let max_height =
+            MAX_IMAGE_CELL_HEIGHT.saturating_mul(self.ansi_handler_state.cell_height as u32);
 
-        let desired_height_px = min(desired_height_px as u32, max_height);
+        let desired_height_px = min((desired_height_px as u32).max(1), max_height);
 
         let (width_px, height_px) = resize_dimensions(
             image.metadata.image_size.x() as u32,
@@ -1360,6 +1380,9 @@ impl ansi::Handler for GridHandler {
             },
         );
 
+        if !fits_dimensions(width_px, height_px) {
+            return;
+        }
         let image_size = Vector2F::new(width_px as f32, height_px as f32);
 
         // Convert the visual dimension in pixels to cells. We want to round up if this doesn't perfectly fit within an amount of cells.
@@ -1393,9 +1416,12 @@ impl ansi::Handler for GridHandler {
                 image_protocol: ImageProtocol::ITerm,
             });
 
-        self.images.add_image_placement_data(
+        self.images.place(
             image_id,
             placement_id,
+            AbsolutePoint::from_point(self.cursor_point(), self),
+            ImageType::ITerm,
+            self.num_lines_truncated(),
             ImagePlacementData {
                 z_index: 0,
                 height_cells,
@@ -1403,16 +1429,8 @@ impl ansi::Handler for GridHandler {
             },
         );
 
-        self.images.place(
-            image_id,
-            placement_id,
-            AbsolutePoint::from_point(self.cursor_point(), self),
-            ImageType::ITerm,
-            self.num_lines_truncated(),
-        );
-
         // Create the whitespace to fit the image on.
-        for _ in 0..scroll_up_cells - 1 {
+        for _ in 1..scroll_up_cells {
             self.newline();
         }
 
@@ -1802,224 +1820,96 @@ impl GridHandler {
             return Err(KittyError::KittyFeatureDisabled);
         }
 
-        match action {
-            KittyAction::StoreOnly(action) => {
-                let metadata = match metadata.get(&action.image_id) {
-                    Some(StoredImageMetadata::Kitty(metadata)) => metadata,
-                    Some(_) | None => {
-                        return Err(StorageError::UnknownId {
-                            id: action.image_id,
-                        }
-                        .into());
-                    }
-                };
-
-                if metadata.image_size.x() == 0.0 || metadata.image_size.y() == 0.0 {
-                    return Ok(());
-                }
-
-                self.ansi_handler_state
-                    .event_proxy
-                    .send_terminal_event(Event::ImageReceived {
-                        image_id: action.image_id,
-                        image_data: action.image.data,
-                        image_protocol: ImageProtocol::Kitty,
-                    });
-            }
-            KittyAction::StoreAndDisplay(action) => {
-                let metadata = match metadata.get(&action.image_id) {
-                    Some(StoredImageMetadata::Kitty(metadata)) => metadata,
-                    Some(_) | None => {
-                        return Err(StorageError::UnknownId {
-                            id: action.image_id,
-                        }
-                        .into());
-                    }
-                };
-
-                if metadata.image_size.x() == 0.0 || metadata.image_size.y() == 0.0 {
-                    return Ok(());
-                }
-
-                if let Some(0) = action.placement_data.cols {
-                    return Ok(());
-                }
-
-                if let Some(0) = action.placement_data.rows {
-                    return Ok(());
-                }
-
-                let max_width =
-                    (self.columns() - self.cursor_point().col) * self.ansi_handler_state.cell_width;
-
-                let max_height =
-                    MAX_IMAGE_CELL_HEIGHT as usize * self.ansi_handler_state.cell_height;
-
-                let desired_dimensions = action.placement_data.get_desired_dimensions(
-                    metadata.image_size,
-                    self.ansi_handler_state.cell_height,
-                    self.ansi_handler_state.cell_width,
-                    max_width,
-                    max_height,
-                );
-
-                let (width_px, height_px) = resize_dimensions(
-                    metadata.image_size.x() as u32,
-                    metadata.image_size.y() as u32,
-                    desired_dimensions.x() as u32,
-                    desired_dimensions.y() as u32,
-                    FitType::Stretch,
-                );
-
-                let image_size = Vector2F::new(width_px as f32, height_px as f32);
-
-                // Convert the dimension in pixels to cells. We want to round up if this doesn't perfectly fit within an amount of cells.
-                let height_cells = (height_px as f32 / (self.ansi_handler_state.cell_height as f32))
-                    .ceil() as usize;
-                let width_cells =
-                    (width_px as f32 / (self.ansi_handler_state.cell_width as f32)).ceil() as usize;
-
-                self.ansi_handler_state
-                    .event_proxy
-                    .send_terminal_event(Event::ImageReceived {
-                        image_id: action.image_id,
-                        image_data: action.image.data,
-                        image_protocol: ImageProtocol::Kitty,
-                    });
-
-                self.images.add_image_placement_data(
-                    action.image_id,
-                    action.placement_id,
-                    ImagePlacementData {
-                        z_index: action.placement_data.z_index,
-                        height_cells,
-                        image_size,
-                    },
-                );
-
-                self.images.place(
-                    action.image_id,
-                    action.placement_id,
-                    AbsolutePoint::from_point(self.cursor_point(), self),
-                    ImageType::Kitty,
-                    self.num_lines_truncated(),
-                );
-
-                if !matches!(
-                    action.placement_data.cursor_movement_policy,
-                    CursorMovementPolicy::MoveCursor
-                ) {
-                    return Ok(());
-                }
-
-                // Create the whitespace to fit the image on.
-                for _ in 0..height_cells - 1 {
-                    self.newline();
-                }
-
-                let num_cols = self.columns();
-
-                // Move the cursor to the same row but after the image.
-                self.move_cursor_forward(|cursor| {
-                    if cursor.point.col + width_cells < num_cols {
-                        cursor.point.col += width_cells;
-                    } else {
-                        cursor.input_needs_wrap = true;
-                    }
+        let (image_id, image_data, placement) = match action {
+            KittyAction::StoreOnly(action) => (action.image_id, Some(action.image.data), None),
+            KittyAction::StoreAndDisplay(action) => (
+                action.image_id,
+                Some(action.image.data),
+                Some((action.placement_id, action.placement_data)),
+            ),
+            KittyAction::DisplayStoredImage(action) => (
+                action.image_id,
+                None,
+                Some((action.placement_id, action.placement_data)),
+            ),
+            KittyAction::QuerySupport(_) | KittyAction::Delete { .. } => return Ok(()),
+        };
+        let Some(StoredImageMetadata::Kitty(metadata)) = metadata.get(&image_id) else {
+            return Err(StorageError::UnknownId { id: image_id }.into());
+        };
+        if metadata.image_size.x() <= 0.0 || metadata.image_size.y() <= 0.0 {
+            return Ok(());
+        }
+        if placement
+            .as_ref()
+            .is_some_and(|(_, p)| p.cols == Some(0) || p.rows == Some(0))
+        {
+            return Ok(());
+        }
+        if let Some(image_data) = image_data {
+            self.ansi_handler_state
+                .event_proxy
+                .send_terminal_event(Event::ImageReceived {
+                    image_id,
+                    image_data,
+                    image_protocol: ImageProtocol::Kitty,
                 });
+        }
+        let Some((placement_id, placement)) = placement else {
+            return Ok(());
+        };
+        let cell_width = self.ansi_handler_state.cell_width;
+        let cell_height = self.ansi_handler_state.cell_height;
+        let available_cols = self.columns().saturating_sub(self.cursor_point().col);
+        if available_cols == 0 || cell_width == 0 || cell_height == 0 {
+            return Ok(());
+        }
+
+        let dimensions = placement.get_desired_dimensions(
+            metadata.image_size,
+            cell_height,
+            cell_width,
+            available_cols.saturating_mul(cell_width),
+            (MAX_IMAGE_CELL_HEIGHT as usize).saturating_mul(cell_height),
+        );
+        // Fitting an extreme aspect ratio into one cell can leave the other axis below one pixel.
+        let width_px = (dimensions.x() as u32).max(1);
+        let height_px = (dimensions.y() as u32).max(1);
+        if !fits_dimensions(width_px, height_px) {
+            return Ok(());
+        }
+        let height_cells = (height_px as usize)
+            .div_ceil(cell_height)
+            .min(MAX_IMAGE_CELL_HEIGHT as usize);
+        let width_cells = (width_px as usize).div_ceil(cell_width);
+        self.images.place(
+            image_id,
+            placement_id,
+            AbsolutePoint::from_point(self.cursor_point(), self),
+            ImageType::Kitty,
+            self.num_lines_truncated(),
+            ImagePlacementData {
+                z_index: placement.z_index,
+                height_cells,
+                image_size: Vector2F::new(width_px as f32, height_px as f32),
+            },
+        );
+
+        if matches!(
+            placement.cursor_movement_policy,
+            CursorMovementPolicy::MoveCursor
+        ) {
+            for _ in 1..height_cells {
+                self.newline();
             }
-            KittyAction::DisplayStoredImage(action) => {
-                let metadata = match metadata.get(&action.image_id) {
-                    Some(StoredImageMetadata::Kitty(metadata)) => metadata,
-                    Some(_) | None => {
-                        return Err(StorageError::UnknownId {
-                            id: action.image_id,
-                        }
-                        .into());
-                    }
-                };
-
-                if let Some(0) = action.placement_data.cols {
-                    return Ok(());
+            let columns = self.columns();
+            self.move_cursor_forward(|cursor| {
+                if width_cells < columns.saturating_sub(cursor.point.col) {
+                    cursor.point.col += width_cells;
+                } else {
+                    cursor.input_needs_wrap = true;
                 }
-
-                if let Some(0) = action.placement_data.rows {
-                    return Ok(());
-                }
-
-                let max_width =
-                    (self.columns() - self.cursor_point().col) * self.ansi_handler_state.cell_width;
-
-                let max_height =
-                    MAX_IMAGE_CELL_HEIGHT as usize * self.ansi_handler_state.cell_height;
-
-                let desired_dimensions = action.placement_data.get_desired_dimensions(
-                    metadata.image_size,
-                    self.ansi_handler_state.cell_height,
-                    self.ansi_handler_state.cell_width,
-                    max_width,
-                    max_height,
-                );
-
-                let (width_px, height_px) = resize_dimensions(
-                    metadata.image_size.x() as u32,
-                    metadata.image_size.y() as u32,
-                    desired_dimensions.x() as u32,
-                    desired_dimensions.y() as u32,
-                    FitType::Stretch,
-                );
-
-                let image_size = Vector2F::new(width_px as f32, height_px as f32);
-
-                // Convert the dimension in pixels to cells. We want to round up if this doesn't perfectly fit within an amount of cells.
-                let height_cells = (height_px as f32 / (self.ansi_handler_state.cell_height as f32))
-                    .ceil() as usize;
-                let width_cells =
-                    (width_px as f32 / (self.ansi_handler_state.cell_width as f32)).ceil() as usize;
-
-                self.images.add_image_placement_data(
-                    action.image_id,
-                    action.placement_id,
-                    ImagePlacementData {
-                        z_index: action.placement_data.z_index,
-                        height_cells,
-                        image_size,
-                    },
-                );
-
-                self.images.place(
-                    action.image_id,
-                    action.placement_id,
-                    AbsolutePoint::from_point(self.cursor_point(), self),
-                    ImageType::Kitty,
-                    self.num_lines_truncated(),
-                );
-
-                if !matches!(
-                    action.placement_data.cursor_movement_policy,
-                    CursorMovementPolicy::MoveCursor
-                ) {
-                    return Ok(());
-                }
-
-                // Create the whitespace to fit the image on.
-                for _ in 0..height_cells - 1 {
-                    self.newline();
-                }
-
-                let num_cols = self.columns();
-
-                // Move the cursor to the same row but after the image.
-                self.move_cursor_forward(|cursor| {
-                    if cursor.point.col + width_cells < num_cols {
-                        cursor.point.col += width_cells;
-                    } else {
-                        cursor.input_needs_wrap = true;
-                    }
-                });
-            }
-            KittyAction::QuerySupport(_) => {}
-            KittyAction::Delete { .. } => {}
+            });
         }
 
         Ok(())

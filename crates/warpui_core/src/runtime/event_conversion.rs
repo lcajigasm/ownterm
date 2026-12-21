@@ -104,25 +104,26 @@ fn key_event_to_tui_event(event: KeyEvent) -> Option<TuiEvent> {
         };
         return Some(TuiEvent::ModifierKeyChanged { key_code, state });
     }
+    let keystroke = Keystroke {
+        ctrl: event.modifiers.contains(KeyModifiers::CONTROL),
+        alt: event.modifiers.contains(KeyModifiers::ALT),
+        shift: event.modifiers.contains(KeyModifiers::SHIFT),
+        cmd: event.modifiers.contains(KeyModifiers::SUPER),
+        meta: event.modifiers.contains(KeyModifiers::META),
+        key: key_name(event.code, event.modifiers)?,
+    };
+    let details = KeyEventDetails {
+        is_repeat: event.kind == KeyEventKind::Repeat,
+        key_without_modifiers: key_without_modifiers(event.code),
+        ..Default::default()
+    };
     if event.kind == KeyEventKind::Release {
-        return None;
+        return Some(TuiEvent::KeyUp { keystroke, details });
     }
-    let key = key_name(event.code, event.modifiers)?;
-
     Some(TuiEvent::KeyDown {
-        keystroke: Keystroke {
-            ctrl: event.modifiers.contains(KeyModifiers::CONTROL),
-            alt: event.modifiers.contains(KeyModifiers::ALT),
-            shift: event.modifiers.contains(KeyModifiers::SHIFT),
-            cmd: event.modifiers.contains(KeyModifiers::SUPER),
-            meta: event.modifiers.contains(KeyModifiers::META),
-            key,
-        },
+        keystroke,
+        details,
         chars: produced_chars(event, cfg!(windows)),
-        details: KeyEventDetails {
-            key_without_modifiers: key_without_modifiers(event.code),
-            ..Default::default()
-        },
         is_composing: false,
     })
 }

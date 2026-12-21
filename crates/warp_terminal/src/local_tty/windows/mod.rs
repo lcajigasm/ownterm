@@ -6,7 +6,7 @@ mod proc_thread_attribute_list;
 
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::FromRawHandle as _;
+use std::os::windows::io::{FromRawHandle as _, IntoRawHandle as _};
 use std::path::PathBuf;
 
 use anyhow::Context as _;
@@ -59,11 +59,21 @@ struct ShareableHandle(pub HANDLE);
 unsafe impl Send for ShareableHandle {}
 unsafe impl Sync for ShareableHandle {}
 
+struct PseudoConsole {
+    handle: HPCON,
+    api: ConptyApi,
+}
+
+impl Drop for PseudoConsole {
+    fn drop(&mut self) {
+        unsafe { self.api.close(self.handle) };
+    }
+}
+
 pub(super) struct PtySpawnResult {
-    pub pty_handle: HPCON,
-    pub pipe: mio::windows::NamedPipe,
-    pub conpty_api: ConptyApi,
     child_exit_watcher: ChildExitWatcher,
+    pipe: mio::windows::NamedPipe,
+    console: PseudoConsole,
 }
 
 pub struct PseudoConsoleChild {
@@ -100,10 +110,12 @@ impl PseudoConsoleChild {
             return Ok(());
         }
 
-        unsafe {
-            TerminateProcess(self.process_info.hProcess, 1)
-                .map_err(anyhow::Error::from)
-                .with_context(|| format!("Failed to terminate PTY root process {}", self.id()))?;
+        if let Err(error) = unsafe { TerminateProcess(self.process_info.hProcess, 1) } {
+            if self.is_terminated() {
+                return Ok(());
+            }
+            return Err(anyhow::Error::from(error))
+                .with_context(|| format!("Failed to terminate PTY root process {}", self.id()));
         }
 
         match unsafe { WaitForSingleObject(self.process_info.hProcess, Self::TERMINATE_WAIT_MS) } {
@@ -165,7 +177,19 @@ pub(super) fn spawn(
     options: PtyOptions,
     event_loop_tx: mio_channel::Sender<writeable_pty::Message>,
 ) -> Result<PtySpawnInfo, PtySpawnError> {
-    let conpty_api = unsafe { ConptyApi::load() }?;
+    spawn_with_api(options, event_loop_tx, unsafe { ConptyApi::load() }?)
+}
+
+fn spawn_with_api(
+    mut options: PtyOptions,
+    event_loop_tx: mio_channel::Sender<writeable_pty::Message>,
+    conpty_api: ConptyApi,
+) -> Result<PtySpawnInfo, PtySpawnError> {
+    options.start_dir = options.start_dir.filter(|path| path.is_dir()).or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+    });
     let environment_block = get_shell_environment_variables(&options);
 
     let PtyOptions {
@@ -183,8 +207,12 @@ pub(super) fn spawn(
         Err(err) => return Err(PtySpawnError::CreatePseudoConsoleFailed(err)),
     };
 
-    // Tell the pseudoconsole that it is already visible.
-    let _ = unsafe { conpty_api.show_hide(pty_handle, true) };
+    let console = PseudoConsole {
+        handle: pty_handle,
+        api: conpty_api,
+    };
+    let pipe = unsafe { mio::windows::NamedPipe::from_raw_handle(server.into_raw_handle()) };
+    let _ = unsafe { console.api.show_hide(pty_handle, true) };
 
     // Spawn the child process, and tell it to communicate via the pseudoconsole.
     // The default zeros the memory.
@@ -222,18 +250,15 @@ pub(super) fn spawn(
 
     let start_directory = options
         .start_dir
-        .filter(|start_dir| start_dir.is_dir())
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(PathBuf::from)
-                .filter(|path| path.is_dir())
-        })
         .map(|path| HSTRING::from(path.as_os_str()));
+    // CreateProcessW may modify its command-line buffer. HSTRING storage is immutable.
+    let mut command_line = shell_command.to_vec();
+    command_line.push(0);
 
     unsafe {
         CreateProcessW(
             PCWSTR::null(), /* lpApplicationName */
-            Some(PWSTR::from_raw(shell_command.as_ptr().cast_mut())),
+            Some(PWSTR::from_raw(command_line.as_mut_ptr())),
             None,  /* lpProcessAttributes */
             None,  /* lpThreadAttributes */
             false, /* bInheritHandles */
@@ -255,19 +280,22 @@ pub(super) fn spawn(
         })?;
     }
 
-    let _ = unsafe { conpty_api.release(pty_handle) };
-
-    let pipe = unsafe { mio::windows::NamedPipe::from_raw_handle(server.0 as *mut _) };
-    let child_exit_watcher = ChildExitWatcher::new(process_information.hProcess, event_loop_tx)
-        .map_err(PtySpawnError::ChildExitWatcherFailed)?;
-    let child = PseudoConsoleChild {
+    let mut child = PseudoConsoleChild {
         process_info: process_information,
     };
+    let _ = unsafe { console.api.release(pty_handle) };
+    let child_exit_watcher = match ChildExitWatcher::new(child.process_info.hProcess, event_loop_tx)
+    {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            let _ = child.kill();
+            return Err(PtySpawnError::ChildExitWatcherFailed(error));
+        }
+    };
     let result = PtySpawnResult {
-        pty_handle,
-        pipe,
-        conpty_api,
         child_exit_watcher,
+        pipe,
+        console,
     };
     Ok(PtySpawnInfo { result, child })
 }
@@ -308,6 +336,16 @@ fn shell_command(shell_starter: &DirectShellStarter) -> Result<HSTRING, Encoding
         "Starting direct shell process: {:?}",
         shell_starter.logical_shell_path()
     );
+    if shell_starter
+        .logical_shell_path()
+        .as_os_str()
+        .encode_wide()
+        .any(|c| c == 0)
+    {
+        return Err(EncodingError::InvalidArgumentEncoding {
+            arg: shell_starter.logical_shell_path().as_os_str().to_owned(),
+        });
+    }
     append_quoted(
         shell_starter.logical_shell_path().as_os_str(),
         &mut encoded_shell_command,
@@ -374,12 +412,9 @@ fn append_quoted(arg: &OsStr, cmdline: &mut Vec<u16>) {
 pub struct Pty {
     child_exit_watcher: ChildExitWatcher,
     handle: Box<dyn PtyHandle>,
-    /// An arbitrary type on Windows used to interact with the psuedoconsole.
-    pty_handle: HPCON,
     pipe: mio::windows::NamedPipe,
     token: mio::Token,
-    conpty_api: ConptyApi,
-    pty_closed: bool,
+    console: Option<PseudoConsole>,
 }
 
 impl Pty {
@@ -394,29 +429,19 @@ impl Pty {
             .update(ctx, |pty_spawner, ctx| {
                 pty_spawner.spawn_pty(options, hooks, event_loop_tx, ctx)
             })
-            .map(
-                |(
-                    PtySpawnResult {
-                        pty_handle,
-                        pipe,
-                        conpty_api,
-                        child_exit_watcher,
-                    },
-                    handle,
-                )| {
-                    let mut pty = Self {
-                        child_exit_watcher,
-                        handle,
-                        pty_handle,
-                        pipe,
-                        token: PTY_TOKEN,
-                        conpty_api,
-                        pty_closed: false,
-                    };
-                    pty.on_resize(&size);
-                    pty
-                },
-            )
+            .map(|(result, handle)| Self::attach(result, handle, &size))
+    }
+
+    fn attach(result: PtySpawnResult, handle: Box<dyn PtyHandle>, size: &SizeInfo) -> Self {
+        let mut pty = Self {
+            child_exit_watcher: result.child_exit_watcher,
+            handle,
+            pipe: result.pipe,
+            token: PTY_TOKEN,
+            console: Some(result.console),
+        };
+        pty.on_resize(size);
+        pty
     }
 
     pub fn get_pid(&self) -> u32 {
@@ -429,27 +454,13 @@ impl Pty {
     /// process still attached to it. Idempotent so that it can run in both [`EventedPty::kill`] and
     /// `Drop`.
     fn close_pseudoconsole(&mut self) {
-        use std::io::Read as _;
-
-        if self.pty_closed {
+        let Some(console) = self.console.take() else {
             return;
-        }
-        self.pty_closed = true;
-
-        unsafe {
-            self.conpty_api.close(self.pty_handle);
-        }
-
-        // Drain all data in the pipe.
-        let mut buffer = [0; 1000];
-        while let Ok(num_byes_read) = self.pipe.read(&mut buffer) {
-            if num_byes_read == 0 {
-                break;
-            }
-        }
-
-        // Finally, disconnect from the console host, which will ultimately get it to terminate.
+        };
+        // The event loop has already stopped reading. Disconnect before closing the console
+        // so the host cannot deadlock on a full output buffer during panel shutdown.
         let _ = self.pipe.disconnect();
+        drop(console);
     }
 }
 
@@ -509,9 +520,13 @@ impl EventedPty for Pty {
     }
 
     fn on_resize(&mut self, size: &crate::SizeInfo) {
+        let Some(console) = &self.console else {
+            return;
+        };
         report_if_error!(unsafe {
-            self.conpty_api
-                .resize(self.pty_handle, size.to_coord())
+            console
+                .api
+                .resize(console.handle, size.to_coord())
                 .context("Failed to resize pseudoconsole")
         });
     }
@@ -527,3 +542,7 @@ impl Drop for Pty {
         self.close_pseudoconsole();
     }
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

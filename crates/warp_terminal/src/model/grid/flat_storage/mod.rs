@@ -123,13 +123,26 @@ impl FlatStorage {
     /// `push_rows_without_truncation` to ensure that we end up in a state
     /// where the maximum row limit is applied.
     pub fn apply_max_rows(&mut self) {
-        if let Some(num_excess_rows) = self
-            .index
-            .len()
-            .checked_sub(self.max_rows.unwrap_or(usize::MAX))
-        {
-            self.truncate_rows_front(num_excess_rows);
+        if let Some(limit) = self.max_rows {
+            self.apply_history_limits(limit, 32 * 1024 * 1024);
         }
+    }
+
+    fn apply_history_limits(&mut self, max_rows: usize, max_bytes: usize) {
+        let mut drop_rows = self.index.len().saturating_sub(max_rows);
+        // Offsets keep advancing after front truncation. Compare against a moving cutoff
+        // and discard whole rows so graphemes and their style runs stay aligned.
+        let cutoff = self.content.end_offset().saturating_sub(max_bytes);
+        if cutoff > 0 {
+            while self
+                .index
+                .content_range_for_row(drop_rows)
+                .is_some_and(|range| range.start.as_usize() < cutoff)
+            {
+                drop_rows += 1;
+            }
+        }
+        self.truncate_rows_front(drop_rows);
     }
 
     /// Pops the last `count` rows off of storage and returns them.
@@ -342,15 +355,18 @@ impl FlatStorage {
         self.get_size()
     }
 
-    /// Returns the content [`ByteOffset`] for the given point.
+    /// Returns the content [`CellOffset`] for the given point.
     ///
     /// Returns an error if the point is outside the bounds of the structure or
     /// points at an empty cell after the end of a hard-wrapped line.
     pub fn content_offset_at_point(
         &self,
         point: Point,
-    ) -> Result<ByteOffset, index::ContentOffsetToPointError> {
-        self.index.content_offset_at_point(point)
+    ) -> Result<CellOffset, index::ContentOffsetToPointError> {
+        Ok(CellOffset {
+            byte: self.index.content_offset_at_point(point)?,
+            trailing: self.cell_type(point.row, point.col) == Some(CellType::WideCharSpacer),
+        })
     }
 
     /// Returns the grid [`Point`] where the content at a given offset is
@@ -362,9 +378,13 @@ impl FlatStorage {
     ///    particular cell, such as a newline character.
     pub fn content_offset_to_point(
         &self,
-        offset: ByteOffset,
+        offset: CellOffset,
     ) -> Result<Point, index::PointFromContentOffsetError> {
-        self.index.content_offset_to_point(offset)
+        let mut point = self.index.content_offset_to_point(offset.byte)?;
+        if offset.trailing && self.cell_type(point.row, point.col) == Some(CellType::WideChar) {
+            point.col += 1;
+        }
+        Ok(point)
     }
 
     /// Returns the type of the cell at (row, col).
@@ -377,6 +397,13 @@ impl FlatStorage {
             .get_entry(row)
             .is_some_and(|entry| !entry.has_trailing_newline)
     }
+}
+
+/// A wide glyph occupies two cells at one UTF-8 byte offset. Preserve the cursor's side on reflow.
+#[derive(Debug, Copy, Clone)]
+pub struct CellOffset {
+    byte: ByteOffset,
+    trailing: bool,
 }
 
 /// Information about the end-of-prompt marker.

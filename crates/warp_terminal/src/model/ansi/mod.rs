@@ -14,7 +14,6 @@ pub mod control_sequence_parameters;
 mod dcs_hooks;
 mod handler;
 
-use std::fmt::Write;
 use std::time::Duration;
 use std::{io, str};
 
@@ -137,6 +136,57 @@ fn parse_legacy_color(color: &[u8]) -> Option<ColorU> {
     ))
 }
 
+const MAX_CWD_BYTES: usize = 16 * 1024;
+const MAX_HYPERLINK_METADATA_BYTES: usize = 4096;
+const MAX_TITLE_BYTES: usize = 4096;
+const MAX_OSC52_ENCODED_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_OSC52_TEXT_BYTES: usize = MAX_OSC52_ENCODED_BYTES / 4 * 3;
+
+fn unsafe_display_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Filter terminal-controlled links before storage and again at activation. The UI also
+/// validates URL syntax before dispatching to the operating system.
+pub fn terminal_link_is_allowed(uri: &str, local: bool) -> bool {
+    if uri.len() > MAX_URI_BYTES
+        || uri.contains(['\\', ' '])
+        || uri.chars().any(unsafe_display_char)
+    {
+        return false;
+    }
+    let Some((scheme, target)) = uri.split_once(':') else {
+        return false;
+    };
+    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
+        return target.strip_prefix("//").is_some_and(|rest| {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            !authority.is_empty() && !authority.contains('@')
+        });
+    }
+    if !local {
+        return false;
+    }
+    let Some(decoded) = percent_decode_utf8(target) else {
+        return false;
+    };
+    if decoded.chars().any(unsafe_display_char) || decoded.contains('\\') {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("mailto") {
+        return !decoded.is_empty() && !decoded.starts_with("//");
+    }
+    if scheme.eq_ignore_ascii_case("file") {
+        let Some((host, path)) = decoded.strip_prefix("//").and_then(|s| s.split_once('/')) else {
+            return false;
+        };
+        return (host.is_empty() || host.eq_ignore_ascii_case("localhost"))
+            && !path.starts_with('/');
+    }
+    false
+}
+
 /// Parse the payload of an OSC 7 sequence (`file://<host>/<percent-encoded-path>`).
 ///
 /// Returns the decoded absolute path only when the host portion explicitly
@@ -153,11 +203,14 @@ fn parse_osc_7_cwd(payload: &[u8]) -> Option<String> {
     let encoded_path = &after_scheme[path_start..];
 
     if !osc_7_host_is_local(host) {
-        debug!("Ignoring OSC 7 from non-local host {host:?}");
+        debug!("Ignoring OSC 7 from non-local host");
         return None;
     }
 
     let decoded = percent_decode_utf8(encoded_path)?;
+    if decoded.chars().any(unsafe_display_char) {
+        return None;
+    }
 
     #[cfg(windows)]
     let decoded = warp_util::path::file_uri_drive_path_to_windows(&decoded).into_owned();
@@ -210,21 +263,81 @@ fn parse_number(input: &[u8]) -> Option<u8> {
     let mut num: u8 = 0;
     for c in input {
         let c = *c as char;
-        if let Some(digit) = c.to_digit(10) {
-            num = num
-                .checked_mul(10)
-                .and_then(|v| v.checked_add(digit as u8))?
-        } else {
-            return None;
-        }
+        let digit = c.to_digit(10)? as u8;
+        num = num.checked_mul(10)?.checked_add(digit)?;
     }
     Some(num)
 }
 
+const MAX_CONTROL_BYTES: usize = 8 * 1024 * 1024;
+
+/// VTE stores OSC in a growable buffer before dispatch. Stop feeding it after the limit and
+/// discard the rest through the terminator so rejected payloads never become ordinary input.
+#[derive(Default)]
+enum OscBudget {
+    #[default]
+    Ground,
+    Escape,
+    Receiving(usize),
+    Discard,
+}
+
+impl OscBudget {
+    fn accepts(&mut self, byte: u8, parser: &mut VteParser, handler: &mut impl Handler) -> bool {
+        match (&mut *self, byte) {
+            (_, 0x1b) => *self = Self::Escape,
+            (_, 0x18 | 0x1a) => *self = Self::Ground,
+            (Self::Ground, _) => {}
+            (Self::Escape, b']') => *self = Self::Receiving(0),
+            (Self::Escape, 0x20..=0x7e) => *self = Self::Ground,
+            (Self::Escape, _) => {}
+            (Self::Receiving(_), 7) => *self = Self::Ground,
+            (Self::Receiving(size), _) if *size < MAX_CONTROL_BYTES => *size += 1,
+            (Self::Receiving(_), _) => {
+                *parser = VteParser::new();
+                handler.set_hyperlink(None);
+                *self = Self::Discard;
+                return false;
+            }
+            (Self::Discard, byte) => {
+                if byte == 7 {
+                    *self = Self::Ground;
+                }
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Debug, Default)]
+struct ControlPayload {
+    bytes: Vec<u8>,
+    discarded: bool,
+}
+
+impl ControlPayload {
+    fn push(&mut self, byte: u8) {
+        if self.discarded {
+            return;
+        }
+        if self.bytes.len() == MAX_CONTROL_BYTES {
+            self.discarded = true;
+            self.bytes = Vec::new();
+        } else {
+            self.bytes.push(byte);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.discarded = false;
+    }
+}
+
 #[derive(Debug, Default)]
 struct DcsData {
-    data: Vec<u8>,
-    intermediates: Vec<u8>,
+    data: ControlPayload,
     final_char: char,
 }
 
@@ -233,10 +346,12 @@ impl DcsData {
         self.data.push(byte);
     }
 
-    pub fn on_hook(&mut self, intermediates: &[u8], final_char: char) {
-        self.intermediates = Vec::from(intermediates);
+    pub fn on_hook(&mut self, final_char: char) {
         self.final_char = final_char;
         self.data.clear();
+        // Unsupported graphics (including Sixel) can carry megabytes of pixel data.
+        self.data.discarded =
+            !matches!(final_char, HEX_ENCODED_JSON_MARKER | UNENCODED_JSON_MARKER);
     }
 }
 
@@ -361,7 +476,7 @@ impl<'a> ProcessorInput<'a> {
 struct ProcessorState {
     preceding_char: Option<char>,
     dcs_data: DcsData,
-    apc_data: Vec<u8>,
+    apc_data: ControlPayload,
     sync_output: SyncOutputState,
 }
 
@@ -369,6 +484,7 @@ struct ProcessorState {
 pub struct Processor {
     state: ProcessorState,
     parser: VteParser,
+    osc: OscBudget,
 }
 
 impl Default for Processor {
@@ -377,10 +493,11 @@ impl Default for Processor {
             state: ProcessorState {
                 preceding_char: None,
                 dcs_data: DcsData::default(),
-                apc_data: vec![],
+                apc_data: ControlPayload::default(),
                 sync_output: SyncOutputState::Inactive,
             },
             parser: VteParser::new(),
+            osc: OscBudget::default(),
         }
     }
 }
@@ -423,7 +540,7 @@ impl Processor {
             let mut remaining_bytes_index = bytes.len();
             for (idx, byte) in bytes.iter().enumerate() {
                 let was_sync_output = self.state.sync_output.is_active();
-                self.parse_byte(handler, writer, *byte);
+                self.parse_byte(handler, writer, *byte, input.is_synchronized_output_frame);
                 let is_sync_output = self.state.sync_output.is_active();
 
                 if was_sync_output != is_sync_output {
@@ -441,7 +558,7 @@ impl Processor {
     }
 
     /// Parses an individual byte.
-    fn parse_byte<H, W>(&mut self, handler: &mut H, writer: &mut W, byte: u8)
+    fn parse_byte<H, W>(&mut self, handler: &mut H, writer: &mut W, byte: u8, flushing_frame: bool)
     where
         H: Handler,
         W: io::Write,
@@ -454,8 +571,15 @@ impl Processor {
             // improve performance: while the performer ctor is cheap, there is still a non-zero cost
             // that adds up if we do this per-byte. Implementing this is a challenge due to the fact
             // that the performer requires a mutable reference to [`ProcessorState`].
-            let mut performer = Performer::new(&mut self.state, handler, writer);
-            self.parser.advance(&mut performer, byte);
+            if self.osc.accepts(byte, &mut self.parser, handler) {
+                let mut performer = Performer {
+                    state: &mut self.state,
+                    handler,
+                    writer,
+                    flushing_frame,
+                };
+                self.parser.advance(&mut performer, byte);
+            }
             return;
         };
 
@@ -535,23 +659,10 @@ struct Performer<'a, H: Handler, W: io::Write> {
     state: &'a mut ProcessorState,
     handler: &'a mut H,
     writer: &'a mut W,
+    flushing_frame: bool,
 }
 
 impl<'a, H: Handler + 'a, W: io::Write> Performer<'a, H, W> {
-    /// Create a performer.
-    #[inline]
-    pub fn new<'b>(
-        state: &'b mut ProcessorState,
-        handler: &'b mut H,
-        writer: &'b mut W,
-    ) -> Performer<'b, H, W> {
-        Performer {
-            state,
-            handler,
-            writer,
-        }
-    }
-
     /// Validates that a hook's session_id is recognized. Returns `true` if the
     /// hook should be processed, `false` if it should be rejected.
     fn validate_hook_session_id(&mut self, hook: &DProtoHook) -> bool {
@@ -759,8 +870,8 @@ where
     }
 
     #[inline]
-    fn hook(&mut self, _params: &Params, intermediates: &[u8], _ignore: bool, c: char) {
-        self.state.dcs_data.on_hook(intermediates, c);
+    fn hook(&mut self, _params: &Params, _intermediates: &[u8], _ignore: bool, c: char) {
+        self.state.dcs_data.on_hook(c);
     }
 
     #[inline]
@@ -770,9 +881,12 @@ where
 
     #[inline]
     fn unhook(&mut self) {
+        if self.state.dcs_data.data.discarded {
+            return;
+        }
         match self.state.dcs_data.final_char {
             HEX_ENCODED_JSON_MARKER => {
-                let dcs_data_str = String::from_utf8_lossy(&self.state.dcs_data.data);
+                let dcs_data_str = String::from_utf8_lossy(&self.state.dcs_data.data.bytes);
                 safe_debug!(
                     safe: ("Received DCS string"),
                     full: ("Received DCS string with JSON payload: {:?}", dcs_data_str)
@@ -781,7 +895,7 @@ where
                 self.handle_decoded_data(decoded_data);
             }
             UNENCODED_JSON_MARKER => {
-                let dcs_data_str = String::from_utf8_lossy(&self.state.dcs_data.data);
+                let dcs_data_str = String::from_utf8_lossy(&self.state.dcs_data.data.bytes);
                 let hook = serde_json::from_str::<DProtoHook>(&dcs_data_str);
                 self.handle_unencoded_hook(hook)
             }
@@ -795,42 +909,36 @@ where
         let writer = &mut self.writer;
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
-        fn format_params(params: &[&[u8]]) -> String {
-            let mut buf = String::new();
-            for items in params {
-                buf.push('[');
-                for item in *items {
-                    let _ = write!(buf, "{}", *item as char);
-                }
-                buf.push_str("],");
-            }
-            buf
-        }
-
         fn unhandled(params: &[&[u8]]) {
-            debug!(
-                "[unhandled osc_dispatch]: [{}] at line {}",
-                format_params(params),
-                line!()
-            );
+            debug!("Unhandled OSC with {} parameters", params.len());
         }
 
         if params.is_empty() || params[0].is_empty() {
             return;
         }
 
+        let payload_len = || {
+            params[1..].iter().map(|field| field.len()).sum::<usize>()
+                + params.len().saturating_sub(2)
+        };
         match params[0] {
             // Note that we're currently interpreting the TITLE event as a
             // tab title instead of a window title.
             b"0" | b"2" => {
                 if params.len() >= 2 {
-                    let title = params[1..]
-                        .iter()
-                        .flat_map(|x| str::from_utf8(x))
-                        .collect::<Vec<&str>>()
-                        .join(";")
+                    if !self.handler.allows_local_osc() || payload_len() > MAX_TITLE_BYTES {
+                        return;
+                    }
+                    let payload = params[1..].join(&b';');
+                    let Ok(title) = str::from_utf8(&payload) else {
+                        return;
+                    };
+                    let title = title
                         .trim()
-                        .to_owned();
+                        .chars()
+                        .filter(|c| !unsafe_display_char(*c))
+                        .take(512)
+                        .collect();
                     self.handler.set_title(Some(title));
                     return;
                 }
@@ -844,7 +952,10 @@ where
             // cycle, so the tab CWD/git-branch display can update mid-command.
             // Reference: https://wezterm.org/shell-integration.html#osc-7-escape-sequence-to-set-the-working-directory
             b"7" => {
-                if params.len() >= 2 {
+                if self.handler.allows_local_osc()
+                    && params.len() >= 2
+                    && payload_len() <= MAX_CWD_BYTES
+                {
                     // OSC parameters are split on `;`, but URI paths can
                     // contain unescaped semicolons. Rejoin params[1..] before
                     // decoding so we don't silently truncate the payload
@@ -878,8 +989,20 @@ where
             // hyperlink.
             // Reference: https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
             b"8" if FeatureFlag::OscHyperlinks.is_enabled() => {
+                if params
+                    .get(1)
+                    .is_some_and(|field| field.len() > MAX_HYPERLINK_METADATA_BYTES)
+                {
+                    self.handler.set_hyperlink(None);
+                    return;
+                }
                 match Hyperlink::parse_osc_params(&params[1..]) {
-                    Ok(hyperlink) => self.handler.set_hyperlink(hyperlink),
+                    Ok(hyperlink) => {
+                        let allowed = hyperlink.filter(|link| {
+                            terminal_link_is_allowed(&link.uri, self.handler.allows_local_osc())
+                        });
+                        self.handler.set_hyperlink(allowed);
+                    }
                     // A malformed, non-UTF-8, or over-length sequence closes any
                     // active hyperlink so later unrelated output can't inherit a
                     // stale URI.
@@ -978,14 +1101,20 @@ where
 
             // Set clipboard.
             b"52" => {
-                if params.len() < 3 {
+                if !self.handler.allows_local_osc()
+                    || params.len() != 3
+                    || !matches!(params[1], b"" | b"c" | b"p" | b"s")
+                {
                     return unhandled(params);
                 }
 
                 let clipboard = params[1].first().unwrap_or(&b'c');
                 match params[2] {
                     b"?" => self.handler.clipboard_load(*clipboard, terminator),
-                    base64 => self.handler.clipboard_store(*clipboard, base64),
+                    base64 if base64.len() <= MAX_OSC52_ENCODED_BYTES => {
+                        self.handler.clipboard_store(*clipboard, base64)
+                    }
+                    _ => {}
                 }
             }
 
@@ -1275,7 +1404,7 @@ where
             b"781378" => {
                 report_error!(
                     "Received unexpected OSC identifier (781378)",
-                    extra: { "parameters" => %format_params(params) }
+                    extra: { "parameter_count" => %params.len() }
                 );
             }
 
@@ -1362,6 +1491,9 @@ where
             ('h', intermediate) => {
                 for param in params_iter.map(|param| param[0]) {
                     match Mode::from_primitive(intermediate, param) {
+                        // A CSI with embedded controls or extra parameters can bypass the raw
+                        // byte matcher. Do not start another buffer while flushing this frame.
+                        Some(Mode::SyncOutput) if self.flushing_frame => {}
                         Some(mode) => {
                             handler.set_mode(mode);
                             if mode == Mode::SyncOutput {
@@ -1501,8 +1633,8 @@ where
             ('t', None) => match next_param_or(1) as usize {
                 14 => handler.text_area_size_pixels(writer),
                 18 => handler.text_area_size_chars(writer),
-                22 => handler.push_title(),
-                23 => handler.pop_title(),
+                22 if handler.allows_local_osc() => handler.push_title(),
+                23 if handler.allows_local_osc() => handler.pop_title(),
                 _ => unhandled!(),
             },
             ('u', None) => handler.restore_cursor_position(),
@@ -1606,7 +1738,7 @@ where
     }
 
     fn apc_end(&mut self) {
-        let first_byte = match self.state.apc_data.first() {
+        let first_byte = match self.state.apc_data.bytes.first() {
             Some(&first_byte) => first_byte,
             None => return,
         };
@@ -1619,7 +1751,7 @@ where
                 return;
             }
 
-            let parsed_chunk = parse_kitty_chunk(self.state.apc_data[1..].to_vec());
+            let parsed_chunk = parse_kitty_chunk(self.state.apc_data.bytes[1..].to_vec());
 
             let further_chunks = parsed_chunk.control_data.further_chunks;
 

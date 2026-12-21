@@ -292,6 +292,9 @@ impl super::SecureStorage for SecureStorage {
     fn write_value(&self, key: &str, value: &str) -> Result<(), Error> {
         let secret_result = self.write_secret_value(key, value);
 
+        if self.fallback_dir.is_none() {
+            return secret_result;
+        }
         match secret_result {
             Ok(_) => {
                 // If we are able to write the secret value, we attempt to delete any fallback values
@@ -304,6 +307,9 @@ impl super::SecureStorage for SecureStorage {
     fn write_value_with_owner_only_fallback(&self, key: &str, value: &str) -> Result<(), Error> {
         let secret_result = self.write_secret_value(key, value);
 
+        if self.fallback_dir.is_none() {
+            return secret_result;
+        }
         match secret_result {
             Ok(_) => {
                 let _ = self.delete_fallback_value(key);
@@ -319,6 +325,9 @@ impl super::SecureStorage for SecureStorage {
             String::from_utf8(bytes).map_err(|err| Error::DecodeError(err.utf8_error()))
         });
 
+        if self.fallback_dir.is_none() {
+            return secret_result;
+        }
         match secret_result {
             Ok(value) => {
                 // If we are able to read the secret value, we attempt to delete any fallback values
@@ -332,6 +341,9 @@ impl super::SecureStorage for SecureStorage {
 
     fn remove_value(&self, key: &str) -> Result<(), Error> {
         let secret_result = self.with_item(key, |item| item.delete().map_err(Into::into));
+        if self.fallback_dir.is_none() {
+            return secret_result;
+        }
         let fs_result = self.delete_fallback_value(key);
 
         // We delete both the value in the secret store and the fallback values.

@@ -124,6 +124,12 @@ pub(super) struct PtySpawnInfo {
     pub child: PseudoConsoleChild,
 }
 
+impl PtySpawnInfo {
+    pub(super) fn into_direct(self) -> (PtySpawnResult, Box<dyn PtyHandle>) {
+        (self.result, Box::new(DirectPtyHandle { child: self.child }))
+    }
+}
+
 /// A global singleton that provides the ability to spawn ptys.
 ///
 /// This abstracts away from callers the manner in which the pty is spawned -
@@ -252,10 +258,7 @@ impl PtySpawner {
                 event_loop_tx,
             )
         })?;
-        let direct_pty_handle = Box::new(DirectPtyHandle {
-            child: pty_spawn_info.child,
-        });
-        Ok((pty_spawn_info.result, direct_pty_handle))
+        Ok(pty_spawn_info.into_direct())
     }
 
     #[cfg(unix)]

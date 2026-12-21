@@ -39,7 +39,14 @@ impl super::SecureStorage for SecureStorage {
     fn remove_value(&self, key: &str) -> Result<(), Error> {
         let (_, item) = self.get_password_item(key)?;
         item.delete();
-        Ok(())
+        // security-framework discards the OSStatus returned by SecKeychainItemDelete.
+        match self.get_password_item(key) {
+            Err(Error::NotFound) => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(Error::Unknown(anyhow!(
+                "Keychain item still exists after deletion"
+            ))),
+        }
     }
 }
 
@@ -51,12 +58,20 @@ impl SecureStorage {
         let keychain = SecKeychain::default()?;
         keychain
             .find_generic_password(&self.service_name, key)
-            .map_err(|_| Error::NotFound)
+            .map_err(Into::into)
     }
 }
 
 impl From<security_framework::base::Error> for Error {
     fn from(value: security_framework::base::Error) -> Self {
+        const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+        if value.code() == ERR_SEC_ITEM_NOT_FOUND {
+            return Error::NotFound;
+        }
         Error::Unknown(anyhow!(value))
     }
 }
+
+#[cfg(test)]
+#[path = "mac_tests.rs"]
+mod tests;

@@ -1,13 +1,9 @@
 use std::cell::RefCell;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::task::{Context, Poll};
 
 use anyhow::Result;
-use futures_util::{Stream, stream};
-use parking_lot::Mutex;
+use futures_util::{StreamExt, stream};
 
 use super::*;
 use crate::r#async::Timer;
@@ -310,7 +306,6 @@ fn test_spawn_from_model() {
     });
 }
 
-#[ignore]
 #[test]
 fn test_spawn_abortable_from_model() {
     #[derive(Debug, Default, PartialEq)]
@@ -359,7 +354,7 @@ fn test_spawn_abortable_from_model() {
         let (tx, rx) = futures::channel::oneshot::channel();
         handle.update(&mut app, |_, c| {
             let spawned_future = c.spawn_abortable(
-                async { 14 },
+                std::future::pending::<usize>(),
                 move |_, _, _| {},
                 move |model, _| {
                     model.spawned_outcome = SpawnedOutcome::Aborted;
@@ -371,7 +366,6 @@ fn test_spawn_abortable_from_model() {
         });
         rx.await.unwrap();
 
-        // The future should be successfully resolved since we never called abort.
         handle.read(&app, |model, _| {
             assert_eq!(model.spawned_outcome, SpawnedOutcome::Aborted)
         });
@@ -394,7 +388,7 @@ fn test_spawn_stream_local_from_model() {
         handle
             .update(&mut app, |_, c| {
                 c.spawn_stream_local(
-                    stream::iter(vec![1, 2, 3]),
+                    stream::iter(1..=257),
                     |model, output, _| {
                         model.events.push(Some(output));
                     },
@@ -407,7 +401,13 @@ fn test_spawn_stream_local_from_model() {
             .await;
 
         handle.read(&app, |model, _| {
-            assert_eq!(model.events, [Some(1), Some(2), Some(3), None])
+            assert!(
+                model
+                    .events
+                    .iter()
+                    .copied()
+                    .eq((1..=257).map(Some).chain([None]))
+            )
         });
     })
 }
@@ -1210,7 +1210,6 @@ fn test_spawn_stream_local_from_view() {
 }
 
 #[test]
-#[ignore]
 fn test_spawn_stream_local_from_view_await_after_closing_window() {
     #[derive(Default)]
     struct View {}
@@ -1233,60 +1232,33 @@ fn test_spawn_stream_local_from_view_await_after_closing_window() {
         type Action = ();
     }
 
-    struct TestState {
-        closed_window: bool,
-        done: bool,
-    }
-
-    struct YieldOnceOnClosingWindow {
-        state: Arc<Mutex<TestState>>,
-    }
-
-    impl YieldOnceOnClosingWindow {
-        fn new(state: Arc<Mutex<TestState>>) -> Self {
-            YieldOnceOnClosingWindow { state }
-        }
-    }
-
-    impl Stream for YieldOnceOnClosingWindow {
-        type Item = ();
-
-        fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<()>> {
-            let state = self.state.lock();
-            match *state {
-                TestState {
-                    closed_window: true,
-                    done: false,
-                } => Poll::Ready(Some(())),
-                TestState { done: true, .. } => Poll::Ready(None),
-                _ => Poll::Pending,
-            }
-        }
-    }
-
     App::test((), |mut app| async move {
-        let state = Arc::new(Mutex::new(TestState {
-            closed_window: false,
-            done: false,
-        }));
-        let (_, handle) = app.add_window(WindowStyle::NotStealFocus, |_| View::default());
-        handle
-            .update(&mut app, |_, c| {
-                let ret = c
-                    .spawn_stream_local(
-                        YieldOnceOnClosingWindow::new(state.clone()),
-                        |_, _, _| {},
-                        |_, _| {},
-                    )
-                    .into_future();
-                c.close_window();
-                {
-                    let mut state = state.lock();
-                    state.closed_window = true;
-                }
-                ret
-            })
-            .await;
+        let (window, handle) = app.add_window(WindowStyle::NotStealFocus, |_| View::default());
+        let (tx, rx) = futures::channel::oneshot::channel::<()>();
+        let (idle, pending) = futures::channel::oneshot::channel::<()>();
+        let completion = handle.update(&mut app, |_, ctx| {
+            ctx.spawn_stream_local(
+                stream::once(rx).chain(stream::once(pending)),
+                |_, _, _| panic!("item delivered to a closed view"),
+                |_, _| panic!("completion delivered to a closed view"),
+            )
+            .into_future()
+        });
+        // The test platform does not implement asynchronous window-close requests.
+        app.update(|ctx| ctx.simulate_window_closed(window));
+        tx.send(()).unwrap();
+        futures_lite::future::or(
+            async move {
+                completion.await;
+                let mut idle = idle;
+                idle.cancellation().await;
+            },
+            async {
+                Timer::after(std::time::Duration::from_secs(3)).await;
+                panic!("closed view kept its background stream alive");
+            },
+        )
+        .await;
     });
 }
 

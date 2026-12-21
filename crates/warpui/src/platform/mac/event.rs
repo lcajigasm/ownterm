@@ -69,6 +69,7 @@ pub unsafe fn from_native(
                 let key_without_modifiers = Keycode(native_event.keyCode()).try_to_key_name(false);
 
                 let details = KeyEventDetails {
+                    is_repeat: native_event.isARepeat(),
                     left_alt: (native_modifiers.bits() & LEFT_ALT_MASK) != 0,
                     right_alt: (native_modifiers.bits() & RIGHT_ALT_MASK) != 0,
                     key_without_modifiers,

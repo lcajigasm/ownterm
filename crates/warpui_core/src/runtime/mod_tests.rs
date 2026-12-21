@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use ratatui::crossterm::event::{
@@ -20,6 +21,153 @@ use crate::keymap::FixedBinding;
 use crate::keymap::macros::*;
 use crate::platform::WindowStyle;
 use crate::{AddWindowOptions, AppContext, Entity, TypedActionView, ViewContext};
+
+const DRIVER_TEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn next_driver_event(receiver: &async_channel::Receiver<TuiDriverEvent>) -> TuiDriverEvent {
+    let deadline = Instant::now() + DRIVER_TEST_TIMEOUT;
+    loop {
+        match receiver.try_recv() {
+            Ok(event) => return event,
+            Err(async_channel::TryRecvError::Closed) => {
+                panic!("driver closed before expected event")
+            }
+            Err(async_channel::TryRecvError::Empty) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for driver event"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+#[test]
+fn bounded_driver_stops_reading_when_full_and_unblocks_on_drop() {
+    let (sender, receiver) = driver_event_channel();
+    assert_eq!(receiver.capacity(), Some(1));
+    let (progress, reads) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut count = 0;
+        read_driver_events(
+            sender,
+            |_| Ok(true),
+            || {
+                count += 1;
+                progress.send(count).unwrap();
+                assert!(count <= 2, "read past the blocked send");
+                Ok(CrosstermEvent::FocusGained)
+            },
+        );
+        finished.send(count).unwrap();
+    });
+    assert_eq!(reads.recv_timeout(DRIVER_TEST_TIMEOUT).unwrap(), 1);
+    assert_eq!(reads.recv_timeout(DRIVER_TEST_TIMEOUT).unwrap(), 2);
+    assert_eq!(receiver.len(), 1);
+    assert_eq!(
+        reads.recv_timeout(Duration::from_millis(50)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    drop(receiver);
+    assert_eq!(done.recv_timeout(DRIVER_TEST_TIMEOUT).unwrap(), 2);
+    worker.join().unwrap();
+}
+
+#[test]
+fn bounded_driver_rechecks_receiver_after_poll_before_reading() {
+    let (sender, receiver) = driver_event_channel();
+    let (finished, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        read_driver_events(
+            sender,
+            |_| {
+                assert!(receiver.close());
+                Ok(true)
+            },
+            || panic!("read after receiver closed during poll"),
+        );
+        finished.send(()).unwrap();
+    });
+    done.recv_timeout(DRIVER_TEST_TIMEOUT).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn bounded_driver_retries_interrupted_io_and_delivers_read_failure_in_order() {
+    let (sender, receiver) = driver_event_channel();
+    let (finished, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let polls = Cell::new(0);
+        let mut reads = [
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Ok(CrosstermEvent::Paste("áñ€".into())),
+            Ok(CrosstermEvent::Resize(120, 40)),
+            Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+        ]
+        .into_iter();
+        read_driver_events(
+            sender,
+            |_| {
+                polls.set(polls.get() + 1);
+                match polls.get() {
+                    1 => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                    2 => Ok(false),
+                    3..=6 => Ok(true),
+                    _ => panic!("polled after final error"),
+                }
+            },
+            || {
+                assert!(polls.get() >= 3, "read without readiness");
+                reads.next().expect("read after terminal failure")
+            },
+        );
+        finished.send(()).unwrap();
+    });
+    assert!(matches!(next_driver_event(&receiver),
+        TuiDriverEvent::Terminal(CrosstermEvent::Paste(text)) if text == "áñ€"));
+    assert!(matches!(
+        next_driver_event(&receiver),
+        TuiDriverEvent::Terminal(CrosstermEvent::Resize(120, 40))
+    ));
+    assert!(matches!(next_driver_event(&receiver),
+        TuiDriverEvent::InputFailed(error) if error.kind() == io::ErrorKind::BrokenPipe));
+    done.recv_timeout(DRIVER_TEST_TIMEOUT).unwrap();
+    worker.join().unwrap();
+    assert!(matches!(
+        receiver.try_recv(),
+        Err(async_channel::TryRecvError::Closed)
+    ));
+}
+
+#[test]
+fn bounded_driver_poll_failure_follows_buffered_event_without_another_read() {
+    let (sender, receiver) = driver_event_channel();
+    let (finished, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut polls = [Ok(true), Err(io::Error::from(io::ErrorKind::InvalidData))].into_iter();
+        let mut event = Some(CrosstermEvent::FocusLost);
+        read_driver_events(
+            sender,
+            |_| polls.next().expect("polled after failure"),
+            || Ok(event.take().expect("read on failed poll")),
+        );
+        finished.send(()).unwrap();
+    });
+    assert!(matches!(
+        next_driver_event(&receiver),
+        TuiDriverEvent::Terminal(CrosstermEvent::FocusLost)
+    ));
+    assert!(matches!(next_driver_event(&receiver),
+        TuiDriverEvent::InputFailed(error) if error.kind() == io::ErrorKind::InvalidData));
+    done.recv_timeout(DRIVER_TEST_TIMEOUT).unwrap();
+    worker.join().unwrap();
+    assert!(matches!(
+        receiver.try_recv(),
+        Err(async_channel::TryRecvError::Closed)
+    ));
+}
 
 /// A trivial leaf element that paints a single line of text.
 struct TextElement {

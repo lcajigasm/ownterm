@@ -2824,3 +2824,136 @@ fn test_full_grid_clear_drops_active_hyperlink() {
         }
     }
 }
+
+fn grid_after_csi(sequence: &str) -> BlockGrid {
+    let mut grid = BlockGrid::new(
+        SizeInfo::new_without_font_metrics(2, 20),
+        MAX_SCROLL_LIMIT,
+        ChannelEventListener::new_for_test(),
+        ObfuscateSecrets::No,
+        PerformResetGridChecks::default(),
+    );
+    ansi::Processor::new().parse_bytes(&mut grid, sequence.as_bytes(), &mut std::io::sink());
+    grid
+}
+
+#[test]
+fn forward_tabs_respect_stops_and_right_margin() {
+    for (sequence, col) in [
+        ("\x1b[I", 8),
+        ("\x1b[0I", 8),
+        ("\x1b[2I", 16),
+        ("\x1b[9G\x1b[I", 16),
+        ("\x1b[3g\x1b[I", 19),
+        ("\x1b[3g\x1b[5G\x1bH\r\x1b[I", 4),
+        ("\x1b[65535I", 19),
+        ("\x1b[20G\x1b[I", 19),
+        ("12345678901234567890\x1b[Ix", 19),
+    ] {
+        let grid = grid_after_csi(sequence);
+        assert_eq!(
+            grid.grid_handler().cursor_point(),
+            Point::new(0, col),
+            "{sequence:?}"
+        );
+    }
+}
+
+#[test]
+fn copying_selected_cells_after_erase_line_uses_visible_text() {
+    for (sequence, expected) in [
+        ("abcdef\x1b[4G\x1b[K", "abc"),
+        ("abcdef\x1b[4G\x1b[1K", "    ef"),
+        ("abcdef\x1b[4G\x1b[2K", ""),
+    ] {
+        let grid = grid_after_csi(sequence);
+        let copied = grid.grid_handler().bounds_to_string(
+            Point::new(0, 0),
+            Point::new(0, 5),
+            false,
+            RespectObfuscatedSecrets::No,
+            false,
+            RespectDisplayedOutput::No,
+        );
+        assert_eq!(copied.trim_end(), expected, "{sequence:?}");
+    }
+}
+
+#[path = "vt_matrix_tests.rs"]
+mod vt_matrix;
+
+#[test]
+fn osc52_clipboard_reply_is_bounded_before_encoding() {
+    let mut grid = GridHandler::new_for_test(2, 8);
+    let (tx, rx) = async_channel::bounded::<crate::event::Event>(1);
+    grid.ansi_handler_state.event_proxy = crate::event_listener::ChannelEventListener::new(
+        async_channel::bounded(1).0,
+        tx,
+        async_broadcast::broadcast(1).0,
+    );
+    grid.ansi_handler().clipboard_load(b'c', "\x07");
+    let crate::event::Event::ClipboardLoad(_, format) = rx.try_recv().unwrap() else {
+        panic!("missing clipboard request");
+    };
+    assert_eq!(format("a"), "\x1b]52;c;YQ==\x07");
+    let mut text = "a".repeat(ansi::MAX_OSC52_TEXT_BYTES);
+    assert_eq!(format(&text).len(), 1024 * 1024 + 8);
+    text.push('a');
+    assert!(format(&text).is_empty());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn kitty_keyboard_nested_negotiation_preserves_each_screen() {
+    let _guard = FeatureFlag::KittyKeyboardProtocol.override_enabled(true);
+    let mut main = GridHandler::new_for_test(2, 8);
+    let mut alt = GridHandler::new_for_test(2, 8);
+    let mut parser = ansi::Processor::new();
+    let mut exchange = |grid: &mut GridHandler, bytes: &[u8], expected: &[u8]| {
+        let mut reply = Vec::new();
+        for byte in bytes.chunks(1) {
+            parser.parse_bytes(grid.ansi_handler(), byte, &mut reply);
+        }
+        assert_eq!(reply, expected);
+    };
+    exchange(
+        &mut main,
+        b"\x1b[?u\x1b[>1u\x1b[=2;2u\x1b[?u",
+        b"\x1b[?0u\x1b[?3u",
+    );
+    exchange(
+        &mut alt,
+        b"\x1b[?u\x1b[>31u\x1b[=16;3u\x1b[?u",
+        b"\x1b[?0u\x1b[?15u",
+    );
+    exchange(
+        &mut main,
+        b"\x1b[>8u\x1b[?u\x1b[<u\x1b[?u",
+        b"\x1b[?8u\x1b[?3u",
+    );
+    exchange(&mut alt, b"\x1b[?u\x1b[<99u\x1b[?u", b"\x1b[?15u\x1b[?0u");
+    exchange(&mut main, b"\x1b[?u\x1b[<u\x1b[?u", b"\x1b[?3u\x1b[?0u");
+}
+
+#[test]
+fn kitty_keyboard_stack_evicts_oldest_entry_and_resets() {
+    let mut grid = GridHandler::new_for_test(2, 8);
+    grid.push_keyboard_mode(KeyboardModes::from_bits_truncate(1));
+    for _ in 0..KEYBOARD_MODE_STACK_MAX_DEPTH {
+        grid.push_keyboard_mode(KeyboardModes::from_bits_truncate(2));
+    }
+    assert_eq!(
+        grid.ansi_handler_state.keyboard_mode_stack.len(),
+        KEYBOARD_MODE_STACK_MAX_DEPTH
+    );
+    grid.pop_keyboard_modes((KEYBOARD_MODE_STACK_MAX_DEPTH - 1) as u16);
+    assert_eq!(grid.ansi_handler_state.keyboard_mode.bits(), 2);
+    grid.pop_keyboard_modes(1);
+    assert_eq!(grid.ansi_handler_state.keyboard_mode.bits(), 0);
+    assert!(
+        !grid
+            .ansi_handler_state
+            .mode
+            .intersects(TermMode::KEYBOARD_PROTOCOL)
+    );
+}

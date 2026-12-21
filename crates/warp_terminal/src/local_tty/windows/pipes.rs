@@ -5,6 +5,7 @@
 //!
 //! Adapted under the MIT License, Copyright (c) Microsoft Corporation.  See app/assets/windows/LICENSE-WINDOWS-TERMINAL.
 
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::sync::LazyLock;
 
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -72,7 +73,7 @@ pub struct DuplexPipe {
     /// The client-side (e.g.: OpenConsole) end of the pipe.
     pub client: HANDLE,
     /// The server-side (e.g.: Warp) end of the pipe.
-    pub server: HANDLE,
+    pub server: OwnedHandle,
 }
 
 /// Creates a bidirectional, asynchronous anonymous pipe.
@@ -121,6 +122,7 @@ pub fn create_async_anonymous_pipe() -> Result<DuplexPipe, CreatePipeError> {
 
         let mut client = HANDLE::default();
         object_attributes.RootDirectory = server;
+        let server = OwnedHandle::from_raw_handle(server.0);
         windows::core::HRESULT::from(NtCreateFile(
             &mut client,
             desired_access,

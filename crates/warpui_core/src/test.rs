@@ -1,8 +1,12 @@
 use ctor::ctor;
 
-// Initialize the logger before running tests.
+// Keep concurrent diagnostics out of libtest's stdout results parsed by critical_tests.sh.
 #[ctor]
 fn init() {
-    simplelog::SimpleLogger::init(simplelog::LevelFilter::Info, simplelog::Config::default())
-        .unwrap()
+    simplelog::WriteLogger::init(
+        simplelog::LevelFilter::Info,
+        simplelog::Config::default(),
+        std::io::stderr(),
+    )
+    .unwrap()
 }

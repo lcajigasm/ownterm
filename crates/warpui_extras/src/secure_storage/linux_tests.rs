@@ -1,4 +1,88 @@
+use std::process::Command;
+use std::{env, fs};
+
+use super::super::SecureStorage as _;
 use super::{Error, SecureStorage};
+
+#[test]
+fn oss_secret_service_failure_preserves_the_original_error_without_disk_fallback() {
+    let storage = SecureStorage::new("dev.ownterm.test");
+    assert!(storage.collection.set(None).is_ok());
+    let expect_unavailable = |result: Result<(), Error>| {
+        let Err(Error::Unknown(cause)) = result else {
+            panic!("expected unavailable service");
+        };
+        assert_eq!(
+            cause.to_string(),
+            "Failed to initialize Secret Service connection"
+        );
+    };
+    expect_unavailable(storage.write_value("key", "synthetic"));
+    expect_unavailable(storage.write_value_with_owner_only_fallback("key", "synthetic"));
+    expect_unavailable(storage.read_value("key").map(drop));
+    expect_unavailable(storage.remove_value("key"));
+    assert!(storage.encryption_key.get().is_none());
+}
+
+#[test]
+fn oss_secret_service_round_trip() {
+    if env::var("OWNTERM_TEST_SECRET_SERVICE").as_deref() != Ok("1") {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let status = Command::new("/usr/bin/dbus-run-session")
+        .env_clear()
+        .env("HOME", home.path())
+        .env("XDG_RUNTIME_DIR", home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home.path())
+        .args([
+            "--",
+            "/bin/sh",
+            "-ec",
+            r#"
+            printf %s fixture | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            export OWNTERM_TEST_PRIVATE_BUS="$DBUS_SESSION_BUS_ADDRESS"
+            exec timeout 25 "$1" --ignored oss_private_keyring_operations
+        "#,
+            "probe",
+        ])
+        .arg(env::current_exe().unwrap())
+        .status()
+        .expect("install dbus and gnome-keyring for the private Secret Service probe");
+    assert!(status.success());
+    assert!(home.path().join("operations-complete").is_file());
+}
+
+#[test]
+#[ignore = "only run through oss_secret_service_round_trip on a private D-Bus"]
+fn oss_private_keyring_operations() {
+    assert_eq!(
+        env::var("OWNTERM_TEST_PRIVATE_BUS").expect("private session required"),
+        env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+    );
+    let first = SecureStorage::new("dev.ownterm.test.primary");
+    let second = SecureStorage::new("dev.ownterm.test.secondary");
+    let key = "test-provider";
+    assert!(matches!(first.read_value(key), Err(Error::NotFound)));
+    first.write_value(key, "fixture-first").unwrap();
+    second.write_value(key, "fixture-second").unwrap();
+    assert_eq!(first.read_value(key).unwrap(), "fixture-first");
+    first
+        .write_value_with_owner_only_fallback(key, "fixture-rotated")
+        .unwrap();
+    let reopened = SecureStorage::new("dev.ownterm.test.primary");
+    assert_eq!(reopened.read_value(key).unwrap(), "fixture-rotated");
+    reopened.remove_value(key).unwrap();
+    assert!(matches!(first.read_value(key), Err(Error::NotFound)));
+    assert!(matches!(first.remove_value(key), Err(Error::NotFound)));
+    assert_eq!(second.read_value(key).unwrap(), "fixture-second");
+    second.remove_value(key).unwrap();
+    for storage in [first, second, reopened] {
+        assert!(storage.encryption_key.get().is_none());
+    }
+    fs::write("operations-complete", []).unwrap();
+}
 
 #[test]
 fn test_encrypt_decrypt_returns_same_value() {

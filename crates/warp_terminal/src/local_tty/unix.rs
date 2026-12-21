@@ -7,12 +7,14 @@ use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
 use std::mem::MaybeUninit;
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::{io, ptr};
 
 use anyhow::{Context as _, Error, Result};
 use command::blocking::Command;
+use instant::{Duration, Instant};
 use itertools::Itertools;
 use libc::{self, TIOCSCTTY, c_int, winsize};
 use mio::Interest;
@@ -43,23 +45,25 @@ use crate::shell::{ShellType, shell_escape_single_quotes};
 
 const BASH_HISTORY_SIZE_SENTINEL: &str = "57265949261";
 
-/// Get raw fds for leader/follower ends of a new PTY.
-fn make_pty(size: winsize) -> Result<(RawFd, RawFd)> {
+fn make_pty(size: winsize) -> Result<(File, File)> {
     let mut win_size = size;
     win_size.ws_xpixel = 0;
     win_size.ws_ypixel = 0;
 
     let ends = openpty(Some(&win_size), None).context("openpty failed")?;
-    // Configure the two new file descriptors to be closed on exec.  This keeps
-    // us from leaking tty fds into spawned shells.  FD_CLOEXEC is _not_ shared
-    // across duplicated fds, so when we call `libc::dup2()` below, those fds
-    // will _not_ be closed when we exec the shell.
-    unsafe {
-        libc::fcntl(ends.master, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(ends.slave, libc::F_SETFD, libc::FD_CLOEXEC);
+    let mut leader = unsafe { File::from_raw_fd(ends.master) };
+    let mut follower = unsafe { File::from_raw_fd(ends.slave) };
+    for file in [&mut leader, &mut follower] {
+        let fd = file.as_raw_fd();
+        // Keep both ends out of the range overwritten by dup2 in a process with closed stdio.
+        if fd <= libc::STDERR_FILENO {
+            let duplicate = utils::cvt(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) })?;
+            *file = unsafe { File::from_raw_fd(duplicate) };
+        } else {
+            utils::cvt(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
+        }
     }
-
-    Ok((ends.master, ends.slave))
+    Ok((leader, follower))
 }
 
 fn docker_sandbox_run_args(starter: &DockerSandboxShellStarter) -> Vec<std::ffi::OsString> {
@@ -210,6 +214,7 @@ pub struct Pty {
     token: mio::Token,
     signals: Signals,
     signals_token: mio::Token,
+    _sandbox: Option<SandboxCleanup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,7 +444,9 @@ fn build_host_shell_command(
 
     // Apply any caller-provided environment overrides last, so they win.
     for (key, value) in env_vars {
-        builder.env(key, value);
+        if !warp_core::child_environment::is_client_credential(&key) {
+            builder.env(key, value);
+        }
     }
 
     // Set the initial working directory to the user's home directory.  If
@@ -465,17 +472,14 @@ fn spawn_command_in_pty(
     size: &SizeInfo,
     close_fds: bool,
 ) -> Result<PtySpawnInfo> {
-    let (leader, follower) = make_pty(size.to_winsize())?;
-
-    // Close the follower at the end of this function.
-    // We need to keep it alive long enough for fork().
-    let _file = unsafe { File::from_raw_fd(follower) };
+    let (leader_file, follower_file) = make_pty(size.to_winsize())?;
+    let follower = follower_file.as_raw_fd();
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Ok(mut termios) = termios::tcgetattr(leader) {
+    if let Ok(mut termios) = termios::tcgetattr(leader_file.as_raw_fd()) {
         // Set character encoding to UTF-8.
         termios.input_flags.set(InputFlags::IUTF8, true);
-        let _ = termios::tcsetattr(leader, SetArg::TCSANOW, &termios);
+        let _ = termios::tcsetattr(leader_file.as_raw_fd(), SetArg::TCSANOW, &termios);
     }
 
     // Detect isolation platform outside pre_exec, since detect() is not async-signal-safe.
@@ -483,7 +487,11 @@ fn spawn_command_in_pty(
     let is_isolated = warp_isolation_platform::detect().is_some();
 
     unsafe {
-        let fdlimit = libc::sysconf(libc::_SC_OPEN_MAX) as i32;
+        let fdlimit = libc::sysconf(libc::_SC_OPEN_MAX);
+        if close_fds && fdlimit < 0 {
+            anyhow::bail!("cannot determine descriptor limit before PTY spawn");
+        }
+        let fdlimit = i32::try_from(fdlimit).unwrap_or(i32::MAX);
 
         command.pre_exec(move || {
             // IMPORTANT: THIS FUNCTION IS RUN AFTER FORK.
@@ -536,13 +544,26 @@ fn spawn_command_in_pty(
             #[allow(clippy::cast_lossless)]
             cvt(libc::ioctl(follower, TIOCSCTTY as _, 0))?;
 
-            // Close all other FDs to avoid leaking any other non-pty FDs
-            // into the shell process.  Don't propagate up errors, as most
-            // of these won't be active file descriptors, and attempting to
-            // close() them produces EINVAL.
+            // Rust's exec-error pipe must survive pre_exec so the parent sees failed exec calls.
             if close_fds {
-                for fd in 3..fdlimit {
-                    libc::close(fd);
+                #[cfg(target_os = "linux")]
+                let marked = libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) == 0;
+                #[cfg(not(target_os = "linux"))]
+                let marked = false;
+                if !marked {
+                    for fd in 3..fdlimit {
+                        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
+                            let err = io::Error::last_os_error();
+                            if err.raw_os_error() != Some(libc::EBADF) {
+                                return Err(err);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -577,11 +598,14 @@ fn spawn_command_in_pty(
         });
     }
 
+    for name in warp_core::child_environment::inherited_client_credentials() {
+        command.env_remove(name);
+    }
     let spawned = command.spawn()?;
     Ok(PtySpawnInfo {
         result: PtySpawnResult {
             pid: spawned.id(),
-            leader_fd: leader,
+            leader_fd: leader_file.into_raw_fd(),
         },
         child: spawned,
     })
@@ -596,6 +620,11 @@ impl Pty {
     ) -> Result<Self> {
         let size = options.size;
         let shell = options.shell_starter.shell_type();
+        let sandbox = if let ShellStarter::DockerSandbox(starter) = &options.shell_starter {
+            Some(starter.clone())
+        } else {
+            None
+        };
 
         // Prepare signal handling before spawning child.
         let signals = Signals::new([signal_hook::consts::SIGCHLD])
@@ -612,13 +641,22 @@ impl Pty {
             pid
         );
 
-        let fd = unsafe {
-            // Maybe this should be done outside of this function so nonblocking
-            // isn't forced upon consumers. Although maybe it should be?
-            set_nonblocking(leader_fd);
+        let fd = unsafe { File::from_raw_fd(leader_fd) };
+        Self::attach(fd, pty_handle, signals, sandbox.map(SandboxCleanup), &size)
+    }
 
-            File::from_raw_fd(leader_fd)
-        };
+    fn attach(
+        fd: File,
+        mut pty_handle: Box<dyn PtyHandle>,
+        signals: Signals,
+        sandbox: Option<SandboxCleanup>,
+        size: &SizeInfo,
+    ) -> Result<Self> {
+        if let Err(err) = set_nonblocking(fd.as_raw_fd()) {
+            drop(fd);
+            report_if_error!(pty_handle.kill());
+            return Err(err).context("configuring nonblocking PTY");
+        }
 
         let mut pty = Pty {
             pty_handle,
@@ -626,8 +664,9 @@ impl Pty {
             token: PTY_TOKEN,
             signals,
             signals_token: SIGNALS_TOKEN,
+            _sandbox: sandbox,
         };
-        pty.on_resize(&size);
+        pty.on_resize(size);
         Ok(pty)
     }
 
@@ -720,7 +759,7 @@ impl EventedPty for Pty {
         let res = unsafe { libc::ioctl(self.fd.as_raw_fd(), libc::TIOCSWINSZ, &win as *const _) };
 
         if res < 0 {
-            panic!("ioctl TIOCSWINSZ failed: {}", io::Error::last_os_error());
+            log::warn!("ioctl TIOCSWINSZ failed: {}", io::Error::last_os_error());
         }
     }
 
@@ -753,13 +792,12 @@ impl ToWinsize for &SizeInfo {
     }
 }
 
-unsafe fn set_nonblocking(fd: c_int) {
+fn set_nonblocking(fd: c_int) -> io::Result<()> {
     unsafe {
-        use libc::{F_GETFL, F_SETFL, O_NONBLOCK, fcntl};
-
-        let res = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-        assert_eq!(res, 0);
+        let flags = utils::cvt(libc::fcntl(fd, libc::F_GETFL, 0))?;
+        utils::cvt(libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK))?;
     }
+    Ok(())
 }
 
 /// Spawn the PTY for a Docker sandbox session.
@@ -776,6 +814,14 @@ fn spawn_docker_sandbox(
     // workspace) before building the command. The sandbox container
     // itself is created + attached in a single step via `sbx run` when
     // the PTY process spawns below.
+    anyhow::ensure!(
+        docker_starter.sandbox_id.len() == 32
+            && docker_starter
+                .sandbox_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit()),
+        "invalid sandbox id"
+    );
     if let Err(e) = prepare_docker_sandbox(&docker_starter) {
         log::error!("Docker sandbox setup failed: {e:#}");
         return Err(Error::msg(format!("Docker sandbox setup failed: {e}")));
@@ -806,7 +852,68 @@ fn spawn_docker_sandbox(
         node_version_chip_enabled,
     );
 
-    spawn_command_in_pty(command, &size, close_fds)
+    spawn_command_in_pty(command, &size, close_fds).inspect_err(|_| {
+        remove_sandbox_files(&docker_starter.init_dir(), &docker_starter.workspace_dir());
+    })
+}
+
+struct SandboxCleanup(DockerSandboxShellStarter);
+
+impl Drop for SandboxCleanup {
+    fn drop(&mut self) {
+        let starter = self.0.clone();
+        let name = starter.sandbox_name();
+        let result = std::thread::Builder::new()
+            .name("sandbox-cleanup".into())
+            .spawn(move || {
+                if let Err(error) = remove_sandbox(starter.logical_shell_path(), &name) {
+                    log::warn!("Failed to clean up {name}: {error}");
+                    return;
+                }
+                remove_sandbox_files(&starter.init_dir(), &starter.workspace_dir());
+            });
+        if let Err(error) = result {
+            log::warn!("Could not start sandbox cleanup: {error}");
+        }
+    }
+}
+
+fn remove_sandbox(sbx: &Path, name: &str) -> Result<()> {
+    let mut command = Command::new(sbx);
+    for credential in warp_core::child_environment::inherited_client_credentials() {
+        command.env_remove(credential);
+    }
+    let mut child = command
+        .args(["rm", "--force", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            anyhow::ensure!(status.success(), "sbx rm exited with {status}");
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("sbx rm timed out");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn remove_sandbox_files(init_dir: &Path, workspace: &Path) {
+    // The workspace can contain files written by the user. Only remove empty directories.
+    let _ = std::fs::remove_file(init_dir.join("init.sh"));
+    for dir in [init_dir, workspace] {
+        if let Err(error) = std::fs::remove_dir(dir)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            log::warn!("Retained sandbox directory {}: {error}", dir.display());
+        }
+    }
 }
 
 /// Builds the `Command` for a Docker-sandbox PTY session: `sbx run`
@@ -919,7 +1026,9 @@ fn build_docker_sandbox_command(
 
     // Apply any caller-provided environment overrides last, so they win.
     for (key, value) in env_vars {
-        builder.env(key, value);
+        if !warp_core::child_environment::is_client_credential(&key) {
+            builder.env(key, value);
+        }
     }
 
     builder.current_dir(home_dir);
@@ -939,18 +1048,6 @@ fn build_docker_sandbox_command(
 /// The actual sandbox creation + attachment happens via
 /// `sbx run --name warp-sandbox-<id> shell WORKSPACE ... -- -c "cd /home/agent && exec bash --rcfile ..."`
 /// when the PTY process is spawned.
-///
-/// TODO(advait): Wire up cleanup on pane close. Today, closing a Docker
-/// sandbox pane leaves behind (1) the per-sandbox host init + workspace dirs
-/// under the Warp cache dir, and (2) the stopped `warp-sandbox-<id>`
-/// container. Both are per-sandbox so they don't clobber each other, but
-/// they accumulate over repeated sessions. The right hook is likely on the
-/// PTY/pane lifecycle (alongside `Pty::kill`) and should:
-///   - `sbx rm --force warp-sandbox-<id>` to drop the container,
-///   - `fs::remove_dir_all` on `starter.init_dir()` and
-///     `starter.workspace_dir()` to reclaim host disk.
-///
-/// Tracking as a follow-up.
 fn prepare_docker_sandbox(starter: &DockerSandboxShellStarter) -> Result<()> {
     // Build each per-sandbox subdirectory with mode 0700 so other local users
     // cannot traverse into them, which (combined with the parent living under
@@ -963,6 +1060,9 @@ fn prepare_docker_sandbox(starter: &DockerSandboxShellStarter) -> Result<()> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
+            .create(path.parent().context("missing sandbox parent")?)?;
+        DirBuilder::new()
+            .mode(0o700)
             .create(path)
             .with_context(|| format!("create sandbox dir {}", path.display()))
     };
@@ -972,11 +1072,18 @@ fn prepare_docker_sandbox(starter: &DockerSandboxShellStarter) -> Result<()> {
         raw_init_shell_script_for_shell(ShellType::Bash, &ASSETS, starter.session_id());
     let init_dir = starter.init_dir();
     mk_owner_only_dir(&init_dir)?;
-    std::fs::write(starter.init_path(), init_script).context("write sandbox init script")?;
+    if let Err(error) = std::fs::write(starter.init_path(), init_script) {
+        let _ = std::fs::remove_file(starter.init_path());
+        let _ = std::fs::remove_dir(&init_dir);
+        return Err(error).context("write sandbox init script");
+    }
     // 2. Create this sandbox's dedicated empty primary workspace so the
     // sandbox does not inherit access to the user's home directory or the
     // current local repository by default.
-    mk_owner_only_dir(&starter.workspace_dir())?;
+    mk_owner_only_dir(&starter.workspace_dir()).inspect_err(|_| {
+        let _ = std::fs::remove_file(starter.init_path());
+        let _ = std::fs::remove_dir(&init_dir);
+    })?;
 
     Ok(())
 }

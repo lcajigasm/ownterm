@@ -119,6 +119,42 @@ enum TuiDriverEvent {
     InputFailed(io::Error),
 }
 
+fn driver_event_channel() -> (
+    async_channel::Sender<TuiDriverEvent>,
+    async_channel::Receiver<TuiDriverEvent>,
+) {
+    // One event can contain an entire paste. Keep only one queued while the UI paints.
+    async_channel::bounded(1)
+}
+
+fn read_driver_events(
+    sender: async_channel::Sender<TuiDriverEvent>,
+    mut poll: impl FnMut(Duration) -> io::Result<bool>,
+    mut read: impl FnMut() -> io::Result<CrosstermEvent>,
+) {
+    while !sender.is_closed() {
+        // A detached reader must also stop when the terminal is idle.
+        let result = match poll(Duration::from_millis(250)) {
+            Ok(false) => continue,
+            Ok(true) if sender.is_closed() => break,
+            Ok(true) => read(),
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(event) => {
+                if block_on(sender.send(TuiDriverEvent::Terminal(event))).is_err() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                let _ = block_on(sender.send(TuiDriverEvent::InputFailed(error)));
+                break;
+            }
+        }
+    }
+}
+
 fn is_terminal_disconnect(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
@@ -292,7 +328,8 @@ impl<T: TuiView, R: TuiTerminal> TuiScreen<T, R> {
         if restoration == ShiftRestoration::Symbol
             && let TuiEvent::KeyDown {
                 keystroke, details, ..
-            } = &mut tui_event
+            }
+            | TuiEvent::KeyUp { keystroke, details } = &mut tui_event
         {
             // Crossterm replaced the symbol's base key with the character the
             // layout produced, which already encodes Shift. Keeping the bit
@@ -648,11 +685,8 @@ impl TuiTerminalGuard {
 /// - `_task`: the input-dispatch loop. It is an [`async_task::Task`], so
 ///   dropping it *cancels* the future (we intentionally don't `detach()`),
 ///   which in turn drops the channel receiver feeding it.
-/// - `_reader`: the blocking input-reader thread. Dropping a `JoinHandle`
-///   detaches rather than joins, so this doesn't stop the thread directly; the
-///   thread exits on its own once the receiver above is gone (its next `send`
-///   fails) or when the process exits. The handle is held so the session owns
-///   the thread it spawned.
+/// - `_reader`: the input thread stops on channel closure, including while idle
+///   or backpressured. Dropping its handle never joins on the foreground thread.
 /// - `guard`: owns the terminal's raw mode + alternate screen and reconfigures
 ///   keyboard reporting while the session runs; restores both on drop.
 pub struct TuiDriverHandle {
@@ -662,8 +696,18 @@ pub struct TuiDriverHandle {
     repaint_timer: Rc<RefCell<Option<ForegroundTask>>>,
     focused: Rc<Cell<bool>>,
     freeze_repaints_when_unfocused: Rc<Cell<bool>>,
+    input: async_channel::WeakSender<TuiDriverEvent>,
     _reader: thread::JoinHandle<()>,
     guard: TuiTerminalGuard,
+}
+
+impl Drop for TuiDriverHandle {
+    fn drop(&mut self) {
+        // Foreground task cancellation may be deferred past terminal restoration.
+        if let Some(input) = self.input.upgrade() {
+            input.close();
+        }
+    }
 }
 
 impl TuiDriverHandle {
@@ -789,31 +833,11 @@ pub fn spawn_tui_driver<T: TuiView>(
     }
 
     let weak_app = ctx.weak_app();
-    let (sender, receiver) = async_channel::unbounded::<TuiDriverEvent>();
-
-    // Blocking terminal reads run off the main thread and are forwarded to the
-    // foreground executor through the channel, so the main thread's event loop is
-    // never blocked waiting for input.
+    let (sender, receiver) = driver_event_channel();
+    let input = sender.downgrade();
     let reader = thread::Builder::new()
         .name("warp-tui-input".to_owned())
-        .spawn(move || {
-            loop {
-                match event::read() {
-                    Ok(event) => {
-                        // The reader runs on a dedicated thread, so blocking on the
-                        // send is fine; an error means the receiver was dropped.
-                        if block_on(sender.send(TuiDriverEvent::Terminal(event))).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => {
-                        let _ = block_on(sender.send(TuiDriverEvent::InputFailed(error)));
-                        break;
-                    }
-                }
-            }
-        })?;
+        .spawn(move || read_driver_events(sender, event::poll, event::read))?;
 
     let dispatch_screen = screen.clone();
     let dispatch_repaint_timer = repaint_timer.clone();
@@ -821,7 +845,14 @@ pub fn spawn_tui_driver<T: TuiView>(
     let dispatch_freeze_repaints_when_unfocused = freeze_repaints_when_unfocused.clone();
     let dispatch_failed = failed.clone();
     let task = ctx.foreground_executor().spawn(async move {
+        let mut batch = 0;
         while let Ok(driver_event) = receiver.recv().await {
+            if batch == 16 {
+                // A continuously ready reader must leave time for shutdown and repaint tasks.
+                futures_lite::future::yield_now().await;
+                batch = 0;
+            }
+            batch += 1;
             let Some(mut app) = weak_app.upgrade() else {
                 break;
             };
@@ -879,6 +910,7 @@ pub fn spawn_tui_driver<T: TuiView>(
         repaint_timer,
         focused,
         freeze_repaints_when_unfocused,
+        input,
         _reader: reader,
         guard,
     })

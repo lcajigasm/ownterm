@@ -2,7 +2,7 @@ use warpui_core::keymap::Keystroke;
 use warpui_core::platform::OperatingSystem;
 use warpui_core::platform::keyboard::KeyCode;
 
-use super::{ModeProvider, TermMode};
+use super::{KeyEventKind, ModeProvider, TermMode};
 
 /// Checks whether the Kitty keyboard protocol requires CSI u encoding for this
 /// keystroke, and if so, returns the encoded sequence.
@@ -14,6 +14,7 @@ pub(super) fn maybe_convert_keystroke_to_csi_u(
     keystroke: &Keystroke,
     key_without_modifiers: Option<&str>,
     chars: Option<&str>,
+    event: KeyEventKind,
     mode_provider: &dyn ModeProvider,
 ) -> Option<Vec<u8>> {
     if !mode_provider.is_term_mode_set(TermMode::KEYBOARD_PROTOCOL) {
@@ -64,7 +65,13 @@ pub(super) fn maybe_convert_keystroke_to_csi_u(
         return None;
     }
 
-    keystroke_to_csi_u(keystroke, key_without_modifiers, chars, mode_provider)
+    keystroke_to_csi_u(
+        keystroke,
+        key_without_modifiers,
+        chars,
+        event,
+        mode_provider,
+    )
 }
 
 /// Encodes a keystroke to a CSI u escape sequence for the Kitty keyboard protocol.
@@ -80,8 +87,7 @@ pub(super) fn maybe_convert_keystroke_to_csi_u(
 /// - When REPORT_ASSOCIATED_TEXT (flag 16) is active, the OS-provided text (`chars`)
 ///   is appended as a colon-separated list of Unicode codepoints (e.g., `;65` for "A").
 /// - Event type encoding (press=1, repeat=2, release=3) is omitted for press events
-///   since press is the default. Repeat/release are not yet handled here; see
-///   `modifier_key_to_csi_u` for modifier key press/release.
+///   since press is the default.
 ///
 /// See functional key definitions: https://sw.kovidgoyal.net/kitty/keyboard-protocol/#functional
 ///
@@ -90,6 +96,7 @@ fn keystroke_to_csi_u(
     keystroke: &Keystroke,
     key_without_modifiers: Option<&str>,
     chars: Option<&str>,
+    event: KeyEventKind,
     mode_provider: &(impl ModeProvider + ?Sized),
 ) -> Option<Vec<u8>> {
     let report_alternate = mode_provider.is_term_mode_set(TermMode::KEYBOARD_REPORT_ALTERNATE_KEYS);
@@ -204,7 +211,7 @@ fn keystroke_to_csi_u(
     // Compute associated text if REPORT_ASSOCIATED_TEXT is active.
     // Per spec: "The associated text must not contain control codes (control codes are code
     // points below U+0020 and codepoints in the C0 and C1 blocks)."
-    let associated_text: Option<String> = if report_text {
+    let associated_text: Option<String> = if report_text && event != KeyEventKind::Release {
         chars
             .filter(|text| !text.is_empty() && !text.chars().any(|c| c.is_control()))
             .map(|text| {
@@ -217,18 +224,18 @@ fn keystroke_to_csi_u(
         None
     };
 
-    // Per the Kitty spec, event type 1 (press) is the default and can be omitted.
-    // We only handle press events for regular keystrokes here; repeat/release events
-    // are not yet plumbed through KeystrokeWithDetails. Modifier key press/release
-    // events are handled separately in modifier_key_to_csi_u.
-    let modifier_part = modifiers.to_string();
+    let modifier_part = match event {
+        KeyEventKind::Press => modifiers.to_string(),
+        KeyEventKind::Repeat => format!("{modifiers}:2"),
+        KeyEventKind::Release => format!("{modifiers}:3"),
+    };
 
     // Build the full sequence: CSI key_part [; modifiers [; text]] u
     // When associated text is present, the modifiers field must always be included
     // (even if it's 1) so the text field is correctly positioned.
     let sequence = if let Some(text) = &associated_text {
         format!("\x1b[{key_part};{modifier_part};{text}u")
-    } else if modifiers > 1 {
+    } else if modifiers > 1 || event != KeyEventKind::Press {
         format!("\x1b[{key_part};{modifier_part}u")
     } else {
         format!("\x1b[{key_part}u")
@@ -275,12 +282,16 @@ pub fn modifier_key_to_csi_u(
     // bit must be included (the "self" bit). For example, pressing Left Shift
     // produces modifiers = 1 + 1 = 2 (base 1 + shift bit 1).
     let modifiers = 1u32
-        + match key_code {
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => 1,
-            KeyCode::AltLeft | KeyCode::AltRight => 2,
-            KeyCode::ControlLeft | KeyCode::ControlRight => 4,
-            KeyCode::SuperLeft | KeyCode::SuperRight => 8,
-            _ => 0,
+        + if is_press {
+            match key_code {
+                KeyCode::ShiftLeft | KeyCode::ShiftRight => 1,
+                KeyCode::AltLeft | KeyCode::AltRight => 2,
+                KeyCode::ControlLeft | KeyCode::ControlRight => 4,
+                KeyCode::SuperLeft | KeyCode::SuperRight => 8,
+                _ => 0,
+            }
+        } else {
+            0
         };
 
     let sequence = if report_event_types {

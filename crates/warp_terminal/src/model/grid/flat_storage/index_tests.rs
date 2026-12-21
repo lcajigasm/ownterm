@@ -305,7 +305,7 @@ mod offset_point_conversion {
         let offset = storage
             .content_offset_at_point(original_point)
             .expect("should be able to convert point to offset");
-        assert_eq!(offset, ByteOffset::from(13));
+        assert_eq!(offset.byte, ByteOffset::from(13));
 
         let point = storage
             .content_offset_to_point(offset)
@@ -325,7 +325,7 @@ mod offset_point_conversion {
         let offset = storage
             .content_offset_at_point(original_point)
             .expect("should be able to convert point to offset");
-        assert_eq!(offset, ByteOffset::from(4));
+        assert_eq!(offset.byte, ByteOffset::from(4));
 
         let point = storage
             .content_offset_to_point(offset)
@@ -334,7 +334,6 @@ mod offset_point_conversion {
     }
 
     #[test]
-    #[ignore = "does not work properly; will re-enable once content offset/point conversion uses a custom type"]
     fn test_wide_char_spacer() {
         // 1: 😀😃
         // 2: 😄\n
@@ -346,7 +345,7 @@ mod offset_point_conversion {
         let offset = storage
             .content_offset_at_point(original_point)
             .expect("should be able to convert point to offset");
-        assert_eq!(offset, ByteOffset::from(4));
+        assert_eq!(offset.byte, ByteOffset::from(4));
 
         let point = storage
             .content_offset_to_point(offset)
@@ -366,7 +365,7 @@ mod offset_point_conversion {
         let offset = storage
             .content_offset_at_point(original_point)
             .expect("should be able to convert point to offset");
-        assert_eq!(offset, ByteOffset::from(14));
+        assert_eq!(offset.byte, ByteOffset::from(14));
 
         let point = storage
             .content_offset_to_point(offset)

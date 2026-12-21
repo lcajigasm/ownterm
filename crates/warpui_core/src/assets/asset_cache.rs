@@ -1,6 +1,6 @@
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -224,9 +224,44 @@ impl AssetStateInternal {
     }
 }
 
+#[derive(Default)]
+struct RawBudget {
+    entries: VecDeque<(AssetHandle, usize)>,
+    bytes: usize,
+}
+
+impl RawBudget {
+    fn record(&mut self, handle: AssetHandle, size: usize, replaced: bool) -> Vec<AssetHandle> {
+        if replaced
+            && let Some(index) = self.entries.iter().position(|(key, _)| *key == handle)
+            && let Some((_, old_size)) = self.entries.remove(index)
+        {
+            self.bytes -= old_size;
+        }
+        let mut removed = Vec::new();
+        if size > AssetCache::MAX_RAW_ASSET_SIZE {
+            removed.push(handle);
+            return removed;
+        }
+        self.entries.push_back((handle, size));
+        self.bytes += size;
+        while self.bytes > AssetCache::MAX_RAW_ASSET_SIZE
+            || self.entries.len() > AssetCache::MAX_RAW_ENTRIES
+        {
+            let Some((old, bytes)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= bytes;
+            removed.push(old);
+        }
+        removed
+    }
+}
+
 /// A general-purpose data cache for managing assets. Generalized to any file type.
 /// Internally handles networking and persistence caching.
 pub struct AssetCache {
+    raw_budget: RefCell<RawBudget>,
     // Note: interior mutability allows us to update the state of an asset
     // without requiring a mutable reference to the AssetCache.
     inner: Rc<RefCell<HashMap<AssetHandle, AssetStateInternal>>>,
@@ -261,6 +296,7 @@ impl Asset for String {
 }
 
 impl AssetCache {
+    const MAX_RAW_ENTRIES: usize = 4096;
     const MAX_RAW_ASSET_SIZE: usize = 320 * 1000 * 1000; // 320MB
     const MAX_VERSIONED_LOCAL_FILE_ASSET_SIZE: usize = 320 * 1000 * 1000; // 320MB
 
@@ -271,6 +307,7 @@ impl AssetCache {
         background_executor: Arc<executor::Background>,
     ) -> Self {
         Self {
+            raw_budget: RefCell::default(),
             inner: Rc::new(RefCell::new(HashMap::new())),
             bundled_asset_provider,
             image_cache,
@@ -281,70 +318,7 @@ impl AssetCache {
 
     /// Tracks the current total size of raw assets in memory.
     pub fn get_total_raw_asset_size(&self) -> usize {
-        self.inner
-            .borrow()
-            .iter()
-            .filter_map(|(handle, state)| {
-                if let AssetStateInternal::Loaded { size_in_bytes, .. } = state
-                    && matches!(handle.source, AssetSource::Raw { .. })
-                {
-                    return Some(*size_in_bytes);
-                }
-                None
-            })
-            .sum()
-    }
-
-    /// Removes the least recently added raw assets until the total size is within the limit.
-    fn evict_raw_assets_if_needed(&self, ctx: &ModelContext<Self>) -> Vec<u32> {
-        let mut total_size = self.get_total_raw_asset_size();
-        let mut assets = self.inner.borrow_mut();
-
-        if total_size <= Self::MAX_RAW_ASSET_SIZE {
-            return vec![];
-        }
-
-        // Collect all raw assets with their timestamps
-        let mut raw_assets: Vec<_> = assets
-            .iter()
-            .filter_map(|(handle, state)| {
-                if matches!(handle.source, AssetSource::Raw { .. })
-                    && let AssetStateInternal::Loaded {
-                        timestamp,
-                        size_in_bytes,
-                        ..
-                    } = state
-                {
-                    return Some((handle.clone(), *timestamp, *size_in_bytes));
-                }
-                None
-            })
-            .collect();
-
-        // Sort by timestamp (oldest first)
-        raw_assets.sort_by_key(|&(_, timestamp, _)| timestamp);
-
-        let mut evicted_image_ids = vec![];
-
-        // Evict until within the limit
-        for (handle, _, size_in_bytes) in raw_assets {
-            if total_size <= Self::MAX_RAW_ASSET_SIZE {
-                break;
-            }
-            if let AssetSource::Raw { id } = &handle.source
-                && assets.remove(&handle).is_some()
-            {
-                assets.insert(handle.clone(), AssetStateInternal::Evicted);
-                ImageCache::as_ref(ctx).evict_image(&handle.source);
-                total_size -= size_in_bytes;
-
-                if let Ok(id) = id.parse::<u32>() {
-                    evicted_image_ids.push(id);
-                }
-            }
-        }
-
-        evicted_image_ids
+        self.raw_budget.borrow().bytes
     }
 
     fn evict_versioned_local_file_assets(
@@ -450,15 +424,8 @@ impl AssetCache {
                         }),
                     );
                 }
-                AssetSource::Raw { id } => {
-                    assets.insert(
-                        key.clone(),
-                        AssetStateInternal::Error(Rc::new(anyhow!(
-                            "Raw image with ID {:?} did not exist",
-                            id
-                        ))),
-                    );
-                }
+                // Raw content has no backing store. Don't retain a tombstone per missing ID.
+                AssetSource::Raw { .. } => return AssetState::Evicted,
             };
         }
 
@@ -477,31 +444,35 @@ impl AssetCache {
             source: source.clone(),
             asset_type: TypeId::of::<T>(),
         };
-        match T::try_from_bytes(bytes) {
+        let (state, size) = match T::try_from_bytes(bytes) {
             Ok(asset) => {
-                let timestamp = instant::now() as u64;
-                let size_in_bytes = asset.size_in_bytes();
-
-                assets.insert(
-                    key.clone(),
+                let size_in_bytes = asset.size_in_bytes().max(bytes.len());
+                (
                     AssetStateInternal::Loaded {
                         data: Rc::new(asset) as Rc<dyn Any>,
-                        timestamp,
+                        timestamp: instant::now() as u64,
                         size_in_bytes,
                     },
-                );
+                    size_in_bytes,
+                )
             }
             Err(err) => {
                 log::warn!("Raw asset conversion failed (ID: {id}): {err:#}");
-                assets.insert(key.clone(), AssetStateInternal::Error(Rc::new(err)));
+                (AssetStateInternal::Error(Rc::new(err)), bytes.len())
             }
         };
-
-        ImageCache::as_ref(ctx).evict_image(&source);
-
+        let replaced = assets.insert(key.clone(), state).is_some();
+        let removed = self.raw_budget.borrow_mut().record(key, size, replaced);
+        let mut image_ids = Vec::new();
+        for handle in removed {
+            assets.remove(&handle);
+            self.image_cache.evict_image(&handle.source);
+            if let AssetSource::Raw { id } = handle.source {
+                image_ids.push(id);
+            }
+        }
+        self.image_cache.evict_image(&source);
         drop(assets);
-        let image_ids = self.evict_raw_assets_if_needed(ctx);
-
         if !image_ids.is_empty() {
             ctx.emit(AssetCacheEvent::ImagesEvicted { image_ids });
         }
@@ -622,7 +593,7 @@ impl AssetCache {
 
 #[derive(Debug, Clone)]
 pub enum AssetCacheEvent {
-    ImagesEvicted { image_ids: Vec<u32> },
+    ImagesEvicted { image_ids: Vec<String> },
 }
 
 impl Entity for AssetCache {

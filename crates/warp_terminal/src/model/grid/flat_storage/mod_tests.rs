@@ -73,7 +73,6 @@ fn test_row_with_double_width_char() {
 ///  4. ♂   2642    MALE SIGN
 ///  5. ️    FE0F    VARIATION SELECTOR-16
 #[test]
-#[ignore = "will not pass until using a version of unicode-width that includes commit afab363"]
 fn test_row_with_complex_emoji() {
     let storage = FlatStorage::from_content_using_rows("🧑🏿‍🦰👩‍🦲🧔🏿‍♂️", 6, Some(1));
 
@@ -351,4 +350,30 @@ fn test_blank_cells_before_hyperlink_are_not_clickable() {
     assert_eq!(flat[1].hyperlink_id(), None);
     assert_eq!(flat[2].c, 'a');
     assert_eq!(flat[2].hyperlink_id(), Some(id));
+}
+
+#[test]
+fn scrollback_budget_discards_whole_utf8_rows_and_resumes_after_overflow() {
+    let mut storage = FlatStorage::from_content_using_rows("abc\n😀\nxyz\n", 10, None);
+    let last = storage.index.content_range_for_row(2).unwrap();
+    let last_bytes = last.end.as_usize() - last.start.as_usize();
+    storage.apply_history_limits(10, last_bytes + 1);
+    assert_eq!(storage.num_truncated_rows(), 2);
+    assert_eq!(storage.total_rows(), 1);
+    assert_eq!(storage.rows_from(0).next().unwrap()[0].c, 'x');
+    storage.apply_history_limits(10, last_bytes);
+    assert_eq!(storage.total_rows(), 1);
+    storage.apply_history_limits(10, 0);
+    assert_eq!(storage.total_rows(), 0);
+    storage.push_rows_from_string("next\n");
+    storage.apply_history_limits(1, 16);
+    assert_eq!(storage.rows_from(0).next().unwrap()[0].c, 'n');
+}
+
+#[test]
+fn scrollback_budget_applies_row_limit_even_for_empty_rows() {
+    let mut storage = FlatStorage::from_content_using_rows("a\n\n\nlast\n", 10, None);
+    storage.apply_history_limits(1, 100);
+    assert_eq!(storage.total_rows(), 1);
+    assert_eq!(storage.rows_from(0).next().unwrap()[0].c, 'l');
 }

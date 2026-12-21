@@ -218,7 +218,7 @@ fn shifted_punctuation_uses_the_terminal_character() {
 }
 
 #[test]
-fn repeats_remain_key_down_events_and_non_modifier_releases_are_ignored() {
+fn key_phases_preserve_repeats_and_releases_bypass_keymaps() {
     let repeat = KeyEvent::new_with_kind(
         KeyCode::Char('a'),
         KeyModifiers::empty(),
@@ -226,7 +226,7 @@ fn repeats_remain_key_down_events_and_non_modifier_releases_are_ignored() {
     );
     assert!(matches!(
         crossterm_event_to_tui_event(CrosstermEvent::Key(repeat)),
-        Some(TuiEvent::KeyDown { .. })
+        Some(TuiEvent::KeyDown { details, .. }) if details.is_repeat
     ));
 
     let release = KeyEvent::new_with_kind(
@@ -234,7 +234,9 @@ fn repeats_remain_key_down_events_and_non_modifier_releases_are_ignored() {
         KeyModifiers::empty(),
         KeyEventKind::Release,
     );
-    assert!(crossterm_event_to_tui_event(CrosstermEvent::Key(release)).is_none());
+    let event = crossterm_event_to_tui_event(CrosstermEvent::Key(release)).unwrap();
+    assert!(event.key_down().is_none());
+    assert!(matches!(event, TuiEvent::KeyUp { keystroke, .. } if keystroke.key == "a"));
 }
 #[test]
 fn paste_preserves_the_complete_payload() {

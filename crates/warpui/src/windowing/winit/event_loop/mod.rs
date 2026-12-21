@@ -28,7 +28,7 @@ use super::app::ClipboardEvent;
 use super::window::DEFAULT_TITLEBAR_HEIGHT;
 #[cfg(windows)]
 use super::windows::{WindowsNetworkConnectionPoint, add_network_connection_listener};
-use crate::Event::{ClearMarkedText, SetMarkedText, TypedCharacters};
+use crate::Event::TypedCharacters;
 use crate::actions::StandardAction;
 use crate::r#async::Timer;
 use crate::event::ModifiersState;
@@ -133,6 +133,7 @@ struct WindowState {
     window_id: crate::WindowId,
     /// The last known modifier key (ctr/alt/etc) state.
     modifiers: keyboard::ModifiersState,
+    ime: crate::windowing::ime::ImeState,
     /// Whether the left Alt key is currently pressed. `ModifiersState` does not distinguish
     /// between left and right Alt, so we track per-side state by watching `KeyboardInput`
     /// events for `KeyCode::AltLeft`/`KeyCode::AltRight`. Used by the extra-meta-keys setting
@@ -174,6 +175,7 @@ impl WindowState {
         Self {
             window_id,
             modifiers: Default::default(),
+            ime: Default::default(),
             left_alt_pressed: false,
             right_alt_pressed: false,
             current_mouse_button_pressed: None,
@@ -493,7 +495,6 @@ pub(super) struct EventLoop {
     window_class: Option<String>,
     state: State,
     proxy: EventLoopProxy<CustomEvent>,
-    ime_enabled: bool,
     /// Last IME cursor area sent to winit, keyed by the target window. On Wayland, used to skip
     /// redundant `set_ime_cursor_area` calls (which can re-trigger IME events on some compositors,
     /// notably KDE Plasma). The window id is part of the key so focusing another Warp window with
@@ -528,7 +529,6 @@ impl EventLoop {
             window_class,
             state: Default::default(),
             proxy,
-            ime_enabled: false,
             last_ime_cursor_area: None,
             downrank_non_nvidia_vulkan_adapters: false,
             #[cfg(target_family = "wasm")]
@@ -748,9 +748,7 @@ impl EventLoop {
                 });
             }
             Event::UserEvent(CustomEvent::ActiveCursorPositionUpdated) => {
-                if self.ime_enabled {
-                    self.update_ime_position();
-                }
+                self.update_ime_position();
             }
             Event::UserEvent(CustomEvent::AboutToSleep) => {
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -1350,6 +1348,7 @@ impl EventLoop {
                         Some(ActiveWindowChange::FocusIn(window_id));
                 } else {
                     self.state.pending_active_window_change = Some(ActiveWindowChange::FocusOut);
+                    return window_state.ime.clear().map(ConvertedEvent::Event);
                 }
                 None
             }
@@ -1524,73 +1523,40 @@ impl EventLoop {
     }
 
     fn handle_ime_event(&mut self, winit_window_id: WinitWindowId, event: ImeEvent) {
-        match event {
-            winit::event::Ime::Enabled => {
-                // Only push a cursor-position update on the disabled→enabled edge. Re-emitting on
-                // every `Enabled` (which some Wayland compositors send after each
-                // `set_ime_cursor_area`) previously fed an infinite Enabled → update_ime_position →
-                // set_ime_cursor_area → Enabled loop on KDE Plasma.
-                let was_enabled = self.ime_enabled;
-                self.ime_enabled = true;
-                log::debug!("IME enabled (was_enabled={was_enabled})");
-                if !was_enabled {
+        let Some(state) = self.state.windows.get_mut(&winit_window_id) else {
+            return;
+        };
+        let events = match event {
+            ImeEvent::Enabled => {
+                // KDE may send Enabled after every cursor update. Only report the rising edge.
+                if state.ime.enable() {
                     self.ui_app
                         .update(|ctx| ctx.report_active_cursor_position_update());
                 }
+                return;
             }
-            winit::event::Ime::Preedit(preedit_text, cursor_position) => {
-                if !self.ime_enabled {
-                    return;
+            ImeEvent::Preedit(text, cursor) => [state.ime.preedit(text, cursor), None],
+            ImeEvent::Commit(chars) => state.ime.commit(chars),
+            ImeEvent::Disabled => {
+                if self
+                    .last_ime_cursor_area
+                    .is_some_and(|(id, ..)| id == state.window_id)
+                {
+                    self.last_ime_cursor_area = None;
                 }
-
-                log::debug!(
-                    "IME preedit: text_len={} cursor={cursor_position:?}",
-                    preedit_text.len()
-                );
-
-                let Some(window_state) = self.state.windows.get_mut(&winit_window_id) else {
-                    return;
-                };
-                let Some(window) = self
-                    .ui_app
-                    .read(|ctx| ctx.windows().platform_window(window_state.window_id))
-                else {
-                    return;
-                };
-
-                let mut window_callbacks = self.callbacks.for_window(window.as_ref());
-                window_callbacks.dispatch_event(SetMarkedText {
-                    marked_text: preedit_text,
-                    selected_range: cursor_position
-                        .map(|cursor_position| cursor_position.0..cursor_position.1)
-                        .unwrap_or(0..0),
-                });
-            }
-            winit::event::Ime::Commit(chars) => {
-                log::debug!("IME commit: chars_len={}", chars.len());
-
-                let Some(window_state) = self.state.windows.get_mut(&winit_window_id) else {
-                    return;
-                };
-                let Some(window) = self
-                    .ui_app
-                    .read(|ctx| ctx.windows().platform_window(window_state.window_id))
-                else {
-                    return;
-                };
-
-                let mut window_callbacks = self.callbacks.for_window(window.as_ref());
-                // We clear the marked text state before inserting typed characters so that the Vim
-                // FSA knows it can interpret the committed text as a user insertion.
-                window_callbacks.dispatch_event(ClearMarkedText);
-                window_callbacks.dispatch_event(TypedCharacters { chars });
-            }
-            winit::event::Ime::Disabled => {
-                log::debug!("IME disabled");
-                self.ime_enabled = false;
-                self.last_ime_cursor_area = None;
+                [state.ime.disable(), None]
             }
         };
+        let Some(window) = self
+            .ui_app
+            .read(|ctx| ctx.windows().platform_window(state.window_id))
+        else {
+            return;
+        };
+        let mut callbacks = self.callbacks.for_window(window.as_ref());
+        for event in events.into_iter().flatten() {
+            callbacks.dispatch_event(event);
+        }
     }
 
     /// Handle events that may be handled by warpui, or maybe not in some cases, e.g. window
@@ -1802,6 +1768,14 @@ impl EventLoop {
         let Some(active_window_id) = self.ui_app.read(|ctx| ctx.windows().active_window()) else {
             return;
         };
+        if !self
+            .state
+            .windows
+            .values()
+            .any(|state| state.window_id == active_window_id && state.ime.is_enabled())
+        {
+            return;
+        }
         let Some(window) = self
             .ui_app
             .update(|ctx| ctx.windows().platform_window(active_window_id))

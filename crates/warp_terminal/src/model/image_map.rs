@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound::Included;
 
 use itertools::Itertools;
@@ -9,6 +9,9 @@ use super::grid::grid_handler::{AbsolutePoint, AbsoluteRectangle};
 use super::iterm_image::ITermImageMetadata;
 use super::kitty::KittyImageMetadata;
 
+// A client can keep adding placements at one cell without advancing scrollback.
+const MAX_IMAGE_PLACEMENTS: usize = 4096;
+
 /// This image cache stores the absolute positions of points, relative to the number of rows
 /// that haven't been truncated yet. Stored absolute points are nearly always stale as we store
 /// the number of lines that have been truncated only when we insert a new image. This means that
@@ -17,7 +20,7 @@ use super::kitty::KittyImageMetadata;
 #[derive(Clone, Default)]
 pub struct ImageMap {
     /// Map of image ids keyed by absolute position.
-    image_ids_by_point: BTreeMap<AbsolutePoint, HashSet<(u32, u32)>>,
+    image_ids_by_point: BTreeMap<AbsolutePoint, BTreeSet<(u32, u32)>>,
     /// Map of absolute positions of a given image id.
     point_by_image_id: BTreeMap<(u32, u32), AbsolutePoint>,
     /// Image with the largest height in the map.
@@ -40,17 +43,6 @@ impl ImageMap {
         self.image_placement_data.get(&(image_id, placement_id))
     }
 
-    pub fn add_image_placement_data(
-        &mut self,
-        image_id: u32,
-        placement_id: u32,
-        image_data: ImagePlacementData,
-    ) {
-        self.largest_height = self.largest_height.max(image_data.height_cells);
-        self.image_placement_data
-            .insert((image_id, placement_id), image_data);
-    }
-
     pub fn place(
         &mut self,
         image_id: u32,
@@ -58,7 +50,25 @@ impl ImageMap {
         primary_point: AbsolutePoint,
         image_type: ImageType,
         num_lines_truncated: u64,
+        image_data: ImagePlacementData,
     ) {
+        self.evict_truncated_absolute_points(num_lines_truncated);
+        self.evict_placement(image_id, placement_id);
+        if primary_point.is_truncated(num_lines_truncated) {
+            return;
+        }
+        if self.point_by_image_id.len() >= MAX_IMAGE_PLACEMENTS
+            && let Some(&(image, placement)) = self
+                .image_ids_by_point
+                .values()
+                .next()
+                .and_then(BTreeSet::first)
+        {
+            self.evict_placement(image, placement);
+        }
+        self.largest_height = self.largest_height.max(image_data.height_cells);
+        self.image_placement_data
+            .insert((image_id, placement_id), image_data);
         self.image_ids_by_point
             .entry(primary_point)
             .or_default()
@@ -66,7 +76,6 @@ impl ImageMap {
         self.point_by_image_id
             .insert((image_id, placement_id), primary_point);
         self.image_type_by_image_id.insert(image_id, image_type);
-        self.evict_truncated_absolute_points(num_lines_truncated);
     }
 
     pub fn evict_images_at_point_with_type(
@@ -137,12 +146,7 @@ impl ImageMap {
                             return false;
                         }
 
-                        let rectangle_start = rectangle.start_row_to_point(0);
-                        let image_end = top_left.add_rows(height);
-
-                        // Since we extended the search window by the height of the largest image, we need to ensure
-                        // images actually overlap with our original search window
-                        image_end >= rectangle_start
+                        top_left.row.saturating_add(height as u64) > rectangle.start_row
                     })
                     .copied()
                     .collect_vec();
@@ -193,7 +197,7 @@ impl ImageMap {
                         Some(placement_data) => placement_data.height_cells,
                         None => return false,
                     };
-                    height != 0 && top_left.add_rows(height).row >= row
+                    height != 0 && top_left.row.saturating_add(height as u64) > row
                 })
             })
     }
@@ -255,6 +259,7 @@ impl ImageMap {
         self.image_placement_data.clear();
         self.image_ids_by_point.clear();
         self.point_by_image_id.clear();
+        self.image_type_by_image_id.clear();
         self.largest_height = 0;
     }
 
@@ -282,6 +287,14 @@ impl ImageMap {
             }
 
             self.point_by_image_id.remove(&(image_id, placement_id));
+            if self
+                .point_by_image_id
+                .range((image_id, 0)..=(image_id, u32::MAX))
+                .next()
+                .is_none()
+            {
+                self.image_type_by_image_id.remove(&image_id);
+            }
         }
     }
 }
@@ -327,3 +340,7 @@ pub struct ImagePlacementData {
     pub height_cells: usize,
     pub image_size: Vector2F,
 }
+
+#[cfg(test)]
+#[path = "image_map_tests.rs"]
+mod tests;

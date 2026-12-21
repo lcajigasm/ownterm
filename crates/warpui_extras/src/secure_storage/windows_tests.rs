@@ -28,3 +28,25 @@ fn test_encrypt_decrypt_returns_same_value() {
         );
     }
 }
+
+#[test]
+fn ownterm_dpapi_rotation_and_removal() {
+    use crate::secure_storage::{Error, SecureStorage as _};
+
+    let root = tempfile::tempdir().unwrap();
+    let storage = SecureStorage::new_with_path("ownterm-test", root.path().to_owned());
+    let key = "temporary-profile";
+    for value in ["synthetic-original", "synthetic-rotated"] {
+        storage.write_value(key, value).unwrap();
+        assert_eq!(storage.read_value(key).unwrap(), value);
+        let encrypted = std::fs::read(storage.storage_file(key)).unwrap();
+        assert!(
+            !encrypted
+                .windows(value.len())
+                .any(|w| w == value.as_bytes())
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+    storage.remove_value(key).unwrap();
+    assert!(matches!(storage.read_value(key), Err(Error::NotFound)));
+}

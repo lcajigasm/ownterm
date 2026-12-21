@@ -1,5 +1,6 @@
 use core::fmt;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::error;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use anyhow::{Result, anyhow};
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops::FilterType;
-use image::{AnimationDecoder, DynamicImage, Frame, ImageBuffer, ImageFormat};
+use image::{AnimationDecoder, DynamicImage, Frame, ImageBuffer, ImageDecoder, ImageFormat};
 use itertools::Itertools;
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use pathfinder_geometry::vector::Vector2I;
@@ -270,6 +271,35 @@ impl CustomImageHeader {
     }
 }
 
+const MAX_BITMAP_PIXELS: u64 = 4096 * 4096;
+const MAX_ANIMATION_FRAMES: usize = 512;
+
+fn check_bitmap_budget((width, height): (u32, u32), frames: usize) -> Result<()> {
+    if width == 0
+        || height == 0
+        || width > 16384
+        || height > 16384
+        || frames == 0
+        || frames > MAX_ANIMATION_FRAMES
+        || u64::from(width) * u64::from(height) * frames as u64 > MAX_BITMAP_PIXELS
+    {
+        return Err(anyhow!(
+            "Bitmap exceeds image budget or has empty dimensions"
+        ));
+    }
+    Ok(())
+}
+
+fn decode_animation(frames: image::Frames<'_>, size: (u32, u32)) -> Result<AnimatedImage> {
+    let mut decoded = Vec::new();
+    for frame in frames {
+        check_bitmap_budget(size, decoded.len() + 1)?;
+        decoded.push(frame?);
+    }
+    check_bitmap_budget(size, decoded.len())?;
+    Ok(AnimatedImage::from(decoded))
+}
+
 impl Asset for ImageType {
     fn try_from_bytes(data: &[u8]) -> anyhow::Result<ImageType> {
         // SVGs are not handled by the guess_format helper function, so we have to manually check
@@ -289,6 +319,7 @@ impl Asset for ImageType {
                 Err(err) => return Err(anyhow!(err.to_string())),
             };
 
+            check_bitmap_budget((custom_warp_header.width, custom_warp_header.height), 1)?;
             let data = data.into();
             let Some(img) = (match custom_warp_header.image_format {
                 CustomImageFormat::Rgb => {
@@ -320,34 +351,21 @@ impl Asset for ImageType {
         }
 
         match image::guess_format(data) {
-            Ok(ImageFormat::Jpeg) => {
-                let img = image::ImageReader::with_format(
-                    std::io::Cursor::new(data),
-                    image::ImageFormat::Jpeg,
-                )
-                .decode()?
-                .into_rgba8();
-                Ok(ImageType::StaticBitmap {
-                    image: Arc::new(StaticImage { img }),
-                })
-            }
-            Ok(ImageFormat::Png) => {
-                let img = image::ImageReader::with_format(
-                    std::io::Cursor::new(data),
-                    image::ImageFormat::Png,
-                )
-                .decode()?
-                .into_rgba8();
+            Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png)) => {
+                let reader = || image::ImageReader::with_format(std::io::Cursor::new(data), format);
+                check_bitmap_budget(reader().into_dimensions()?, 1)?;
+                let img = reader().decode()?.into_rgba8();
                 Ok(ImageType::StaticBitmap {
                     image: Arc::new(StaticImage { img }),
                 })
             }
             Ok(ImageFormat::WebP) => {
                 let decoder = WebPDecoder::new(std::io::Cursor::new(data))?;
+                let size = decoder.dimensions();
+                check_bitmap_budget(size, 1)?;
                 if decoder.has_animation() {
-                    let frames = decoder.into_frames().collect_frames()?;
                     Ok(ImageType::AnimatedBitmap {
-                        image: Arc::new(AnimatedImage::from(frames)),
+                        image: Arc::new(decode_animation(decoder.into_frames(), size)?),
                     })
                 } else {
                     let img = DynamicImage::from_decoder(decoder)?.into_rgba8();
@@ -358,9 +376,10 @@ impl Asset for ImageType {
             }
             Ok(ImageFormat::Gif) => {
                 let decoder = GifDecoder::new(std::io::Cursor::new(data))?;
-                let frames = decoder.into_frames().collect_frames()?;
+                let size = decoder.dimensions();
+                check_bitmap_budget(size, 1)?;
                 Ok(ImageType::AnimatedBitmap {
-                    image: Arc::new(AnimatedImage::from(frames)),
+                    image: Arc::new(decode_animation(decoder.into_frames(), size)?),
                 })
             }
             _ => Ok(ImageType::Unrecognized),
@@ -508,13 +527,13 @@ pub enum CacheOption {
 
 impl From<Vec<Frame>> for AnimatedImage {
     fn from(value: Vec<Frame>) -> Self {
-        let mut duration = 0;
+        let mut duration = 0u32;
         let frames = value
             .into_iter()
             .map(|frame| {
                 let (delay_numerator, delay_denominator) = frame.delay().numer_denom_ms();
                 let delay_ms = (delay_numerator / delay_denominator).max(MIN_REFRESH_DELAY_MS);
-                duration += delay_ms;
+                duration = duration.saturating_add(delay_ms);
 
                 AnimatedImageFrame {
                     image: Arc::new(StaticImage {
@@ -798,8 +817,51 @@ struct RenderedImageCacheKey {
 }
 type RenderedImageCache = HashMap<u64, HashMap<RenderedImageCacheKey, Rc<Image>>>;
 
+#[derive(Default)]
+struct TerminalRenders {
+    entries: VecDeque<(u64, RenderedImageCacheKey, usize)>,
+    bytes: usize,
+}
+
+impl TerminalRenders {
+    fn forget(&mut self, source: u64, size: Option<RenderedImageCacheKey>) {
+        self.entries.retain(|(id, key, bytes)| {
+            if source == *id && size.is_none_or(|size| size == *key) {
+                self.bytes -= bytes;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn reserve(
+        &mut self,
+        source: u64,
+        key: RenderedImageCacheKey,
+        bytes: usize,
+        cache: &mut RenderedImageCache,
+    ) {
+        self.entries.push_back((source, key, bytes));
+        self.bytes += bytes;
+        while self.bytes > 128 * 1024 * 1024 || self.entries.len() > 4096 {
+            let Some((id, old, size)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= size;
+            if let Some(sizes) = cache.get_mut(&id) {
+                sizes.remove(&old);
+                if sizes.is_empty() {
+                    cache.remove(&id);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ImageCache {
+    terminal_renders: Rc<RefCell<TerminalRenders>>,
     /// Map of rendered images of any ImageType already materialized for a certain size and fit.
     /// Uses the hashed AssetSource and rendered-image properties as a key.
     images: Rc<RwLock<RenderedImageCache>>,
@@ -818,6 +880,7 @@ impl ImageCache {
         let cache_key = s.finish();
 
         cache.remove(&cache_key);
+        self.terminal_renders.borrow_mut().forget(cache_key, None);
     }
 
     /// Removes a single cached rendered entry for an asset.
@@ -851,6 +914,9 @@ impl ImageCache {
         };
 
         let mut cache = self.images.write();
+        self.terminal_renders
+            .borrow_mut()
+            .forget(cache_key, Some(rendered_key));
         if let Some(inner_map) = cache.get_mut(&cache_key) {
             inner_map.remove(&rendered_key);
             if inner_map.is_empty() {
@@ -920,6 +986,22 @@ impl ImageCache {
                     }
                 }
 
+                let terminal =
+                    matches!(&asset_source, AssetSource::Raw { id } if id.starts_with("terminal:"));
+                if terminal {
+                    let frames = match (data.as_ref(), animated_image_behavior) {
+                        (
+                            ImageType::AnimatedBitmap { image },
+                            AnimatedImageBehavior::FullAnimation,
+                        ) => image.frames.len(),
+                        _ => 1,
+                    };
+                    if let Err(error) =
+                        check_bitmap_budget((bounds.x() as u32, bounds.y() as u32), frames)
+                    {
+                        return AssetState::FailedToLoad(Rc::new(error));
+                    }
+                }
                 let rendered_image_cache_key = RenderedImageCacheKey {
                     bounds,
                     fit_type,
@@ -954,6 +1036,22 @@ impl ImageCache {
                     };
                 if let Some(cache) = cache {
                     let mut images_cache = RwLockUpgradableReadGuard::upgrade(cache);
+                    if terminal {
+                        let bytes = match image.as_ref() {
+                            Image::Static(bitmap) => bitmap.rgba_bytes().len(),
+                            Image::Animated(animation) => animation
+                                .frames
+                                .iter()
+                                .map(|frame| frame.image.rgba_bytes().len())
+                                .sum(),
+                        };
+                        self.terminal_renders.borrow_mut().reserve(
+                            cache_key,
+                            rendered_image_cache_key,
+                            bytes,
+                            &mut images_cache,
+                        );
+                    }
                     images_cache
                         .entry(cache_key)
                         .or_default()

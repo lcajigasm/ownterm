@@ -19,9 +19,15 @@ const DCS_END: &[u8] = &[0x9c];
 const DCS_END_7BIT: &[u8] = &[0x1b, 0x5c];
 
 struct MockHandler {
+    local: bool,
+    clipboard_reads: usize,
+    title_stack_events: usize,
+    printed: String,
     index: CharsetIndex,
     charset: StandardCharset,
     attr: Option<Attr>,
+    title: Option<String>,
+    clipboard_writes: usize,
     identity_reported: bool,
     d_proto_hooks: Vec<DProtoHook>,
     pluggable_notifications: Vec<(Option<String>, String)>,
@@ -35,6 +41,9 @@ struct MockHandler {
 }
 
 impl Handler for MockHandler {
+    fn allows_local_osc(&self) -> bool {
+        self.local
+    }
     fn is_registered_session(&self, session_id: SessionId) -> bool {
         self.registered_session_ids.contains(&session_id)
     }
@@ -65,19 +74,24 @@ impl Handler for MockHandler {
         let registered_session_ids = self.registered_session_ids.clone();
         let should_validate_dcs_hook_session_id = self.should_validate_dcs_hook_session_id;
         *self = Self {
+            local: self.local,
             registered_session_ids,
             should_validate_dcs_hook_session_id,
             ..Self::default()
         };
     }
 
-    fn set_title(&mut self, _: Option<String>) {}
+    fn set_title(&mut self, title: Option<String>) {
+        self.title = title;
+    }
 
     fn set_cursor_style(&mut self, _: Option<super::CursorStyle>) {}
 
     fn set_cursor_shape(&mut self, _shape: super::CursorShape) {}
 
-    fn input(&mut self, _c: char) {}
+    fn input(&mut self, c: char) {
+        self.printed.push(c);
+    }
 
     fn goto(&mut self, _: VisibleRow, _: usize) {}
 
@@ -173,15 +187,23 @@ impl Handler for MockHandler {
 
     fn reset_color(&mut self, _: usize) {}
 
-    fn clipboard_store(&mut self, _: u8, _: &[u8]) {}
+    fn clipboard_store(&mut self, _: u8, _: &[u8]) {
+        self.clipboard_writes += 1;
+    }
 
-    fn clipboard_load(&mut self, _: u8, _: &str) {}
+    fn clipboard_load(&mut self, _: u8, _: &str) {
+        self.clipboard_reads += 1;
+    }
 
     fn decaln(&mut self) {}
 
-    fn push_title(&mut self) {}
+    fn push_title(&mut self) {
+        self.title_stack_events += 1;
+    }
 
-    fn pop_title(&mut self) {}
+    fn pop_title(&mut self) {
+        self.title_stack_events += 1;
+    }
 
     fn text_area_size_pixels<W: io::Write>(&mut self, _: &mut W) {}
 
@@ -297,9 +319,15 @@ impl Handler for MockHandler {
 impl Default for MockHandler {
     fn default() -> MockHandler {
         MockHandler {
+            local: true,
+            clipboard_reads: 0,
+            title_stack_events: 0,
+            printed: String::new(),
             index: CharsetIndex::G0,
             charset: StandardCharset::Ascii,
             attr: None,
+            title: None,
+            clipboard_writes: 0,
             identity_reported: false,
             d_proto_hooks: Vec::new(),
             pluggable_notifications: Vec::new(),
@@ -1596,4 +1624,182 @@ fn osc_completions_replacement_span_forwards_out_of_range_pair() {
     let (_, handler) = parse_bytes(payload.as_bytes());
 
     assert_eq!(handler.replacement_spans, vec![(usize::MAX, 1)]);
+}
+
+#[test]
+fn sixel_skips_payload_without_buffering_and_recovers_at_terminator() {
+    let (mut parser, mut handler) = parse_bytes(b"\x1bP0;0;0q");
+    for _ in 0..16 {
+        parser.parse_bytes(&mut handler, &[b'~'; 8192], &mut io::sink());
+        assert_eq!(parser.state.dcs_data.data.bytes.capacity(), 0);
+    }
+    parser.parse_bytes(&mut handler, b"\x1b", &mut io::sink());
+    parser.parse_bytes(
+        &mut handler,
+        b"\\\x1b]777;notify;ok;ready\x07",
+        &mut io::sink(),
+    );
+    assert!(handler.d_proto_hooks.is_empty());
+    assert_eq!(
+        handler.pluggable_notifications,
+        vec![(Some("ok".into()), "ready".into())]
+    );
+}
+
+#[test]
+fn oversized_controls_are_discarded_until_termination() {
+    for opener in [
+        b"\x1b]777;notify;title;".as_slice(),
+        b"\x1b\x00]777;notify;title;",
+        UNENCODED_JSON_DCS_START,
+        b"\x1b_G",
+    ] {
+        let (mut parser, mut handler) = parse_bytes(opener);
+        for _ in 0..=MAX_CONTROL_BYTES / 8192 {
+            parser.parse_bytes(&mut handler, &[b'x'; 8192], &mut io::sink());
+        }
+        assert!(parser.state.dcs_data.data.bytes.is_empty());
+        assert!(parser.state.apc_data.bytes.is_empty());
+        parser.parse_bytes(
+            &mut handler,
+            b"\x1b\\\x1b]777;notify;ok;ready\x07",
+            &mut io::sink(),
+        );
+        assert!(handler.d_proto_hooks.is_empty());
+        assert_eq!(
+            handler.pluggable_notifications,
+            vec![(Some("ok".into()), "ready".into())]
+        );
+    }
+}
+
+#[test]
+fn fragmented_ansi_corpus_recovers_after_cancel() {
+    for bytes in [
+        b"\x1b[99999999999999999999;".as_slice(),
+        b"\x1b]8;;https://example.invalid",
+        b"\x1b_Gm=1;",
+        b"\x1bP$f{",
+        b"\xf0\x9f\x8c",
+        b"\x1b[1;2:3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18u",
+    ] {
+        for split in 0..=bytes.len() {
+            let (mut parser, mut handler) = parse_bytes(&bytes[..split]);
+            parser.parse_bytes(&mut handler, &bytes[split..], &mut io::sink());
+            parser.parse_bytes(
+                &mut handler,
+                b"\x18\x1b]777;notify;ok;ready\x07",
+                &mut io::sink(),
+            );
+            assert_eq!(
+                handler.pluggable_notifications,
+                vec![(Some("ok".into()), "ready".into())]
+            );
+        }
+    }
+}
+
+#[test]
+fn control_payloads_do_not_overrun_clipboard_or_title() {
+    let title = format!("\x1b]2;abc\u{202e}{}\x07", "界".repeat(1024));
+    let (mut parser, mut handler) = parse_bytes(title.as_bytes());
+    assert_eq!(handler.title, Some(format!("abc{}", "界".repeat(509))));
+    let clipboard = format!("\x1b]52;c;{}\x07", "YQ==".repeat(262145));
+    parser.parse_bytes(&mut handler, clipboard.as_bytes(), &mut io::sink());
+    assert_eq!(handler.clipboard_writes, 0);
+    parser.parse_bytes(&mut handler, b"\x1b]52;c;YQ==\x07", &mut io::sink());
+    assert_eq!(handler.clipboard_writes, 1);
+}
+
+#[path = "fuzz_tests.rs"]
+mod fuzz;
+
+#[test]
+fn remote_output_cannot_change_local_title_clipboard_or_file_links() {
+    let _guard = FeatureFlag::OscHyperlinks.override_enabled(true);
+    let mut handler = MockHandler {
+        local: false,
+        ..Default::default()
+    };
+    let mut parser = Processor::new();
+    let bytes = b"\x1b]2;spoof\x07\x1b[22t\x1b[23t\x1b]52;c;?\x07\x1b]52;c;YQ==\x07\x1b]8;;https://example.invalid\x07\x1b]8;;file:///tmp/x\x07ready";
+    for chunk in bytes.chunks(2) {
+        parser.parse_bytes(&mut handler, chunk, &mut io::sink());
+    }
+    assert!(handler.title.is_none());
+    assert_eq!(handler.title_stack_events, 0);
+    assert_eq!(handler.clipboard_reads, 0);
+    assert_eq!(handler.clipboard_writes, 0);
+    assert_eq!(handler.hyperlink_events.len(), 2);
+    assert!(handler.hyperlink_events[0].is_some());
+    assert!(handler.hyperlink_events[1].is_none());
+    assert_eq!(handler.printed, "ready");
+}
+
+#[test]
+fn local_osc_rejects_malformed_and_oversized_payloads() {
+    let (mut parser, mut handler) = parse_bytes(
+        b"\x1b]0;safe\x07\x1b[22t\x1b[23t\x1b]52;;?\x07\x1b]52;c;?;extra\x07\x1b]52;cx;YQ==\x07",
+    );
+    assert_eq!(handler.title_stack_events, 2);
+    assert_eq!(handler.clipboard_reads, 1);
+    assert_eq!(handler.clipboard_writes, 0);
+    let giant = format!("\x1b]2;{}\x07", "x".repeat(MAX_TITLE_BYTES + 1));
+    parser.parse_bytes(&mut handler, giant.as_bytes(), &mut io::sink());
+    parser.parse_bytes(&mut handler, b"\x1b]2;broken\xff\x07ready", &mut io::sink());
+    let split = format!("\x1b]2;{};a\x07", "x".repeat(MAX_TITLE_BYTES - 1));
+    parser.parse_bytes(&mut handler, split.as_bytes(), &mut io::sink());
+    assert_eq!(handler.title.as_deref(), Some("safe"));
+    assert_eq!(handler.printed, "ready");
+}
+
+#[test]
+fn terminal_links_respect_origin_and_reject_unsafe_schemes() {
+    for uri in [
+        "https://example.invalid/a?x=3;y=2",
+        "HTTP://localhost:3000",
+        "https://[::1]:8000/",
+    ] {
+        assert!(terminal_link_is_allowed(uri, false), "{uri}");
+        assert!(terminal_link_is_allowed(uri, true), "{uri}");
+    }
+    for uri in [
+        "file:///tmp/a%20b",
+        "file://localhost/Users/a",
+        "mailto:test@example.invalid",
+    ] {
+        assert!(terminal_link_is_allowed(uri, true), "{uri}");
+        assert!(!terminal_link_is_allowed(uri, false), "{uri}");
+    }
+    for uri in [
+        "javascript:alert(1)",
+        "data:text/html,test",
+        "file://remote.invalid/path",
+        "file:////remote/path",
+        "file:///%2Fremote/path",
+        "file:///tmp/a%00",
+        "file:///tmp/%5cshare",
+        "mailto:x%0d%0abcc:y",
+        "https://user@example.invalid",
+        "https:///empty",
+        "https://invalid\u{202e}.com",
+        "https://in\nvalid",
+    ] {
+        assert!(!terminal_link_is_allowed(uri, true), "{uri:?}");
+        assert!(!terminal_link_is_allowed(uri, false), "{uri:?}");
+    }
+}
+
+#[test]
+fn oversized_osc_metadata_clears_previous_link() {
+    let _guard = FeatureFlag::OscHyperlinks.override_enabled(true);
+    let bytes = format!(
+        "\x1b]8;;https://example.invalid\x07\x1b]8;{};https://example.invalid\x07ready",
+        "x".repeat(MAX_HYPERLINK_METADATA_BYTES + 1)
+    );
+    let (_, handler) = parse_bytes(bytes.as_bytes());
+    assert_eq!(handler.hyperlink_events.len(), 2);
+    assert!(handler.hyperlink_events[0].is_some());
+    assert!(handler.hyperlink_events[1].is_none());
+    assert_eq!(handler.printed, "ready");
 }

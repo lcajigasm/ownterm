@@ -954,3 +954,40 @@ fn animated_webp_also_advances_frames() {
         "Frame should wrap back to start after duration"
     );
 }
+
+#[test]
+fn terminal_bitmap_budget_accounts_for_all_frames_and_both_axes() {
+    assert!(check_bitmap_budget((4096, 4096), 1).is_ok());
+    assert!(check_bitmap_budget((4096, 4096), 2).is_err());
+    assert!(check_bitmap_budget((1, 1), MAX_ANIMATION_FRAMES + 1).is_err());
+    assert!(check_bitmap_budget((1, 16385), 1).is_err());
+    assert!(check_bitmap_budget((u32::MAX, u32::MAX), usize::MAX).is_err());
+    assert!(check_bitmap_budget((0, 1), 1).is_err());
+    assert!(check_bitmap_budget((1, 1), 0).is_err());
+}
+
+#[test]
+fn terminal_render_budget_forgets_evicted_and_replaced_sizes() {
+    let mut budget = TerminalRenders::default();
+    let mut cache = RenderedImageCache::new();
+    let key = RenderedImageCacheKey {
+        bounds: Vector2I::new(1, 1),
+        fit_type: FitType::Contain,
+        animated_image_behavior: AnimatedImageBehavior::FullAnimation,
+    };
+    for source in 0..3 {
+        budget.reserve(source, key, 64 * 1024 * 1024, &mut cache);
+        cache.entry(source).or_default().insert(
+            key,
+            Rc::new(Image::Static(Arc::new(StaticImage {
+                img: image::RgbaImage::new(1, 1),
+            }))),
+        );
+    }
+    assert!(!cache.contains_key(&0));
+    assert_eq!(cache.len(), 2);
+    budget.forget(1, Some(key));
+    budget.forget(2, None);
+    assert_eq!(budget.bytes, 0);
+    assert!(budget.entries.is_empty());
+}

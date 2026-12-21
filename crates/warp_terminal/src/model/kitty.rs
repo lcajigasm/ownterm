@@ -17,6 +17,27 @@ use warpui_core::util::{parse_i32, parse_u32};
 
 use super::escape_sequences::C1;
 
+pub const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_IMAGE_CHUNKS: usize = 8192;
+
+pub(crate) fn fits_dimensions(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= 16384
+        && height <= 16384
+        && u64::from(width) * u64::from(height) <= 16 * 1024 * 1024
+}
+
+/// Check bitmap headers before the renderer allocates pixel storage.
+pub fn bitmap_fits_limits(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_IMAGE_BYTES
+        && image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .is_some_and(|(width, height)| fits_dimensions(width, height))
+}
+
 /// Actions specified by the [Kitty Image Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 #[derive(Debug, Clone)]
 pub enum KittyAction {
@@ -79,6 +100,15 @@ impl TryFrom<PendingKittyMessage> for KittyMessage {
     type Error = InvalidKittyPayload;
 
     fn try_from(pending: PendingKittyMessage) -> Result<KittyMessage, InvalidKittyPayload> {
+        if pending.payload.len() > MAX_IMAGE_CHUNKS
+            || pending
+                .payload
+                .iter()
+                .try_fold(0usize, |total, chunk| total.checked_add(chunk.len()))
+                .is_none_or(|total| total > MAX_IMAGE_BYTES)
+        {
+            return Err(InvalidKittyPayload::TooLarge);
+        }
         let mut decoded_payload = vec![];
 
         for payload in pending.payload {
@@ -96,6 +126,11 @@ impl TryFrom<KittyMessage> for KittyImage {
     type Error = InvalidKittyPayload;
 
     fn try_from(message: KittyMessage) -> Result<Self, InvalidKittyPayload> {
+        if message.control_data.pixel_data_format != KittyPixelDataFormat::Png
+            && !fits_dimensions(message.control_data.width, message.control_data.height)
+        {
+            return Err(InvalidKittyPayload::TooLarge);
+        }
         let decoded_data =
             decode_kitty_image_data(message.payload, message.control_data.compressed)?;
 
@@ -184,6 +219,7 @@ impl From<InvalidControlData> for KittyError {
 
 #[derive(Debug, Clone)]
 pub enum InvalidKittyPayload {
+    TooLarge,
     InvalidTransmissionMedium(KittyTransmissionMedium),
     KittyDecodeError(KittyDecodeError),
     InvalidKittyImage(InvalidKittyImage),
@@ -219,6 +255,7 @@ pub enum ShmError {
 
 #[derive(Debug, Clone)]
 pub enum KittyDecodeError {
+    TooLarge,
     InvalidBase64(String),
     InvalidCompression(String),
     InvalidUtf8(String),
@@ -452,21 +489,24 @@ impl KittyPlacementData {
 
         let (desired_width_px, desired_height_px) = match (self.cols, self.rows) {
             (Some(width), None) => {
-                let desired_width_px = ((cell_width as u32) * width) as f32;
+                let desired_width_px = cell_width as f32 * width as f32;
                 (desired_width_px, desired_width_px / aspect_ratio)
             }
             (None, Some(height)) => {
-                let desired_height_px = ((cell_height as u32) * height) as f32;
+                let desired_height_px = cell_height as f32 * height as f32;
                 (desired_height_px * aspect_ratio, desired_height_px)
             }
             (Some(width), Some(height)) => (
-                ((cell_width as u32) * width) as f32,
-                ((cell_height as u32) * height) as f32,
+                cell_width as f32 * width as f32,
+                cell_height as f32 * height as f32,
             ),
             (None, None) => (width_px as f32, height_px as f32),
         };
 
-        Vector2F::new(desired_width_px, desired_height_px)
+        Vector2F::new(
+            desired_width_px.min(max_width_px as f32),
+            desired_height_px.min(max_height_px as f32),
+        )
     }
 }
 
@@ -742,7 +782,21 @@ fn read_file(decoded_payload: Vec<u8>, is_temp: bool) -> Result<Vec<u8>, Invalid
         Err(err) => return Err(KittyDecodeError::InvalidUtf8(err.to_string()).into()),
     };
 
-    let data = match fs::read(path) {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(InvalidKittyPayload::FileError(FileError::FileReadError(
+            "expected regular image file".into(),
+        )));
+    }
+    let data = match fs::File::open(path).and_then(|file| {
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::other("expected regular image file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_IMAGE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }) {
+        Ok(data) if data.len() > MAX_IMAGE_BYTES => return Err(InvalidKittyPayload::TooLarge),
         Ok(data) => data,
         Err(err) => {
             return Err(InvalidKittyPayload::FileError(FileError::FileReadError(
@@ -761,7 +815,6 @@ fn read_file(decoded_payload: Vec<u8>, is_temp: bool) -> Result<Vec<u8>, Invalid
 #[cfg(feature = "local_fs")]
 fn safe_delete_temp_file(path: &str) {
     if is_path_in_temp_dir(path)
-        && path.contains("tty-graphics-protocol")
         && let Err(err) = fs::remove_file(path)
     {
         log::warn!("Failed to delete kitty temporary file (path = {path}): {err:#}");
@@ -770,21 +823,21 @@ fn safe_delete_temp_file(path: &str) {
 
 #[cfg(feature = "local_fs")]
 fn is_path_in_temp_dir(path: &str) -> bool {
-    let temp_dirs = vec!["/tmp", "/var/tmp", "/dev/shm"];
-
-    for temp_dir in temp_dirs {
-        if path.starts_with(temp_dir) {
-            return true;
-        }
-    }
-
-    if let Ok(temp_dir) = env::var("TMPDIR")
-        && path.starts_with(&temp_dir)
-    {
-        return true;
-    }
-
-    false
+    let path = std::path::Path::new(path);
+    let Some(parent) = path.parent().and_then(|parent| parent.canonicalize().ok()) else {
+        return false;
+    };
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().contains("tty-graphics-protocol"))
+        && [
+            env::temp_dir(),
+            "/tmp".into(),
+            "/var/tmp".into(),
+            "/dev/shm".into(),
+        ]
+        .into_iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .any(|dir| parent.starts_with(dir))
 }
 
 #[cfg(all(feature = "local_fs", unix))]
@@ -837,10 +890,12 @@ fn read_from_shared_memory_fd(
     size: Option<usize>,
 ) -> Result<Vec<u8>, InvalidKittyPayload> {
     use std::num::NonZero;
+    use std::os::fd::{FromRawFd, OwnedFd};
 
-    use nix::sys::mman::{MapFlags, ProtFlags, mmap};
+    use nix::sys::mman::{MapFlags, ProtFlags, mmap, munmap};
     use nix::sys::stat::fstat;
 
+    let _owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let file_size = match fstat(fd) {
         Ok(stat) => stat.st_size,
         Err(err) => {
@@ -855,6 +910,10 @@ fn read_from_shared_memory_fd(
     };
 
     let size = size.unwrap_or(file_size);
+
+    if size > MAX_IMAGE_BYTES {
+        return Err(InvalidKittyPayload::TooLarge);
+    }
 
     if file_size < size {
         return Err(InvalidKittyPayload::ShmError(ShmError::ObjectTooSmall {
@@ -884,6 +943,8 @@ fn read_from_shared_memory_fd(
 
     let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, size.into()) };
     let data = slice.to_vec();
+    unsafe { munmap(ptr, size.get()) }
+        .map_err(|_| InvalidKittyPayload::ShmError(ShmError::MmapError))?;
 
     Ok(data)
 }
@@ -903,22 +964,33 @@ pub fn decode_kitty_image_data(
     payload: Vec<u8>,
     compressed: bool,
 ) -> Result<Vec<u8>, KittyDecodeError> {
-    let mut result = payload;
-
-    if compressed {
-        let mut decoder = ZlibDecoder::new(&result[..]);
-        let mut decompresed_bytes = vec![];
-        match decoder.read_to_end(&mut decompresed_bytes) {
-            Ok(_) => {}
-            Err(err) => return Err(KittyDecodeError::InvalidCompression(err.to_string())),
-        };
-        result = decompresed_bytes;
+    if payload.len() > MAX_IMAGE_BYTES {
+        return Err(KittyDecodeError::TooLarge);
     }
+    if !compressed {
+        return Ok(payload);
+    }
+    decode_bounded(&payload, MAX_IMAGE_BYTES)
+}
 
+fn decode_bounded(payload: &[u8], limit: usize) -> Result<Vec<u8>, KittyDecodeError> {
+    let mut result = Vec::new();
+    ZlibDecoder::new(payload)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut result)
+        .map_err(|err| KittyDecodeError::InvalidCompression(err.to_string()))?;
+    if result.len() > limit {
+        return Err(KittyDecodeError::TooLarge);
+    }
     Ok(result)
 }
 
 pub fn set_kitty_png_size(mut image: KittyImage) -> Result<KittyImage, KittyPngError> {
+    if !bitmap_fits_limits(&image.data) {
+        return Err(KittyPngError::InvalidBytes(
+            "unsupported image dimensions or format".into(),
+        ));
+    }
     let image_type = match ImageType::try_from_bytes(&image.data[..]) {
         Ok(image_type) => image_type,
         Err(err) => return Err(KittyPngError::InvalidBytes(err.to_string())),
@@ -971,3 +1043,7 @@ pub fn create_kitty_ok_reply(image_id: u32) -> Vec<u8> {
 pub fn create_kitty_error_reply(image_id: u32, err: KittyError) -> Vec<u8> {
     create_kitty_reply(image_id, format!("{err:?}"))
 }
+
+#[cfg(test)]
+#[path = "kitty_tests.rs"]
+mod tests;

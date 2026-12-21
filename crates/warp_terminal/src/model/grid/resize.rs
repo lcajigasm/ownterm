@@ -1,12 +1,12 @@
 // The code in this file is adapted from the alacritty_terminal crate under the
 // Apache license; see: crates/warp_terminal/src/model/LICENSE-ALACRITTY.
 
-use string_offset::ByteOffset;
 use warp_errors::report_error;
 
 use super::{FullGridClearBehavior, GridHandler};
 use crate::SizeInfo;
 use crate::model::grid::cell::{self, LineLength as _};
+use crate::model::grid::flat_storage::CellOffset;
 use crate::model::grid::{Cursor, Dimensions as _};
 use crate::model::{Point, VisiblePoint, VisibleRow};
 
@@ -301,26 +301,26 @@ impl InitialCursorState {
 }
 
 enum CursorContentOffset {
-    /// Cursor is at the location with the given byte offset in flat storage.
-    AtPoint(ByteOffset),
-    /// Cursor is at cell _after_ the location with the given byte offset in
+    /// Cursor is at the location with the given cell offset in flat storage.
+    AtPoint(CellOffset),
+    /// Cursor is at cell _after_ the location with the given cell offset in
     /// flat storage.  This helps ensure we properly handle `input_needs_wrap`
     /// cases.
-    AtCellAfterPoint(ByteOffset),
+    AtCellAfterPoint(CellOffset),
 }
 
 impl CursorContentOffset {
     fn into_cursor_point(self, new_cols: usize, grid: &GridHandler) -> FinalCursorState {
         match self {
-            Self::AtPoint(byte_offset) => FinalCursorState::AtPoint(
+            Self::AtPoint(cell_offset) => FinalCursorState::AtPoint(
                 grid.flat_storage
-                    .content_offset_to_point(byte_offset)
+                    .content_offset_to_point(cell_offset)
                     .expect("content offset should be valid"),
             ),
-            Self::AtCellAfterPoint(byte_offset) => {
+            Self::AtCellAfterPoint(cell_offset) => {
                 let mut point = grid
                     .flat_storage
-                    .content_offset_to_point(byte_offset)
+                    .content_offset_to_point(cell_offset)
                     .expect("content offset should be valid");
                 // All data is in flat storage at the moment, so we need to
                 // explicitly ask it about row wrapping.

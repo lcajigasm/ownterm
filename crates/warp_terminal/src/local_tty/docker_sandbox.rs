@@ -77,9 +77,7 @@ pub struct DockerSandboxShellStarter {
 impl DockerSandboxShellStarter {
     /// Construct a new starter with a freshly generated `sandbox_id`.
     pub fn new(direct: DirectShellStarter, base_image: Option<String>) -> Self {
-        // Short random ID — 8 hex chars (32 bits) is plenty for realistic
-        // concurrent sandbox counts and keeps container names readable.
-        let sandbox_id = format!("{:08x}", rand::random::<u32>());
+        let sandbox_id = format!("{:032x}", rand::random::<u128>());
         let session_id = direct.session_id();
         Self {
             direct,

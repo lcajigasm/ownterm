@@ -2,11 +2,12 @@ use std::mem::transmute;
 use std::path::Path;
 
 use thiserror::Error;
-use warp_util::path::TargetDirError;
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::Console::{COORD, HPCON};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::core::{HRESULT, HSTRING, PCWSTR, s};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{HRESULT, HSTRING, Owned, PCWSTR, s};
 
 const CREATE_PSUEDOCONSOLE_FN_NAME: &str = "CreatePsuedoConsole";
 const RESIZE_PSUEDOCONSOLE_FN_NAME: &str = "ResizePsuedoConsole";
@@ -22,6 +23,7 @@ type ShowHidePseudoConsoleFn = unsafe extern "system" fn(HPCON, bool) -> HRESULT
 type ReleasePseudoConsoleFn = unsafe extern "system" fn(HPCON) -> HRESULT;
 
 pub struct ConptyApi {
+    _module: Owned<HMODULE>,
     /// Function pointer for CreatePseudoConsole.
     create: CreatePseudoConsoleFn,
     /// Function pointer for ResizePseudoConsole.
@@ -34,10 +36,14 @@ pub struct ConptyApi {
     release: ReleasePseudoConsoleFn,
 }
 
+// DLL handles are process-wide. The function pointers cannot outlive this owning reference.
+unsafe impl Send for ConptyApi {}
+unsafe impl Sync for ConptyApi {}
+
 #[derive(Error, Debug)]
 pub enum ConptyApiError {
     #[error("Failed to construct target directory: {0}")]
-    NoTargetDirectory(#[from] TargetDirError),
+    NoTargetDirectory(#[from] std::io::Error),
     #[error(
         "Failed to load ConPTY library module: {windows_error:#}. DLL file exists: {dll_file_exists:?}"
     )]
@@ -52,21 +58,33 @@ pub enum ConptyApiError {
 
 impl ConptyApi {
     pub(super) unsafe fn load() -> Result<Self, ConptyApiError> {
+        let path = std::env::current_exe()?.with_file_name("conpty.dll");
+        unsafe { Self::load_from(&path) }
+    }
+
+    pub(super) unsafe fn load_from(path: &Path) -> Result<Self, ConptyApiError> {
         type LoadedFn = unsafe extern "system" fn() -> isize;
 
-        let hstring = HSTRING::from("conpty.dll");
+        let hstring = HSTRING::from(path.as_os_str());
         let dll_file_path = PCWSTR::from_raw(hstring.as_ptr());
 
-        let conpty_module = match unsafe { LoadLibraryW(dll_file_path) } {
+        let conpty_module = match unsafe {
+            LoadLibraryExW(
+                dll_file_path,
+                None,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        } {
             Ok(conpty_module) => conpty_module,
             Err(windows_error) => {
-                let dll_file_exists = Path::new("./conpty.dll").try_exists();
+                let dll_file_exists = path.try_exists();
                 return Err(ConptyApiError::LoadLibraryFailed {
                     windows_error,
                     dll_file_exists,
                 });
             }
         };
+        let module = unsafe { Owned::new(conpty_module) };
         let Some(create) = unsafe { GetProcAddress(conpty_module, s!("CreatePseudoConsole")) }
             .map(|create_fn| unsafe { transmute::<LoadedFn, CreatePseudoConsoleFn>(create_fn) })
         else {
@@ -109,6 +127,7 @@ impl ConptyApi {
             });
         };
         Ok(ConptyApi {
+            _module: module,
             create,
             resize,
             close,

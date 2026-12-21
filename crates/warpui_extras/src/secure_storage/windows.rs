@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -102,7 +103,13 @@ impl super::SecureStorage for SecureStorage {
     fn write_value(&self, key: &str, value: &str) -> Result<(), Error> {
         let storage_file = self.storage_file(key);
         let encrypted_bytes = Self::encrypt(key, value.to_string())?;
-        std::fs::write(storage_file, encrypted_bytes).map_err(Error::from)
+        let mut temporary = tempfile::NamedTempFile::new_in(&self.storage_dir)?;
+        temporary.write_all(&encrypted_bytes)?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(storage_file)
+            .map_err(|error| error.error)?;
+        Ok(())
     }
 
     fn read_value(&self, key: &str) -> Result<String, Error> {

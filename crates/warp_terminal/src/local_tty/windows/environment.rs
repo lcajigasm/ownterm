@@ -207,6 +207,7 @@ pub(super) fn get_shell_environment_variables(options: &PtyOptions) -> Vec<u16> 
         );
     }
 
+    env.retain(|name, _| !warp_core::child_environment::is_client_credential(name));
     environment_block(env.into_iter())
 }
 

@@ -106,3 +106,7 @@ pub struct PtyOptions {
     pub node_version_chip_enabled: bool,
     pub close_fds: bool,
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

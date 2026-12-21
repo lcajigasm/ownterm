@@ -1,3 +1,5 @@
+#[cfg(any(winit, test))]
+mod ime;
 #[cfg(winit)]
 pub mod winit;
 

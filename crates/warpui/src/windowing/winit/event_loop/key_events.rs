@@ -144,11 +144,12 @@ pub fn convert_keyboard_input_event(
         keystroke,
         chars,
         details: KeyEventDetails {
+            is_repeat: input.repeat,
             left_alt: window_state.left_alt_pressed,
             right_alt: window_state.right_alt_pressed,
             key_without_modifiers,
         },
-        is_composing: false,
+        is_composing: window_state.ime.is_composing(),
     })
 }
 

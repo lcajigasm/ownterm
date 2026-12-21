@@ -237,3 +237,57 @@ fn spawned_bash_reports_the_executed_binary_as_bash_variable() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn invalid_inherited_shell_path_falls_back_without_panicking() {
+    use command::blocking::Command;
+
+    struct NoPreference;
+    impl AvailableShell for NoPreference {
+        fn get_valid_shell_path_and_type(&self) -> Option<ShellLaunchData> {
+            None
+        }
+    }
+
+    const STAGE: &str = "OWNTERM_SHELL_PATH_TEST";
+    if let Ok(case) = std::env::var(STAGE) {
+        let source = ShellStarter::init(NoPreference).expect("system shell should be available");
+        match case.as_str() {
+            "valid" => assert!(matches!(
+                source,
+                ShellStarterSourceOrWslName::Source(ShellStarterSource::Environment(_))
+            )),
+            "missing" | "unsupported" | "empty" => assert!(matches!(
+                source,
+                ShellStarterSourceOrWslName::Source(
+                    ShellStarterSource::UserDefault(_) | ShellStarterSource::Fallback { .. }
+                )
+            )),
+            _ => panic!("unknown test fixture"),
+        }
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("bash");
+    for (case, value) in [
+        ("valid", "/bin/bash"),
+        ("missing", missing.to_str().unwrap()),
+        ("unsupported", "/bin/ls"),
+        ("empty", ""),
+    ] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("invalid_inherited_shell_path_falls_back_without_panicking")
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env(STAGE, case)
+            .env("WARP_SHELL_PATH", value)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{case}: {output:?}"
+        );
+    }
+}

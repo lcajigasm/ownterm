@@ -52,7 +52,6 @@ fn test_spawn_from_view() {
     });
 }
 
-#[ignore]
 #[test]
 fn test_spawn_abortable_from_view() {
     #[derive(Debug, Default, PartialEq)]
@@ -111,7 +110,7 @@ fn test_spawn_abortable_from_view() {
         let (tx, rx) = futures::channel::oneshot::channel();
         handle.update(&mut app, move |_, c| {
             let abort_handle = c.spawn_abortable(
-                async { 7 },
+                std::future::pending::<usize>(),
                 |_, _, _| {},
                 move |me, _| {
                     me.spawned_outcome = SpawnedOutcome::Aborted;
