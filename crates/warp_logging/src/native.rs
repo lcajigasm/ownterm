@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{IsTerminal, Write, copy};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -470,15 +470,15 @@ fn collect_log_paths_in(log_directory: &Path, logfile_name: &str) -> Result<Vec<
 
 /// Creates a timestamped zip archive containing the current log file
 /// and any older logs for the active instance.
-pub fn create_log_bundle_zip() -> Result<PathBuf> {
+pub fn create_log_bundle_zip(sanitize: impl Fn(&str) -> String) -> Result<PathBuf> {
     let state = LOG_STATE
         .get()
         .ok_or_else(|| anyhow::anyhow!("Logging not initialized"))?;
-    state.create_log_bundle_zip()
+    state.create_log_bundle_zip(sanitize)
 }
 
 impl LogState {
-    fn create_log_bundle_zip(&self) -> Result<PathBuf> {
+    fn create_log_bundle_zip(&self, sanitize: impl Fn(&str) -> String) -> Result<PathBuf> {
         let log_files = collect_log_paths_in(&self.log_directory, &self.logfile_name)?;
         let logfile_stem = self
             .logfile_name
@@ -497,8 +497,8 @@ impl LogState {
             return Err(anyhow::anyhow!("{error_message}"));
         }
 
-        let zip_file = File::create(&zip_path)?;
-        let mut zip_writer = ZipWriter::new(zip_file);
+        let mut zip_file = tempfile::NamedTempFile::new_in(&self.log_directory)?;
+        let mut zip_writer = ZipWriter::new(zip_file.as_file_mut());
         let zip_options =
             SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -509,11 +509,26 @@ impl LogState {
                 .ok_or_else(|| anyhow::anyhow!("Invalid log file name: {}", log_file.display()))?;
             zip_writer.start_file(entry_name, zip_options)?;
 
-            let mut source = File::open(&log_file)?;
-            copy(&mut source, &mut zip_writer)?;
+            anyhow::ensure!(
+                log_file.symlink_metadata()?.is_file(),
+                "Expected a regular log file"
+            );
+            // Keep credentials spanning buffer boundaries intact until redaction.
+            const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            File::open(&log_file)?
+                .take(MAX_LOG_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            anyhow::ensure!(
+                bytes.len() as u64 <= MAX_LOG_BYTES,
+                "Log exceeds the 64 MiB per-file export limit"
+            );
+            let safe = sanitize(&String::from_utf8_lossy(&bytes));
+            zip_writer.write_all(safe.as_bytes())?;
         }
 
-        zip_writer.finish()?;
+        zip_writer.finish()?.sync_all()?;
+        zip_file.persist_noclobber(&zip_path)?;
         Ok(zip_path)
     }
 }

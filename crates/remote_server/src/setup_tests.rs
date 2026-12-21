@@ -701,3 +701,18 @@ fn parse_preinstall_missing_status_falls_open() {
     assert_eq!(result.status, PreinstallStatus::Unknown);
     assert!(result.is_supported());
 }
+
+#[test]
+fn ownterm_remote_state_is_separate_from_warp_channels() {
+    let own = remote_server_dir_for(Channel::Oss);
+    assert_eq!(own, "~/.ownterm/remote-server");
+    for channel in [
+        Channel::Stable,
+        Channel::Preview,
+        Channel::Dev,
+        Channel::Local,
+        Channel::Integration,
+    ] {
+        assert_ne!(own, remote_server_dir_for(channel));
+    }
+}

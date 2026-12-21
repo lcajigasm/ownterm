@@ -350,15 +350,15 @@ fn custom_endpoint_url_requires_public_https() {
 }
 
 #[test]
-fn local_custom_endpoint_url_allows_loopback_and_lan_http() {
+fn local_custom_endpoint_url_allows_loopback_http_and_lan_https() {
     for valid_local in [
         "http://127.0.0.1:11434/v1",
         "http://localhost:1234/v1",
         "http://[::1]:8000/v1",
-        "http://192.168.1.50:8080/v1",
-        "http://10.0.0.5:11434/v1",
-        "http://172.16.0.12:8000/v1",
-        "http://mac-studio.local:8080/v1",
+        "https://192.168.1.50:8080/v1",
+        "https://10.0.0.5:11434/v1",
+        "https://172.16.0.12:8000/v1",
+        "https://mac-studio.local:8080/v1",
     ] {
         assert_eq!(validate_local_custom_endpoint_url(valid_local), Ok(()));
         assert!(
@@ -377,6 +377,9 @@ fn local_custom_endpoint_url_allows_loopback_and_lan_http() {
         );
     }
     for invalid in [
+        "http://192.168.1.50:8080/v1",
+        "http://mac-studio.local:8080/v1",
+        "https://example.com/v1?api_key=fake",
         "http://api.example.com/v1",
         "https://user:pass@api.example.com/v1",
         "ftp://127.0.0.1:11434/v1",
@@ -1490,4 +1493,24 @@ fn grok_expired_refresh_token_ignores_in_flight_refresh() {
         mgr.grok_expired_refresh_token(true),
         Some("refresh".to_string())
     );
+}
+
+#[test]
+fn ownterm_credential_debug_omits_access_refresh_and_endpoint_tokens() {
+    let tokens = GrokTokens {
+        access_token: "fixture-access".into(),
+        refresh_token: Some("fixture-refresh".into()),
+        ..Default::default()
+    };
+    let keys = ApiKeys {
+        openai: Some("fixture-api".into()),
+        custom_endpoints: vec![CustomEndpoint {
+            api_key: "fixture-custom".into(),
+            url: "fixture-address".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let diagnostics = format!("{tokens:?} {keys:#?} {:?}", keys.custom_endpoints[0]);
+    assert!(!diagnostics.contains("fixture-"));
 }

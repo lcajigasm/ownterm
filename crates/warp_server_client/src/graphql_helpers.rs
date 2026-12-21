@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use anyhow::{Result, anyhow};
 use http::StatusCode;
 use instant::Duration;
+use warp_core::channel::ChannelState;
 use warp_errors::report_error;
 use warp_graphql::client::{GraphQLError, Operation, RequestOptions};
 use warpui_core::r#async::BoxFuture;
@@ -111,6 +112,10 @@ pub(crate) async fn send_graphql_request_with_options<QF, O>(
 where
     O: Operation<QF> + Send,
 {
+    anyhow::ensure!(
+        ChannelState::has_server_endpoint(),
+        "Hosted services are disabled"
+    );
     let operation_name = operation.operation_name().map(Cow::into_owned);
     let response = match operation
         .send_request(base_client.owned_http_client(), options)

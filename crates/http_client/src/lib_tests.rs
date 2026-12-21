@@ -6,6 +6,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::*;
+use warp_core::channel::{OzConfig, WarpServerConfig};
 
 struct OptInProvider {
     enabled: AtomicBool,
@@ -76,10 +77,7 @@ fn routing_opt_in_does_not_require_a_cached_token() {
         token: None,
     }));
 
-    let request = client
-        .get(ChannelState::server_root_url().into_owned())
-        .build()
-        .unwrap();
+    let request = client.get("https://example.com").build().unwrap();
 
     assert_eq!(request.wrapped.headers()[iap::IAP_OPT_IN_HEADER], "1");
     assert!(
@@ -105,7 +103,11 @@ fn external_client_omits_automatic_headers_and_preserves_signing_headers() {
         client.set_iap_token_provider(Arc::new(TestIapTokenProvider));
         let url = format!(
             "{}/object?X-Amz-Signature=test%2Bsignature&x-id=PutObject",
-            ChannelState::server_root_url()
+            if ChannelState::has_server_endpoint() {
+                ChannelState::server_root_url()
+            } else {
+                "https://example.com".into()
+            }
         );
         let api_request = client.get(&url).build().unwrap().wrapped;
         assert!(
@@ -118,14 +120,16 @@ fn external_client_omits_automatic_headers_and_preserves_signing_headers() {
                 .headers()
                 .contains_key(headers::TRACE_LINK_HEADER)
         );
-        assert!(
+        assert_eq!(
             api_request
                 .headers()
-                .contains_key(iap::IAP_PROXY_AUTH_HEADER)
+                .contains_key(iap::IAP_PROXY_AUTH_HEADER),
+            ChannelState::has_server_endpoint()
         );
 
         let external_clients = [
             Client::new_external(),
+            Client::external_from_builder(reqwest::Client::builder()).unwrap(),
             #[cfg(feature = "test-util")]
             Client::new_external_for_test(),
         ];
@@ -218,4 +222,18 @@ fn request_carries_trace_link_header_on_warp_header_path() {
 
     let value = value.expect("trace-link header should be added on the warp-header path");
     assert!(value.starts_with("00-"), "unexpected header value: {value}");
+}
+
+#[test]
+fn ownterm_disabled_services_cannot_build_requests() {
+    let services = WarpServerConfig::disabled();
+    let client = Client::new();
+    for root in [
+        services.server_root_url,
+        services.rtc_server_url,
+        OzConfig::disabled().oz_root_url,
+    ] {
+        assert!(client.get(&*root).build().is_err());
+        assert!(client.post(format!("{root}/graphql/v2")).build().is_err());
+    }
 }

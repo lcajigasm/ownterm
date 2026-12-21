@@ -58,7 +58,7 @@ fn commands_spawn_inside_a_job_that_forbids_breakaway() {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawns the test binary");
-    let _job = ProcessJob::create_for(child.id())
+    let _job = ProcessJob::create_for(&child)
         .expect("assigns the child to a job without a breakaway limit");
     child
         .stdin

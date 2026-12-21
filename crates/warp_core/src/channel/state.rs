@@ -62,6 +62,9 @@ impl ChannelState {
     }
 
     pub fn new(channel: Channel, mut config: ChannelConfig) -> Self {
+        if channel == Channel::Oss {
+            config = config.without_warp_services();
+        }
         if let Some(app_id) = app_id_from_bundle() {
             config.app_id = app_id;
         }
@@ -79,6 +82,12 @@ impl ChannelState {
 
     pub fn set(state: ChannelState) {
         *CHANNEL_STATE.lock() = state;
+    }
+
+    /// Whether a hosted server is configured. Test builds may supply a mock server.
+    pub fn has_server_endpoint() -> bool {
+        let root = Self::server_root_url();
+        root.starts_with("https://") || root.starts_with("http://")
     }
 
     pub fn is_release_bundle() -> bool {

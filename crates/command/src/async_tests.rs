@@ -171,6 +171,40 @@ mod windows {
     }
 
     #[test]
+    fn rejected_job_registration_aborts_before_first_instruction() {
+        use crate::windows::CommandExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let mut command = Command::new_in_job("cmd.exe");
+        command
+            .current_dir(dir.path())
+            .args(["/D", "/Q", "/C"])
+            .raw_arg("echo started>ran.txt");
+        let mut rejected_pid = None;
+        let result = command.spawn_in_job_with(|pid, guard| {
+            rejected_pid = Some(pid);
+            assert_eq!(guard.active_processes().unwrap(), 1);
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!marker.exists());
+            Err::<(), _>(std::io::ErrorKind::Interrupted.into())
+        });
+        let error = result.err().expect("Job registration was rejected");
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        let pid = rejected_pid.expect("Registration must run");
+        assert!(eventually(|| !process_exists(pid)));
+        assert!(!marker.exists());
+
+        let (mut child, guard) = command.spawn_in_job().expect("Second spawn succeeds");
+        assert!(eventually(|| child
+            .try_status()
+            .unwrap()
+            .is_some_and(|status| status.success())));
+        assert!(marker.is_file());
+        assert!(eventually(|| !guard.is_alive()));
+    }
+
+    #[test]
     fn terminate_ends_every_process_in_the_job() {
         let (mut child, guard, grandchild) = spawn_powershell_with_grandchild();
         assert!(guard.is_alive());

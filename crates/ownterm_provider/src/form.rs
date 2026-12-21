@@ -77,6 +77,9 @@ pub fn provider_form_to_text(form: &ProviderForm) -> Result<String, String> {
     }) {
         return Err("The provider file must not contain an API key.".to_owned());
     }
+    if text.len() > crate::private_file::MAX_CONFIG_BYTES {
+        return Err("Configuration exceeds 16 KiB".to_owned());
+    }
     Ok(text)
 }
 
@@ -103,12 +106,11 @@ pub fn save_provider_form(path: &Path, form: &ProviderForm) -> Result<(), String
 }
 
 pub fn load_provider_form(path: &Path) -> Result<Option<ProviderForm>, String> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(path)
-        .map_err(|err| format!("Couldn't read {}: {err}", path.display()))?;
-    provider_form_from_text(&text).map(Some)
+    crate::private_file::read_config(path)
+        .map_err(|err| format!("Couldn't read {}: {err}", path.display()))?
+        .as_deref()
+        .map(provider_form_from_text)
+        .transpose()
 }
 
 #[cfg(test)]

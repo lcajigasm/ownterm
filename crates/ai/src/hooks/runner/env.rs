@@ -193,9 +193,10 @@ fn is_scrubbed(name: &OsStr) -> bool {
 }
 
 fn is_protected(name: &OsStr) -> bool {
-    PROTECTED_NAMES
-        .iter()
-        .any(|protected| names_match(name, protected))
+    warp_core::child_environment::is_client_credential(name)
+        || PROTECTED_NAMES
+            .iter()
+            .any(|protected| names_match(name, protected))
 }
 
 /// A name the operating system accepts for an environment variable.

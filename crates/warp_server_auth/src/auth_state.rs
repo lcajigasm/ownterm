@@ -89,6 +89,11 @@ impl AuthState {
     }
     #[cfg(any(test, feature = "test-util"))]
     pub fn new_logged_out_for_test() -> Self {
+        Self::local_session()
+    }
+
+    /// Starts without loading a server identity or persisting an anonymous identifier.
+    pub fn local_session() -> Self {
         Self {
             user: RwLock::new(None),
             anonymous_id: Uuid::new_v4(),

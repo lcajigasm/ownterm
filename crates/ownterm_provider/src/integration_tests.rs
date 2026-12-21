@@ -6,6 +6,8 @@
 //! an existing tokio runtime (pool-based approach). Mock registrations use
 //! `.create_async().await` and assertions use `.assert_async().await`.
 
+use std::{env, process::Command};
+
 use anyhow::{Context, Result};
 
 // ---------------------------------------------------------------------------
@@ -858,4 +860,159 @@ async fn test_local_endpoint_headers() -> Result<()> {
     assert!(headers_with_key.contains(&("authorization", "Bearer ollama-key".to_owned())));
 
     Ok(())
+}
+
+#[test]
+fn rejects_plain_http_outside_loopback_for_all_model_routes() {
+    for host in [
+        "192.168.1.42",
+        "10.0.0.5",
+        "172.16.1.1",
+        "169.254.1.1",
+        "[fd00::1]",
+        "[fe80::1]",
+        "mac.local",
+        "localhost.example",
+        "0.0.0.0",
+    ] {
+        let url = format!("http://{host}/prefix/v1");
+        assert!(crate::models_list_url(&url).is_err());
+        for protocol in [
+            crate::ApiProtocol::OpenAiChatCompletions,
+            crate::ApiProtocol::OpenAiResponses,
+            crate::ApiProtocol::AnthropicMessages,
+        ] {
+            assert!(crate::endpoint_url_for_protocol(&url, protocol).is_err());
+        }
+        let https = format!("https://{host}/prefix/v1");
+        assert_eq!(
+            crate::models_list_url(&https).unwrap().path(),
+            "/prefix/v1/models"
+        );
+    }
+}
+
+#[tokio::test]
+async fn model_requests_never_follow_redirects() -> Result<()> {
+    let mut origin = mockito::Server::new_async().await;
+    let mut other = mockito::Server::new_async().await;
+    let client = crate::model_client_builder()?.build()?;
+    for (method, path) in [("GET", "/v1/models"), ("POST", "/v1/chat/completions")] {
+        let redirect = origin
+            .mock(method, path)
+            .with_status(307)
+            .with_header("location", &format!("{}{path}", other.url()))
+            .create_async()
+            .await;
+        let forbidden = other.mock(method, path).expect(0).create_async().await;
+        let url = format!("{}{path}", origin.url().replace("127.0.0.1", "localhost"));
+        let response = client
+            .request(method.parse()?, url)
+            .header("x-api-key", "fake")
+            .body("private")
+            .send()
+            .await?;
+        assert_eq!(response.status(), 307);
+        redirect.assert_async().await;
+        forbidden.assert_async().await;
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_url_secrets_without_echoing_them() {
+    for suffix in [
+        "?api_key=fake",
+        "?%74oken=fake",
+        "?api-version=v1&key=fake",
+        "#fake",
+    ] {
+        let url = format!("https://example.com/v1{suffix}");
+        assert!(
+            !crate::models_list_url(&url)
+                .unwrap_err()
+                .to_string()
+                .contains("fake")
+        );
+        assert!(crate::format_provider_file("compatible", "chat", Some(&url)).is_err());
+    }
+    let azure = "https://example.com/v1?api-version=2024-10-21";
+    assert!(crate::format_provider_file("compatible", "chat", Some(azure)).is_ok());
+}
+
+#[test]
+fn local_only_restricts_https_inference_and_catalog() -> Result<()> {
+    const CHILD: &str = "OWNTERM_TEST_LOCAL_ONLY_CHILD";
+    if let Ok(mode) = env::var(CHILD) {
+        let remote = "https://api.example.com/v1";
+        assert_eq!(crate::models_list_url(remote).is_err(), mode != "0");
+        assert_eq!(crate::chat_completions_url(remote).is_err(), mode != "0");
+        assert!(crate::models_list_url("https://127.0.0.2/v1").is_ok());
+        assert!(crate::chat_completions_url("http://[::1]:11434/v1").is_ok());
+        return Ok(());
+    }
+    for mode in ["0", "1", "", "true"] {
+        #[expect(
+            clippy::disallowed_types,
+            reason = "The test harness already has a console"
+        )]
+        let result = Command::new(env::current_exe()?)
+            .args([
+                "--exact",
+                "integration_tests::local_only_restricts_https_inference_and_catalog",
+            ])
+            .env(CHILD, mode)
+            .env("OWNTERM_LOCAL_ONLY", mode)
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+    }
+    Ok(())
+}
+
+#[test]
+fn ambiguous_provider_files_and_accidental_keys_fail_without_echoing_input() {
+    for input in [
+        "provider=ollama\nprovider=openai",
+        "model=one\nmodel=two",
+        "api_key_env=FIRST\napi_key_env=SECOND",
+        "base_url=https://a.invalid\nbase_url=https://b.invalid",
+        "sk-fixture=value",
+        "model=sk-fixture",
+        "provider=sk-fixture",
+    ] {
+        let error = crate::parse_provider_file(input).unwrap_err();
+        assert!(!error.to_string().contains("sk-fixture"));
+    }
+}
+
+#[test]
+fn diagnostics_never_format_credential_fields_or_raw_urls() {
+    let key = "test-credential-🔑";
+    assert_eq!(crate::normalize_api_token("123456🔑"), Some("123456🔑"));
+    let inputs = crate::ProviderInputs {
+        provider: Some("compatible".into()),
+        api_key: Some(key.into()),
+        model: Some("test".into()),
+        base_url: Some("http://127.0.0.1:8080/v1".into()),
+        ..Default::default()
+    };
+    let resolved = crate::resolve(&inputs).unwrap();
+    let attempt = crate::Attempt {
+        verify_catalog: false,
+        provider: resolved.provider_id.clone(),
+        protocol: resolved.protocol,
+        model: resolved.model.clone(),
+        endpoint: resolved.endpoint.clone(),
+        api_key: resolved.api_key.clone(),
+        reason: key.into(),
+    };
+    assert_eq!(attempt.api_key.as_deref(), Some(key));
+    let diagnostics = format!("{inputs:#?} {resolved:?} {attempt:?}");
+    assert!(!diagnostics.contains(key));
+    assert!(!diagnostics.contains("127.0.0.1"));
 }

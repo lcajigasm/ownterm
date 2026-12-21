@@ -1,11 +1,15 @@
 use std::ffi::{OsStr, c_void};
 use std::io;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt as _;
 use std::sync::Once;
 
 use anyhow::{Context, Result};
 use warp_errors::report_error;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -16,10 +20,10 @@ use windows::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess, OpenProcess, PROCESS_SET_QUOTA,
-    PROCESS_TERMINATE,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess, GetProcessIdOfThread,
+    OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
-use windows::core::{BOOL, PCWSTR};
+use windows::core::{BOOL, HRESULT, Owned, PCWSTR};
 
 #[derive(Debug, thiserror::Error)]
 pub enum JobObjectError {
@@ -215,12 +219,9 @@ pub(crate) struct ProcessJob {
 }
 
 impl ProcessJob {
-    /// Creates a job and assigns the process with id `pid` to it. The caller must still hold the
-    /// process alive (for example through its `Child`) so the id cannot be recycled before the
-    /// assignment.
-    pub(crate) fn create_for(pid: u32) -> io::Result<Self> {
-        // SAFETY: plain Win32 calls with valid arguments; every handle opened here is closed on
-        // every path (the job through `Drop`, the process handle right after assignment).
+    pub(crate) fn create_for(child: &impl AsRawHandle) -> io::Result<Self> {
+        // SAFETY: the child owns the borrowed process handle throughout assignment.
+        // On any failure the new job is closed by Drop.
         unsafe {
             let job = Self {
                 handle: CreateJobObjectW(None, PCWSTR::null())?.0 as isize,
@@ -233,10 +234,7 @@ impl ProcessJob {
                 &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const c_void,
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )?;
-            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)?;
-            let assigned = AssignProcessToJobObject(job.handle(), process);
-            let _ = CloseHandle(process);
-            assigned?;
+            AssignProcessToJobObject(job.handle(), HANDLE(child.as_raw_handle()))?;
             Ok(job)
         }
     }
@@ -270,6 +268,49 @@ impl Drop for ProcessJob {
     fn drop(&mut self) {
         // SAFETY: the handle is owned by `self` and closed exactly once.
         let _ = unsafe { CloseHandle(self.handle()) };
+    }
+}
+
+/// async-process exposes the process handle but closes the original thread handle.
+/// A freshly suspended child should have exactly one thread. Never resume a thread
+/// whose ownership is ambiguous or has changed since the snapshot.
+pub(crate) fn resume_suspended_child(child: &async_process::Child) -> io::Result<()> {
+    // SAFETY: the snapshot and thread are owned handles, and the child's live
+    // process handle prevents its PID from being reused during the identity check.
+    unsafe {
+        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?);
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let pid = child.id();
+        let mut thread_id = None;
+        Thread32First(*snapshot, &mut entry)?;
+        loop {
+            if entry.th32OwnerProcessID == pid && thread_id.replace(entry.th32ThreadID).is_some() {
+                return Err(io::Error::other("Suspended child has multiple threads"));
+            }
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            match Thread32Next(*snapshot, &mut entry) {
+                Ok(()) => {}
+                Err(error) if error.code() == HRESULT::from_win32(ERROR_NO_MORE_FILES.0) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let id = thread_id.ok_or_else(|| io::Error::other("Suspended child thread missing"))?;
+        let thread = Owned::new(OpenThread(
+            THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME,
+            false,
+            id,
+        )?);
+        if GetProcessIdOfThread(*thread) != pid {
+            return Err(io::Error::other("Suspended child thread ownership changed"));
+        }
+        match ResumeThread(*thread) {
+            1 => Ok(()),
+            u32::MAX => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::other("Unexpected child thread suspend count")),
+        }
     }
 }
 

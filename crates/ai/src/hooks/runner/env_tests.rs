@@ -127,6 +127,8 @@ fn optional_identity_is_set_only_when_known() {
 fn the_host_environment_is_kept_except_for_the_scrub_list_and_prefixes() {
     let mut runner = runner();
     runner.variables.extend([
+        var("OWNTERM_API_KEY", "synthetic"),
+        var("OWNTERM_XAI_API_KEY", "synthetic"),
         var("WARP_API_KEY", "secret"),
         var("WARP_WORKLOAD_TOKEN", "secret"),
         var("WARP_CLOUD_AGENT_OTLP_TOKEN", "secret"),
@@ -152,6 +154,8 @@ fn the_host_environment_is_kept_except_for_the_scrub_list_and_prefixes() {
         var("WARP_SERVER_ROOT_URL", "https://example.test"),
     ]);
     let variables = build(runner, cursor_hook());
+    assert_eq!(value_of(&variables, "OWNTERM_API_KEY"), None);
+    assert_eq!(value_of(&variables, "OWNTERM_XAI_API_KEY"), None);
     for scrubbed in HOST_SCRUB_LIST {
         assert_eq!(value_of(&variables, scrubbed), None, "{scrubbed}");
     }
@@ -225,6 +229,7 @@ fn path_and_home_come_from_the_runner_when_it_has_them() {
 #[test]
 fn the_hook_session_environment_is_applied_but_cannot_touch_protected_names() {
     let session_env = session(&[
+        ("OWNTERM_CUSTOM_API_KEY", "synthetic"),
         ("WARP_PROJECT_DIR", "/hijacked"),
         ("WARP_HOOK_PROTOCOL_VERSION", "99"),
         ("CURSOR_VERSION", "9.9.9"),
@@ -233,6 +238,7 @@ fn the_hook_session_environment_is_applied_but_cannot_touch_protected_names() {
         ("TERM", "dumb"),
     ]);
     let variables = build_with_session(runner(), cursor_hook(), session_env);
+    assert_eq!(value_of(&variables, "OWNTERM_CUSTOM_API_KEY"), None);
     assert_eq!(value_of(&variables, "WARP_PROJECT_DIR"), Some("/work/repo"));
     assert_eq!(
         value_of(&variables, "WARP_HOOK_PROTOCOL_VERSION"),

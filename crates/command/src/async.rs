@@ -398,11 +398,49 @@ impl Command {
     /// [`JobGuard`] that controls its process tree. If attaching the guard fails, the child is
     /// killed before the error is returned.
     pub fn spawn_in_job(&mut self) -> io::Result<(Child, JobGuard)> {
-        let mut child = self.spawn()?;
-        match JobGuard::for_child(&child) {
-            Ok(guard) => Ok((child, guard)),
+        #[cfg(windows)]
+        {
+            self.spawn_in_job_with(|_, guard| Ok(guard))
+        }
+        #[cfg(not(windows))]
+        {
+            let child = self.spawn()?;
+            let guard = JobGuard::for_child(&child)?;
+            Ok((child, guard))
+        }
+    }
+
+    /// Register the job with its cancellation owner before any child code runs.
+    /// Returning an error from the callback aborts startup without running the command.
+    #[cfg(windows)]
+    pub fn spawn_in_job_with<T>(
+        &mut self,
+        register: impl FnOnce(u32, JobGuard) -> io::Result<T>,
+    ) -> io::Result<(Child, T)> {
+        use async_process::windows::CommandExt;
+        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+        let flags = if cfg!(feature = "test-util") {
+            0
+        } else {
+            CREATE_NO_WINDOW.0
+        };
+        self.inner.creation_flags(flags | CREATE_SUSPENDED.0);
+        let result = self.spawn();
+        self.inner.creation_flags(flags);
+        let mut child = result?;
+        let registered = JobGuard::for_child(&child)
+            .and_then(|guard| register(child.id(), guard))
+            .and_then(|owner| {
+                crate::windows::resume_suspended_child(&child)?;
+                Ok(owner)
+            });
+        match registered {
+            Ok(owner) => Ok((child, owner)),
             Err(error) => {
-                let _ = child.kill();
+                if let Err(kill_error) = child.kill() {
+                    log::debug!("Suspended command cleanup: {kill_error}");
+                }
                 Err(error)
             }
         }
@@ -499,7 +537,7 @@ impl JobGuard {
         #[cfg(windows)]
         {
             Ok(Self {
-                job: crate::windows::ProcessJob::create_for(child.id())?,
+                job: crate::windows::ProcessJob::create_for(child)?,
                 ended: AtomicBool::new(false),
             })
         }

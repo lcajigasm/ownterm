@@ -248,6 +248,9 @@ pub async fn spawn_server(
             // Try to spawn the child process.
             let (transport, stderr) = rmcp::transport::TokioChildProcess::builder(
                 tokio::process::Command::new(command).configure(|cmd| {
+                    for name in warp_core::child_environment::inherited_client_credentials() {
+                        cmd.env_remove(name);
+                    }
                     cmd.args(args);
                     if let Some(cwd) = cli_server.cwd_parameter {
                         cmd.current_dir(cwd);

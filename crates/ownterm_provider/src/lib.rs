@@ -7,7 +7,12 @@
 mod agent_tools;
 mod auto;
 mod form;
+#[cfg(not(target_family = "wasm"))]
+mod inference_probe;
 mod models_cache;
+mod private_file;
+pub mod profiles;
+mod rule_trust;
 mod workflows;
 
 #[cfg(test)]
@@ -20,16 +25,21 @@ pub use agent_tools::{
 };
 use anyhow::{Context, anyhow, bail};
 pub use auto::{
-    AUTO_MODEL, Access, Attempt, AttemptFailure, Candidate, CatalogModel, ModelChoice, TaskClass,
-    access_from_environment_with_keys, catalog_models, choose_auto_model_with_keys, choose_model,
-    choose_model_with_keys, classify, classify_failure, loopback_port_open, next_candidate,
-    normalize_pin, preview, priced_on, rank, read_session_pin_text, reason_line,
+    AUTO_MODEL, Access, Attempt, AttemptFailure, Candidate, CatalogModel, ConfiguredModel,
+    ModelChoice, TaskClass, access_from_environment_with_keys, catalog_models,
+    choose_auto_model_with_keys, choose_model, choose_model_for_context, choose_model_for_session,
+    choose_model_with_keys, classify, classify_failure, configured_model, loopback_port_open,
+    next_candidate, normalize_pin, preview, priced_on, rank, read_session_pin_text, reason_line,
     record_last_choice, settings_line, settings_line_with_keys, should_fallback, write_session_pin,
 };
 pub use form::{ProviderForm, load_provider_form, model_choices, save_provider_form};
 pub use models_cache::{
-    available_models, cached_models, default_models_cache_path, store_cached_models,
+    CatalogSnapshot, ModelCatalog, available_models, cached_models, cached_models_for,
+    default_models_cache_path,
 };
+pub use private_file::write_private_export;
+pub use rule_trust::{RulePreview, preview_rule, revoke_rule, trust_rule, trusted_rule};
+use std::io::Write;
 pub use url::Url;
 pub use workflows::{
     LocalWorkflow, default_workflows_dir, list_local_workflows, parse_workflow_file,
@@ -280,7 +290,7 @@ const PRESETS: &[ProviderPreset] = &[
     },
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedEndpoint {
     pub provider_id: String,
     pub protocol: ApiProtocol,
@@ -289,7 +299,15 @@ pub struct ResolvedEndpoint {
     pub api_key: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl std::fmt::Debug for ResolvedEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedEndpoint")
+            .field("protocol", &self.protocol)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProviderInputs {
     pub provider: Option<String>,
     pub base_url: Option<String>,
@@ -297,6 +315,12 @@ pub struct ProviderInputs {
     pub api_key: Option<String>,
     /// Environment variable that holds the key. The file stores this name, not the key.
     pub api_key_env: Option<String>,
+}
+
+impl std::fmt::Debug for ProviderInputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderInputs").finish_non_exhaustive()
+    }
 }
 
 pub fn presets() -> &'static [ProviderPreset] {
@@ -333,7 +357,10 @@ pub fn normalize_api_token(raw: &str) -> Option<&str> {
     if trimmed.is_empty() {
         return None;
     }
-    let stripped = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+    let stripped = if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+    {
         trimmed[7..].trim()
     } else {
         trimmed
@@ -473,27 +500,13 @@ pub fn provider_api_key_env(provider: &str) -> String {
 }
 
 pub fn resolve_from_process_env() -> anyhow::Result<Option<ResolvedEndpoint>> {
-    let file = read_provider_file()?;
-    let api_key_env = file
-        .as_ref()
-        .and_then(|file| file.api_key_env.clone())
-        .unwrap_or_else(|| ENV_API_KEY.to_owned());
-    let provider = env_or(ENV_PROVIDER, file.as_ref().and_then(|f| f.provider.clone()));
-    let api_key = provider
-        .as_deref()
-        .and_then(|id| resolve_provider_env_key(id, Some(&api_key_env)).map(|(_, val)| val))
-        .or_else(|| nonempty_owned(std::env::var(&api_key_env).ok()));
-    let inputs = ProviderInputs {
-        provider,
-        base_url: env_or(ENV_BASE_URL, file.as_ref().and_then(|f| f.base_url.clone())),
-        model: env_or(ENV_MODEL, file.as_ref().and_then(|f| f.model.clone())),
-        api_key,
-        api_key_env: Some(api_key_env),
-    };
-    if inputs.provider.is_none() && inputs.base_url.is_none() && inputs.model.is_none() {
+    let Some(configured) = configured_model()? else {
         return Ok(None);
-    }
-    resolve(&inputs).map(Some)
+    };
+    let catalog = ModelCatalog::configured(&configured.provider, configured.base_url.as_deref())?;
+    catalog
+        .resolve_model(&configured.model, &Default::default())
+        .map(Some)
 }
 
 pub fn resolve(inputs: &ProviderInputs) -> anyhow::Result<ResolvedEndpoint> {
@@ -545,19 +558,36 @@ pub fn resolve(inputs: &ProviderInputs) -> anyhow::Result<ResolvedEndpoint> {
     })
 }
 
-/// True when `url` targets loopback (`localhost`, `127.0.0.0/8`, `::1`) or a private LAN host
-/// (RFC 1918, ULA, link-local, `.local`).
-pub fn is_local_or_private_url(url: &Url) -> bool {
+/// A direct connection prevents system proxies and redirects from receiving model data.
+pub fn model_client_builder() -> anyhow::Result<reqwest::ClientBuilder> {
+    #[cfg(target_family = "wasm")]
+    bail!("Direct model connections require a native client");
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let addresses = [
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+        ];
+        Ok(reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs("localhost", &addresses))
+    }
+}
+
+fn is_loopback_url(url: &Url) -> bool {
     match url.host() {
-        Some(url::Host::Domain(host)) => {
-            host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".local")
-        }
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Some(url::Host::Ipv6(ip)) => {
-            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
-        }
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     }
+}
+
+/// Restrict all model endpoints to this machine, including catalog requests.
+pub fn local_only() -> bool {
+    std::env::var_os("OWNTERM_LOCAL_ONLY").is_some_and(|value| value != "0")
 }
 
 fn validate_endpoint_url(base_url: &str) -> anyhow::Result<Url> {
@@ -565,9 +595,17 @@ fn validate_endpoint_url(base_url: &str) -> anyhow::Result<Url> {
     if !url.username().is_empty() || url.password().is_some() {
         bail!("base_url must not contain credentials; set {ENV_API_KEY} or use the OS keychain");
     }
-    if url.scheme() != "https" && !(url.scheme() == "http" && is_local_or_private_url(&url)) {
+    if url.fragment().is_some() || url.query_pairs().any(|(name, _)| name != "api-version") {
+        bail!(
+            "Only api-version is allowed in a model URL query. Remove fragments and use a separate credential."
+        );
+    }
+    if local_only() && !is_loopback_url(&url) {
+        bail!("OWNTERM_LOCAL_ONLY requires localhost or a loopback address");
+    }
+    if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback_url(&url)) {
         return Err(anyhow!(
-            "OwnTerm model endpoints must use HTTPS; HTTP is allowed only for local or private LAN hosts"
+            "OwnTerm model endpoints must use HTTPS; HTTP is allowed only for localhost and loopback addresses"
         ));
     }
     Ok(url)
@@ -729,8 +767,7 @@ pub fn default_provider_file_path() -> anyhow::Result<std::path::PathBuf> {
     if let Some(path) = nonempty_owned(std::env::var(ENV_PROVIDER_FILE).ok()) {
         return Ok(std::path::PathBuf::from(path));
     }
-    let home = dirs_home().context("HOME is not set")?;
-    Ok(home.join(".ownterm").join("provider.env"))
+    Ok(private_file::managed_dir("")?.join("provider.env"))
 }
 
 pub fn format_provider_file(
@@ -764,27 +801,20 @@ pub fn write_provider_file(
 }
 
 pub(crate) fn write_provider_text(path: &std::path::Path, text: String) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    std::fs::write(path, text)
-        .with_context(|| format!("failed to write provider file {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("failed to set permissions on {}", path.display()))?;
-    }
-    Ok(())
+    anyhow::ensure!(
+        text.len() <= private_file::MAX_CONFIG_BYTES,
+        "Configuration exceeds 16 KiB"
+    );
+    private_file::replace(path, |file| {
+        file.write_all(text.as_bytes())?;
+        Ok(())
+    })
 }
 
 fn validate_provider_token(key: &str, value: &str) -> anyhow::Result<String> {
     let value = value.trim();
     if value.is_empty()
-        || value.contains('=')
+        || (key != "base_url" && value.contains('='))
         || value
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
@@ -837,6 +867,7 @@ struct ProviderFile {
 
 pub(crate) fn parse_provider_file(text: &str) -> anyhow::Result<ProviderFile> {
     let mut file = ProviderFile::default();
+    let mut seen = std::collections::HashSet::new();
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -846,48 +877,50 @@ pub(crate) fn parse_provider_file(text: &str) -> anyhow::Result<ProviderFile> {
             bail!("provider file line {}: expected key=value", index + 1);
         };
         let key = key.trim();
+        if !seen.insert(key) {
+            bail!("provider file line {}: duplicate setting", index + 1);
+        }
         let value = trim_value(value);
         if value.is_empty() {
             continue;
         }
         match key {
-            "provider" => file.provider = Some(value),
-            "base_url" => file.base_url = Some(value),
-            "model" => file.model = Some(value),
+            "provider" => file.provider = Some(validate_provider_token(key, &value)?),
+            "base_url" => file.base_url = Some(validate_provider_token(key, &value)?),
+            "model" => file.model = Some(validate_provider_token(key, &value)?),
             "api_key_env" => file.api_key_env = Some(validate_env_var_name(&value)?),
             "api_key" | "apikey" | "token" | "secret" => {
                 bail!(
                     "{key} must not be stored in the provider file; set {ENV_API_KEY} or the OS keychain"
                 );
             }
-            other => bail!("unknown provider file key '{other}'"),
+            _ => bail!("provider file line {}: unknown setting", index + 1),
         }
     }
     Ok(file)
 }
 
 fn read_provider_file() -> anyhow::Result<Option<ProviderFile>> {
-    let Some(path) = provider_file_path() else {
+    let explicit = nonempty_owned(std::env::var(ENV_PROVIDER_FILE).ok());
+    if explicit.is_none() && dirs_home().is_none() {
         return Ok(None);
-    };
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("failed to read provider file {}", path.display()))?;
-    parse_provider_file(&text).map(Some)
-}
-
-fn provider_file_path() -> Option<std::path::PathBuf> {
-    if let Some(path) = nonempty_owned(std::env::var(ENV_PROVIDER_FILE).ok()) {
-        return Some(std::path::PathBuf::from(path));
     }
-    let home = dirs_home()?;
-    let path = home.join(".ownterm").join("provider.env");
-    path.is_file().then_some(path)
+    let path = default_provider_file_path()?;
+    match private_file::read_config(&path)
+        .with_context(|| format!("failed to read provider file {}", path.display()))?
+    {
+        Some(text) => parse_provider_file(&text).map(Some),
+        None if explicit.is_some() => bail!("failed to read provider file {}", path.display()),
+        None => Ok(None),
+    }
 }
 
 fn dirs_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(std::path::PathBuf::from))
+        .find(|path| path.is_absolute())
 }
 
 fn env_or(name: &str, file_value: Option<String>) -> Option<String> {
@@ -1137,10 +1170,7 @@ mod tests {
     }
 
     #[test]
-    fn allows_lan_http_and_azure_and_responses_protocols() {
-        assert!(chat_completions_url("http://192.168.1.42:11434/v1").is_ok());
-        assert!(chat_completions_url("http://10.0.0.5:8080/v1").is_ok());
-        assert!(chat_completions_url("http://mac-studio.local:11434/v1").is_ok());
+    fn allows_azure_and_responses_protocols() {
         assert!(chat_completions_url("http://example.com/v1").is_err());
 
         let azure_url = chat_completions_url(

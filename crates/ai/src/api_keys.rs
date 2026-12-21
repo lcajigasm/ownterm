@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::send_telemetry_from_ctx;
 use warp_errors::report_error;
 use warp_multi_agent_api as api;
@@ -84,7 +85,7 @@ impl ChatGPTConnectFailure {
 ///
 /// These are used for "Bring Your Own API Key" functionality, allowing
 /// users to use their own API keys instead of Warp's.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApiKeys {
     pub google: Option<String>,
@@ -94,7 +95,13 @@ pub struct ApiKeys {
     pub custom_endpoints: Vec<CustomEndpoint>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+impl std::fmt::Debug for ApiKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiKeys").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomEndpoint {
     pub name: String,
@@ -102,6 +109,14 @@ pub struct CustomEndpoint {
     pub api_key: String,
     pub models: Vec<CustomEndpointModel>,
     pub schema: CustomEndpointSchema,
+}
+
+impl std::fmt::Debug for CustomEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomEndpoint")
+            .field("schema", &self.schema)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The request/response protocol used by a custom inference endpoint.
@@ -399,7 +414,7 @@ pub fn validate_custom_endpoint_url(value: &str) -> Result<(), &'static str> {
 }
 
 /// Validates a direct-inference custom endpoint URL (used by OwnTerm OSS).
-/// Allows HTTPS for any host, and plain HTTP for loopback or private LAN hosts.
+/// Allows HTTPS for any host, and plain HTTP for loopback hosts only.
 pub fn validate_local_custom_endpoint_url(value: &str) -> Result<(), &'static str> {
     let parsed = Url::parse(value).map_err(|_| "Invalid URL")?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -408,9 +423,18 @@ pub fn validate_local_custom_endpoint_url(value: &str) -> Result<(), &'static st
     let Some(host) = parsed.host_str().filter(|host| !host.is_empty()) else {
         return Err("URL must include a host");
     };
-    let is_local = is_restricted_host(host) || host.to_ascii_lowercase().ends_with(".local");
+    if parsed.fragment().is_some() || parsed.query_pairs().any(|(name, _)| name != "api-version") {
+        return Err(
+            "Only api-version is allowed in a model URL query. Remove fragments and use a separate credential.",
+        );
+    }
+    let is_local = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
     if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_local) {
-        return Err("URL must use HTTPS (HTTP is allowed only for local or LAN hosts)");
+        return Err("URL must use HTTPS (HTTP is allowed only for loopback hosts)");
     }
     Ok(())
 }
@@ -510,7 +534,7 @@ impl ApiKeys {
 /// lifecycle rather than a user-pasted static key. `crate::grok_subscription`
 /// owns refreshing them; this module is the storage and request-injection
 /// source of truth that [`ApiKeyManager::api_keys_for_request`] reads from.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GrokTokens {
     pub access_token: String,
     #[serde(default)]
@@ -525,6 +549,14 @@ pub struct GrokTokens {
     /// stored before this field existed.
     #[serde(default)]
     pub connected_at: Option<SystemTime>,
+}
+
+impl std::fmt::Debug for GrokTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrokTokens")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A ChatGPT account linked to the Warp user, as reported by warp-server. The
@@ -685,6 +717,9 @@ fn send_provider_credential_telemetry(
     action: ProviderCredentialTelemetryAction,
     ctx: &mut ModelContext<ApiKeyManager>,
 ) {
+    if ChannelState::channel() == Channel::Oss {
+        return;
+    }
     let Some(provider) = provider_telemetry_provider(provider) else {
         return;
     };
@@ -703,7 +738,11 @@ impl ApiKeyManager {
         let keys = Self::load_keys_from_secure_storage(ctx);
         let custom_endpoint_keys = Self::load_custom_endpoint_keys_from_secure_storage(ctx);
         let resolved_custom_endpoints = keys.custom_endpoints.clone();
-        let grok_tokens = Self::load_grok_tokens_from_secure_storage(ctx);
+        let grok_tokens = if ChannelState::channel() == Channel::Oss {
+            None
+        } else {
+            Self::load_grok_tokens_from_secure_storage(ctx)
+        };
         Self {
             keys,
             custom_endpoints: CustomEndpointState {

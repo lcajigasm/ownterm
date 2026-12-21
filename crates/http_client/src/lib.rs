@@ -160,7 +160,15 @@ impl Client {
 
     /// Creates a pooled client without automatic Warp headers, IAP tokens, or browser credentials.
     pub fn new_external() -> Self {
-        let mut client = Self::new();
+        Self::new().without_warp_credentials()
+    }
+
+    pub fn external_from_builder(builder: reqwest::ClientBuilder) -> reqwest::Result<Self> {
+        Self::from_client_builder(builder).map(Self::without_warp_credentials)
+    }
+
+    fn without_warp_credentials(self) -> Self {
+        let mut client = self;
         client.include_warp_headers = false;
         #[cfg(target_family = "wasm")]
         {
@@ -438,6 +446,9 @@ impl Client {
 
 /// Whether `url` has the origin of the Warp server or its RTC endpoint.
 pub fn is_warp_server_origin(url: &reqwest::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
     [
         ChannelState::server_root_url(),
         ChannelState::rtc_http_url(),
@@ -862,12 +873,16 @@ mod origin_tests {
         // Derive the expected origins from `ChannelState` so the assertion holds
         // regardless of which channel config the test build resolves to.
         let server = reqwest::Url::parse(ChannelState::server_root_url().as_ref()).unwrap();
-        assert!(is_warp_server_origin(&server.join("/graphql/v2").unwrap()));
+        assert_eq!(
+            is_warp_server_origin(&server.join("/graphql/v2").unwrap()),
+            ChannelState::has_server_endpoint()
+        );
 
         let rtc = reqwest::Url::parse(ChannelState::rtc_http_url().as_ref()).unwrap();
-        assert!(is_warp_server_origin(
-            &rtc.join("/api/v1/agent/events/stream").unwrap()
-        ));
+        assert_eq!(
+            is_warp_server_origin(&rtc.join("/api/v1/agent/events/stream").unwrap()),
+            ChannelState::has_server_endpoint()
+        );
     }
 
     #[test]

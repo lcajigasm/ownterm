@@ -10,10 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use url::Url;
 
-use crate::{
-    ENV_API_KEY, ENV_MODEL, ENV_SESSION_MODEL, ProviderInputs, find_preset, read_provider_file,
-    resolve,
-};
+use crate::{ENV_MODEL, ENV_SESSION_MODEL, ModelCatalog, find_preset, read_provider_file};
 
 pub const AUTO_MODEL: &str = "auto";
 const CATALOG_JSON: &str = include_str!("../catalog.json");
@@ -80,14 +77,24 @@ pub struct Candidate {
     pub context_tokens: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Attempt {
+    pub verify_catalog: bool,
     pub provider: String,
     pub protocol: crate::ApiProtocol,
     pub model: String,
     pub endpoint: Url,
     pub api_key: Option<String>,
     pub reason: String,
+}
+
+impl std::fmt::Debug for Attempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attempt")
+            .field("protocol", &self.protocol)
+            .field("verify_catalog", &self.verify_catalog)
+            .finish_non_exhaustive()
+    }
 }
 
 pub enum ModelChoice {
@@ -105,7 +112,7 @@ pub fn catalog_models() -> &'static [CatalogModel] {
 
 pub fn classify(prompt: &str) -> TaskClass {
     let trimmed = prompt.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = trimmed.to_lowercase();
     if is_agent(&lower) {
         return TaskClass::Agent;
     }
@@ -155,11 +162,35 @@ pub fn select(
     access: &[Access],
     preferred_provider: Option<&str>,
 ) -> Result<Selection, String> {
+    select_for_context(class, prompt_chars, models, access, preferred_provider, 0)
+}
+
+fn select_for_context(
+    class: TaskClass,
+    prompt_chars: usize,
+    models: &[CatalogModel],
+    access: &[Access],
+    preferred_provider: Option<&str>,
+    context_bytes: usize,
+) -> Result<Selection, String> {
     let need = requirements(class, prompt_chars);
     let mut fits: Vec<&CatalogModel> = models
         .iter()
         .filter(|model| model_fits(model, &need))
         .collect();
+    let input_tokens = context_bytes.div_ceil(3);
+    let fits_context = |model: &&CatalogModel| {
+        let window = model.context_tokens as usize;
+        let reserve = (window / 4).min(8192);
+        input_tokens <= window - reserve
+    };
+    // If every available window overflows, keep the original ranking so fit_request can trim history.
+    if fits
+        .iter()
+        .any(|model| fits_context(model) && model_available(model, access))
+    {
+        fits.retain(fits_context);
+    }
     fits.sort_by(|left, right| {
         cost(left)
             .cmp(&cost(right))
@@ -287,7 +318,7 @@ pub fn settings_line_with_keys(
     stored_keys: &HashMap<String, String>,
 ) -> String {
     if let Ok(Some((pin_provider, pin_model))) = normalize_pin(session_pin) {
-        return format!("Session pin: {pin_provider}/{pin_model}. Auto is not choosing.");
+        return pin_reason(&pin_provider, &pin_model);
     }
     if !model.trim().eq_ignore_ascii_case(AUTO_MODEL) {
         let model = model.trim();
@@ -296,7 +327,10 @@ pub fn settings_line_with_keys(
         }
         return format!("Default model is {model}. Set the model to Auto to route by cost.");
     }
-    let access = access_from_environment_with_keys(stored_keys);
+    let access = match authorized_access(Some(provider), stored_keys) {
+        Ok(access) => access,
+        Err(err) => return err.to_string(),
+    };
     match select(
         TaskClass::Chat,
         "hello".len(),
@@ -317,15 +351,16 @@ pub fn settings_line_with_keys(
 
 pub fn preview(prompt: &str) -> Result<Vec<String>, String> {
     let class = classify(prompt);
-    let preferred = read_provider_file()
-        .ok()
-        .flatten()
-        .and_then(|file| file.provider);
+    let preferred = configured_model()
+        .map_err(|err| err.to_string())?
+        .map(|config| config.provider);
+    let access =
+        authorized_access(preferred.as_deref(), &HashMap::new()).map_err(|err| err.to_string())?;
     let selection = select(
         class,
         prompt.chars().count(),
         catalog_models(),
-        &access_from_environment(),
+        &access,
         preferred.as_deref(),
     )?;
     let ranked = &selection.ranked;
@@ -353,28 +388,40 @@ pub fn choose_model_with_keys(
     prompt: &str,
     stored_keys: &HashMap<String, String>,
 ) -> anyhow::Result<Option<ModelChoice>> {
-    if let Some((provider, model)) = session_pin()? {
+    choose_model_for_session(prompt, stored_keys, None)
+}
+
+pub fn choose_model_for_session(
+    prompt: &str,
+    stored_keys: &HashMap<String, String>,
+    session_id: Option<u64>,
+) -> anyhow::Result<Option<ModelChoice>> {
+    choose_model_for_context(prompt, stored_keys, session_id, prompt.len())
+}
+
+/// Classify only the current prompt, but size Auto candidates for the serialized messages and tools.
+pub fn choose_model_for_context(
+    prompt: &str,
+    stored_keys: &HashMap<String, String>,
+    session_id: Option<u64>,
+    context_bytes: usize,
+) -> anyhow::Result<Option<ModelChoice>> {
+    if let Some((provider, model)) = session_pin(session_id)? {
         let attempt = pinned_attempt(&provider, &model, stored_keys)?;
         return Ok(Some(ModelChoice::Routed(vec![attempt])));
     }
     let Some(configured) = configured_model()? else {
         return Ok(None);
     };
-    let Configured {
+    let ConfiguredModel {
         provider,
         model,
         base_url,
-        api_key_env,
+        ..
     } = configured;
     if !model.eq_ignore_ascii_case(AUTO_MODEL) {
-        let api_key = configured_key(&provider, api_key_env.as_deref(), stored_keys);
-        let endpoint = resolve(&ProviderInputs {
-            provider: Some(provider),
-            base_url,
-            model: Some(model),
-            api_key,
-            api_key_env,
-        })?;
+        let endpoint = ModelCatalog::configured(&provider, base_url.as_deref())?
+            .resolve_model(&model, stored_keys)?;
         return Ok(Some(ModelChoice::Explicit(endpoint)));
     }
     let attempts = route_auto_with_keys(
@@ -382,6 +429,7 @@ pub fn choose_model_with_keys(
         stored_keys,
         Some(provider.as_str()),
         base_url.as_deref().map(|url| (provider.as_str(), url)),
+        context_bytes,
     )?;
     Ok(Some(ModelChoice::Routed(attempts)))
 }
@@ -392,12 +440,18 @@ pub fn choose_auto_model_with_keys(
     prompt: &str,
     stored_keys: &HashMap<String, String>,
 ) -> anyhow::Result<Vec<Attempt>> {
-    let configured = configured_model().ok().flatten();
+    let configured = configured_model()?;
     let preferred = configured.as_ref().map(|c| c.provider.as_str());
     let configured_base_url = configured
         .as_ref()
         .and_then(|c| c.base_url.as_deref().map(|url| (c.provider.as_str(), url)));
-    route_auto_with_keys(prompt, stored_keys, preferred, configured_base_url)
+    route_auto_with_keys(
+        prompt,
+        stored_keys,
+        preferred,
+        configured_base_url,
+        prompt.len(),
+    )
 }
 
 fn route_auto_with_keys(
@@ -405,15 +459,17 @@ fn route_auto_with_keys(
     stored_keys: &HashMap<String, String>,
     preferred_provider: Option<&str>,
     configured_base_url: Option<(&str, &str)>,
+    context_bytes: usize,
 ) -> anyhow::Result<Vec<Attempt>> {
     let class = classify(prompt);
-    let access = access_from_environment_with_keys(stored_keys);
-    let selection = select(
+    let access = authorized_access(preferred_provider, stored_keys)?;
+    let selection = select_for_context(
         class,
         prompt.chars().count(),
         catalog_models(),
         &access,
         preferred_provider,
+        context_bytes,
     )
     .map_err(|message| anyhow!(message))?;
     log::info!("{}", selection.reason);
@@ -425,6 +481,7 @@ fn route_auto_with_keys(
             attempts.push(attempt_for(
                 candidate,
                 selection.reason.clone(),
+                true,
                 configured_base_url,
                 stored_keys,
             )?);
@@ -436,6 +493,7 @@ fn route_auto_with_keys(
         attempts.push(attempt_for(
             candidate,
             reason_line(class, candidate, previous.as_deref()),
+            true,
             configured_base_url,
             stored_keys,
         )?);
@@ -443,23 +501,20 @@ fn route_auto_with_keys(
     Ok(attempts)
 }
 
-pub fn write_session_pin(text: &str) -> Result<(), String> {
+pub fn write_session_pin(session_id: u64, text: &str) -> Result<(), String> {
     let pin = normalize_pin(text)?;
-    let path = session_model_path().map_err(|err| err.to_string())?;
+    let path = session_model_path(session_id).map_err(|err| err.to_string())?;
+    let parent = path.parent().ok_or("Missing session directory")?;
+    let _lock = crate::private_file::lock_directory(parent).map_err(|err| err.to_string())?;
     match pin {
-        None => {
-            if path.is_file() {
-                std::fs::remove_file(&path).map_err(|err| err.to_string())?;
-            }
-            Ok(())
-        }
-        Some((provider, model)) => write_private_line(&path, &format!("{provider}/{model}\n"))
-            .map_err(|err| err.to_string()),
+        None => crate::private_file::remove_locked(&path),
+        Some((provider, model)) => write_private_line(&path, &format!("{provider}/{model}\n")),
     }
+    .map_err(|err| err.to_string())
 }
 
-pub fn read_session_pin_text() -> String {
-    session_pin()
+pub fn read_session_pin_text(session_id: u64) -> String {
+    session_pin(Some(session_id))
         .ok()
         .flatten()
         .map(|(provider, model)| format!("{provider}/{model}"))
@@ -514,12 +569,87 @@ fn is_agent(lower: &str) -> bool {
         || lower.contains("\tedit ");
     has_edit_word
         || MARKERS.iter().any(|marker| lower.contains(marker))
+        || spanish_agent_instruction(lower)
         || has_numbered_steps(lower)
 }
 
+fn spanish_agent_instruction(lower: &str) -> bool {
+    let text = lower.trim_start_matches(['¿', '¡']);
+    let text = text
+        .strip_prefix("por favor, ")
+        .or_else(|| text.strip_prefix("por favor "))
+        .unwrap_or(text);
+    let instruction = [
+        "puedes ",
+        "podrías ",
+        "podrias ",
+        "quiero que ",
+        "necesito que ",
+        "necesito ",
+        "quiero ",
+    ]
+    .iter()
+    .find_map(|prefix| text.strip_prefix(prefix))
+    .unwrap_or(text)
+    .trim_start();
+    if instruction.starts_with("crees que ") {
+        return false;
+    }
+    let verb = instruction.split(|ch: char| !ch.is_alphabetic()).next();
+    matches!(
+        verb,
+        Some(
+            "arregla"
+                | "arreglar"
+                | "arregles"
+                | "corrige"
+                | "corregir"
+                | "corrijas"
+                | "edita"
+                | "editar"
+                | "edites"
+                | "modifica"
+                | "modificar"
+                | "modifiques"
+                | "crea"
+                | "crear"
+                | "crees"
+                | "añade"
+                | "añadir"
+                | "añadas"
+                | "actualiza"
+                | "actualizar"
+                | "actualices"
+                | "ejecuta"
+                | "ejecutar"
+                | "ejecutes"
+                | "escribe"
+                | "escribir"
+                | "escribas"
+                | "revisa"
+                | "revisar"
+                | "revises"
+                | "analiza"
+                | "analizar"
+                | "analices"
+                | "analízalo"
+                | "analizalo"
+        )
+    ) || [
+        " paso a paso",
+        " y luego ",
+        " y después ",
+        " y despues ",
+        " a continuación, ",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
 fn has_numbered_steps(lower: &str) -> bool {
-    lower.contains("\n1.") && lower.contains("\n2.")
-        || lower.contains("\n1)") && lower.contains("\n2)")
+    let mut lines = lower.lines().map(str::trim_start);
+    lines.any(|line| line.starts_with("1.") || line.starts_with("1)"))
+        && lines.any(|line| line.starts_with("2.") || line.starts_with("2)"))
 }
 
 fn is_long(prompt: &str) -> bool {
@@ -553,7 +683,45 @@ fn is_command(prompt: &str, lower: &str) -> bool {
     if SHELL.contains(&first) {
         return true;
     }
-    (lower.starts_with("how do i ") || lower.starts_with("how to "))
+    let question = lower.trim_start_matches('¿');
+    let spanish = question.starts_with("comando para ")
+        || question.starts_with("dame el comando ")
+        || question.starts_with("dame un comando ")
+        || ["cómo ", "como "].iter().any(|prefix| {
+            question.strip_prefix(prefix).is_some_and(|rest| {
+                let action = rest
+                    .strip_prefix("puedo ")
+                    .unwrap_or(rest)
+                    .split_whitespace()
+                    .next();
+                matches!(
+                    action,
+                    Some(
+                        "listar"
+                            | "listo"
+                            | "ver"
+                            | "veo"
+                            | "buscar"
+                            | "busco"
+                            | "mostrar"
+                            | "muestro"
+                            | "instalar"
+                            | "instalo"
+                            | "ejecutar"
+                            | "ejecuto"
+                            | "copiar"
+                            | "copio"
+                            | "borrar"
+                            | "borro"
+                            | "abrir"
+                            | "abro"
+                            | "cambiar"
+                            | "cambio"
+                    )
+                )
+            })
+        });
+    (spanish || lower.starts_with("how do i ") || lower.starts_with("how to "))
         && prompt.chars().count() <= 64
         && !lower.contains("implement")
 }
@@ -599,8 +767,12 @@ fn model_available(model: &CatalogModel, access: &[Access]) -> bool {
     }
 }
 
-fn cost(model: &CatalogModel) -> i64 {
-    model.input_micros.saturating_add(model.output_micros)
+fn cost(model: &CatalogModel) -> (bool, i64) {
+    let unknown = !model.price_exact && model.input_micros == 0 && model.output_micros == 0;
+    (
+        unknown,
+        model.input_micros.saturating_add(model.output_micros),
+    )
 }
 
 fn prefer(model: &CatalogModel, preferred: Option<&str>) -> u8 {
@@ -622,16 +794,31 @@ fn to_candidate(model: &CatalogModel) -> Candidate {
     }
 }
 
+fn pin_reason(provider: &str, model: &str) -> String {
+    let price = catalog_models()
+        .iter()
+        .find(|entry| entry.provider == provider && entry.id == model)
+        .map(|entry| price_phrase(&to_candidate(entry)))
+        .unwrap_or_else(|| "price unknown".to_owned());
+    format!("Session pin: {provider}/{model}. Auto is not choosing. {price}")
+}
+
 fn price_phrase(candidate: &Candidate) -> String {
+    let date = priced_on();
     if candidate.input_micros == 0 && candidate.output_micros == 0 {
-        return "local, $0".to_owned();
+        if !candidate.price_exact {
+            return "price unknown".to_owned();
+        }
+        if find_preset(&candidate.provider).is_some_and(|preset| preset.is_local) {
+            return format!("local, $0 per 1M tokens (catalog {date})");
+        }
     }
     let input = format_usd(candidate.input_micros);
     let output = format_usd(candidate.output_micros);
     if candidate.price_exact {
-        format!("{input} in / {output} out per 1M")
+        format!("{input} in / {output} out per 1M tokens (exact in catalog {date})")
     } else {
-        format!("~{input} in / ~{output} out per 1M, approximate")
+        format!("~{input} in / ~{output} out per 1M tokens (approximate, catalog {date})")
     }
 }
 
@@ -666,7 +853,7 @@ fn pinned_attempt(
             quality: 3,
             context_tokens: 128_000,
         });
-    let configured = configured_model().ok().flatten();
+    let configured = configured_model()?;
     let configured_base_url = configured.as_ref().and_then(|cfg| {
         cfg.base_url
             .as_deref()
@@ -674,7 +861,8 @@ fn pinned_attempt(
     });
     attempt_for(
         &candidate,
-        format!("Session pin: {provider}/{model}. Auto is not choosing."),
+        pin_reason(provider, model),
+        false,
         configured_base_url,
         stored_keys,
     )
@@ -685,6 +873,7 @@ fn pinned_attempt(
 fn attempt_for(
     candidate: &Candidate,
     reason: String,
+    automatic: bool,
     configured_base_url: Option<(&str, &str)>,
     stored_keys: &HashMap<String, String>,
 ) -> anyhow::Result<Attempt> {
@@ -695,33 +884,20 @@ fn attempt_for(
         .map(|(_, url)| url)
         .or(preset.default_base_url)
         .context("auto catalog provider has no base URL")?;
-    let api_key_env = catalog_models()
-        .iter()
-        .find(|entry| entry.provider == candidate.provider && entry.id == candidate.model)
-        .and_then(|entry| entry.api_key_env.clone());
-    let api_key = key_for(
-        candidate.provider.as_str(),
-        api_key_env.as_deref(),
-        stored_keys,
-    );
-    let endpoint = resolve(&ProviderInputs {
-        provider: Some(candidate.provider.clone()),
-        base_url: Some(base_url.to_owned()),
-        model: Some(candidate.model.clone()),
-        api_key: api_key.clone(),
-        api_key_env,
-    })?;
+    let endpoint = ModelCatalog::configured(&candidate.provider, Some(base_url))?
+        .resolve_model(&candidate.model, stored_keys)?;
     Ok(Attempt {
+        verify_catalog: automatic && crate::is_loopback_url(&endpoint.endpoint),
         provider: candidate.provider.clone(),
         protocol: endpoint.protocol,
         model: candidate.model.clone(),
         endpoint: endpoint.endpoint,
-        api_key,
+        api_key: endpoint.api_key,
         reason,
     })
 }
 
-fn stored_key(provider: &str, stored_keys: &HashMap<String, String>) -> Option<String> {
+pub(crate) fn stored_key(provider: &str, stored_keys: &HashMap<String, String>) -> Option<String> {
     stored_keys
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(provider))
@@ -730,71 +906,28 @@ fn stored_key(provider: &str, stored_keys: &HashMap<String, String>) -> Option<S
         .map(str::to_owned)
 }
 
-fn key_for(
-    provider: &str,
-    catalog_env: Option<&str>,
-    stored_keys: &HashMap<String, String>,
-) -> Option<String> {
-    if let Some(name) = catalog_env
-        && let Some(value) = nonempty_env(name)
-    {
-        return Some(value);
-    }
-    let provider_env = crate::provider_api_key_env(provider);
-    if let Some(value) = nonempty_env(&provider_env) {
-        return Some(value);
-    }
-    if let Some(preset) = find_preset(provider) {
-        for name in preset.standard_env_vars {
-            if let Some(value) = nonempty_env(name) {
-                return Some(value);
-            }
-        }
-    }
-    if let Some(file) = read_provider_file().ok().flatten()
-        && file
-            .provider
-            .as_deref()
-            .is_some_and(|file_provider| file_provider.eq_ignore_ascii_case(provider))
-    {
-        let name = file.api_key_env.as_deref().unwrap_or(ENV_API_KEY);
-        if let Some(value) = nonempty_env(name) {
-            return Some(value);
-        }
-    }
-    if nonempty_env(crate::ENV_PROVIDER)
-        .as_deref()
-        .is_some_and(|env_provider| env_provider.eq_ignore_ascii_case(provider))
-        && let Some(value) = nonempty_env(ENV_API_KEY)
-    {
-        return Some(value);
-    }
-    stored_key(provider, stored_keys)
+pub struct ConfiguredModel {
+    pub provider: String,
+    pub provider_is_implicit: bool,
+    pub model: String,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
 }
 
-fn configured_key(
-    provider: &str,
-    api_key_env: Option<&str>,
-    stored_keys: &HashMap<String, String>,
-) -> Option<String> {
-    crate::resolve_provider_env_key(provider, api_key_env)
-        .map(|(_, value)| value)
-        .or_else(|| stored_key(provider, stored_keys))
-}
-
-struct Configured {
-    provider: String,
-    model: String,
-    base_url: Option<String>,
-    api_key_env: Option<String>,
-}
-
-fn configured_model() -> anyhow::Result<Option<Configured>> {
+pub fn configured_model() -> anyhow::Result<Option<ConfiguredModel>> {
     let file = read_provider_file()?;
     let provider = crate::env_or(
         crate::ENV_PROVIDER,
         file.as_ref().and_then(|file| file.provider.clone()),
     );
+    let file = file.filter(|saved| {
+        saved
+            .provider
+            .as_deref()
+            .and_then(find_preset)
+            .map(|p| p.id)
+            == provider.as_deref().and_then(find_preset).map(|p| p.id)
+    });
     let model = crate::env_or(ENV_MODEL, file.as_ref().and_then(|file| file.model.clone()));
     let base_url = crate::env_or(
         crate::ENV_BASE_URL,
@@ -803,8 +936,12 @@ fn configured_model() -> anyhow::Result<Option<Configured>> {
     let api_key_env = file.and_then(|file| file.api_key_env);
     match (provider, model) {
         (None, None) if base_url.is_none() => Ok(None),
-        (provider, model) => Ok(Some(Configured {
-            provider: provider.unwrap_or_else(|| "compatible".to_owned()),
+        (provider, model) => Ok(Some(ConfiguredModel {
+            provider_is_implicit: provider.is_none(),
+            provider: find_preset(provider.as_deref().unwrap_or("compatible"))
+                .context("Unknown model provider")?
+                .id
+                .to_owned(),
             model: model.unwrap_or_default(),
             base_url,
             api_key_env,
@@ -812,88 +949,109 @@ fn configured_model() -> anyhow::Result<Option<Configured>> {
     }
 }
 
-fn session_pin() -> anyhow::Result<Option<(String, String)>> {
-    if let Some(from_env) = nonempty_env(ENV_SESSION_MODEL) {
-        return normalize_pin(&from_env).map_err(|message| anyhow!(message));
-    }
-    let path = session_model_path()?;
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
+fn session_pin(session_id: Option<u64>) -> anyhow::Result<Option<(String, String)>> {
+    let Some(session_id) = session_id else {
+        return default_pin();
+    };
+    let path = session_model_path(session_id)?;
+    let Some(text) = crate::private_file::read_config(&path)? else {
+        return default_pin();
+    };
     normalize_pin(text.trim()).map_err(|message| anyhow!(message))
-}
-
-pub fn access_from_environment() -> Vec<Access> {
-    access_from_environment_with_keys(&HashMap::new())
 }
 
 pub fn access_from_environment_with_keys(stored_keys: &HashMap<String, String>) -> Vec<Access> {
     let configured = configured_model().ok().flatten();
-    catalog_models()
-        .iter()
-        .map(|model| model.provider.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(|provider| {
-            let preset = find_preset(provider);
-            let probe_url = configured
-                .as_ref()
-                .filter(|cfg| cfg.provider.eq_ignore_ascii_case(provider))
-                .and_then(|cfg| cfg.base_url.as_deref())
-                .or_else(|| preset.and_then(|preset| preset.default_base_url));
-            let reachable = probe_url.is_some_and(loopback_port_open);
-            let key_present = catalog_models().iter().any(|model| {
-                model.provider == provider
-                    && model
-                        .api_key_env
-                        .as_deref()
-                        .is_some_and(|name| nonempty_env(name).is_some())
-            }) || key_for(provider, None, stored_keys).is_some();
-            Access {
-                provider: provider.to_owned(),
-                key_present,
-                reachable,
-            }
-        })
-        .collect()
+    authorized_access(
+        configured.as_ref().map(|config| config.provider.as_str()),
+        stored_keys,
+    )
+    .unwrap_or_default()
+}
+
+fn authorized_providers(
+    preferred: Option<&str>,
+    allowlist: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
+    let names = allowlist
+        .or(preferred)
+        .context("Choose a provider before using Auto")?;
+    let mut ids = Vec::new();
+    for name in names.split(',') {
+        let preset = find_preset(name.trim()).context("Invalid provider in Auto selection")?;
+        if !ids.iter().any(|id| id == preset.id) {
+            ids.push(preset.id.to_owned());
+        }
+    }
+    Ok(ids)
+}
+
+fn authorized_access(
+    preferred: Option<&str>,
+    stored_keys: &HashMap<String, String>,
+) -> anyhow::Result<Vec<Access>> {
+    let configured = configured_model()?;
+    let allowlist = std::env::var_os("OWNTERM_AUTO_PROVIDERS");
+    let ids = authorized_providers(
+        preferred,
+        allowlist.as_deref().map(|v| v.to_str().unwrap_or_default()),
+    )?;
+    let mut access = Vec::new();
+    for provider in ids {
+        let preset = find_preset(&provider).context("Unknown Auto provider")?;
+        let base_url = configured
+            .as_ref()
+            .filter(|cfg| cfg.provider.eq_ignore_ascii_case(&provider))
+            .and_then(|cfg| cfg.base_url.as_deref())
+            .or(preset.default_base_url)
+            .context("Set a base URL before using Auto")?;
+        let url = Url::parse(base_url)?;
+        if crate::local_only() && !crate::is_loopback_url(&url) {
+            continue;
+        }
+        let key_present = ModelCatalog::configured(&provider, Some(base_url))?
+            .inference_key(stored_keys)
+            .is_some();
+        let reachable = loopback_port_open(base_url);
+        access.push(Access {
+            provider,
+            key_present,
+            reachable,
+        });
+    }
+    if crate::local_only() && !access.iter().any(|entry| entry.reachable) {
+        bail!(
+            "Local-only mode: start your selected model server on loopback. Cloud fallback is disabled."
+        );
+    }
+    Ok(access)
 }
 
 fn read_last_choice() -> Option<String> {
     let path = last_choice_path().ok()?;
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::private_file::read_config(&path).ok()??;
     let line = text.trim();
     (!line.is_empty()).then(|| line.to_owned())
 }
 
-fn session_model_path() -> anyhow::Result<std::path::PathBuf> {
-    Ok(crate::dirs_home()
-        .context("HOME is not set")?
-        .join(".ownterm")
-        .join("session-model"))
+fn default_pin() -> anyhow::Result<Option<(String, String)>> {
+    nonempty_env(ENV_SESSION_MODEL)
+        .map(|from_env| normalize_pin(&from_env).map_err(|message| anyhow!(message)))
+        .transpose()
+        .map(Option::flatten)
+}
+
+fn session_model_path(session_id: u64) -> anyhow::Result<std::path::PathBuf> {
+    anyhow::ensure!(session_id != 0, "A live terminal session ID is required");
+    Ok(crate::private_file::managed_dir("session-models")?.join(session_id.to_string()))
 }
 
 fn last_choice_path() -> anyhow::Result<std::path::PathBuf> {
-    Ok(crate::dirs_home()
-        .context("HOME is not set")?
-        .join(".ownterm")
-        .join("last-auto.txt"))
+    Ok(crate::private_file::managed_dir("")?.join("last-auto.txt"))
 }
 
 fn write_private_line(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    crate::write_provider_text(path, text.to_owned())
 }
 
 fn nonempty_env(name: &str) -> Option<String> {

@@ -239,6 +239,7 @@ impl AuthSession {
     }
 
     pub async fn get_or_refresh_access_token(&self) -> Result<AuthToken> {
+        Self::require_hosted_auth()?;
         if cfg!(feature = "skip_login") {
             bail!("skip_login enabled; failing all authenticated requests");
         }
@@ -380,11 +381,22 @@ impl AuthSession {
         }
     }
 
+    fn require_hosted_auth() -> StdResult<(), UserAuthenticationError> {
+        if ChannelState::has_server_endpoint() {
+            Ok(())
+        } else {
+            Err(UserAuthenticationError::Unexpected(anyhow::anyhow!(
+                "Hosted authentication is disabled"
+            )))
+        }
+    }
+
     /// Exchanges a long-lived token for fresh [`Credentials`].
     pub async fn exchange_credentials(
         &self,
         token: LoginToken,
     ) -> StdResult<Credentials, UserAuthenticationError> {
+        Self::require_hosted_auth()?;
         match token {
             LoginToken::Firebase(firebase_token) => {
                 let tokens = self
@@ -404,6 +416,7 @@ impl AuthSession {
     pub async fn request_device_code(
         &self,
     ) -> StdResult<oauth2::StandardDeviceAuthorizationResponse, UserAuthenticationError> {
+        Self::require_hosted_auth()?;
         self.oauth_client
             .exchange_device_code()
             .request_async(self.client.as_ref())
@@ -417,6 +430,7 @@ impl AuthSession {
         details: &oauth2::StandardDeviceAuthorizationResponse,
         timeout: Duration,
     ) -> StdResult<FirebaseToken, UserAuthenticationError> {
+        Self::require_hosted_auth()?;
         let result = self
             .oauth_client
             .exchange_device_access_token(details)

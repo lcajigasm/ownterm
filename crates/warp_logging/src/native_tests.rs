@@ -71,7 +71,7 @@ fn tui_bundle_uses_resolved_state_and_ignores_legacy_oz_logs() {
     let legacy = tmp.path().join("oz");
     fs::create_dir(&legacy).unwrap();
     touch(&legacy, "warp_preview.log");
-    let zip_path = state.create_log_bundle_zip().unwrap();
+    let zip_path = state.create_log_bundle_zip(str::to_owned).unwrap();
 
     assert_eq!(zip_path.parent(), Some(state.log_directory.as_path()));
     assert_eq!(
@@ -330,4 +330,46 @@ fn crash_recovery_paths_use_channel_name_in_tui_directory() {
         crash_recovery_process_log_file_path(&tui_dir, "warp_dev.log"),
         tui_dir.join("warp_dev.log.recovery")
     );
+}
+
+#[test]
+fn ownterm_bundle_filters_active_and_rotated_logs_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = log_state(dir.path(), LogFrontend::Tui, "ownterm.log");
+    fs::create_dir_all(&state.log_directory).unwrap();
+    let original = format!("{}private-fixture end", "a".repeat(8190));
+    for name in ["ownterm.log", "ownterm.log.old.0"] {
+        write_bytes(&state.log_directory.join(name), original.as_bytes());
+    }
+    let path = state
+        .create_log_bundle_zip(|text| text.replace("private-fixture", "[REDACTED]"))
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+    assert_eq!(archive.len(), 2);
+    for index in 0..archive.len() {
+        let mut text = String::new();
+        archive
+            .by_index(index)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, original.replace("private-fixture", "[REDACTED]"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ownterm_log_link_aborts_without_leaving_an_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = log_state(dir.path(), LogFrontend::Tui, "ownterm.log");
+    fs::create_dir_all(&state.log_directory).unwrap();
+    let other = touch(dir.path(), "other");
+    std::os::unix::fs::symlink(other, state.log_directory.join("ownterm.log")).unwrap();
+    assert!(state.create_log_bundle_zip(str::to_owned).is_err());
+    assert_eq!(state.log_directory.read_dir().unwrap().count(), 1);
 }

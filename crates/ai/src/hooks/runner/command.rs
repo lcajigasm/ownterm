@@ -44,9 +44,6 @@ pub const HOOK_STDERR_TAIL: usize = 4096;
 /// the wait is not counted against their timeout.
 pub const HOOK_MAX_CONCURRENT: usize = 4;
 
-/// Longest stderr excerpt written to the invocation log line.
-const STDERR_TAIL_LOG_LIMIT: usize = 500;
-
 /// How often the cancel flag and the process tree are checked while waiting on them.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -163,12 +160,11 @@ impl HookRunner for CommandHookRunner {
     }
 }
 
-/// The one record of an invocation that is always written: how the hook ended and the end of
-/// what it said on stderr, never its input or its stdout.
+/// Hook output can contain credentials even when the hook fails.
 fn log_invocation(binding: &HookBindingId, label: Option<&str>, outcome: &HookProcessOutcome) {
     log::info!(
         "hook invocation: event={} source={} binding={} part={} exit={:?} duration_ms={} \
-         queued_ms={} stderr_tail={:?}",
+         queued_ms={} stderr_present={}",
         binding.event,
         binding.source,
         binding.index,
@@ -176,7 +172,7 @@ fn log_invocation(binding: &HookBindingId, label: Option<&str>, outcome: &HookPr
         outcome.exit,
         outcome.duration.as_millis(),
         outcome.queued.as_millis(),
-        truncate_to_char_boundary(&outcome.stderr_tail, STDERR_TAIL_LOG_LIMIT)
+        !outcome.stderr_tail.is_empty()
     );
 }
 
@@ -549,17 +545,6 @@ fn escape_control(bytes: &[u8]) -> String {
         escaped.drain(..start);
     }
     escaped
-}
-
-fn truncate_to_char_boundary(text: &str, limit: usize) -> &str {
-    if text.len() <= limit {
-        return text;
-    }
-    let mut end = limit;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 #[cfg(test)]

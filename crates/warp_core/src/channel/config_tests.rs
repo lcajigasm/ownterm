@@ -1,4 +1,6 @@
-use super::{ChannelConfig, OzConfig, TelemetryConfig, WarpServerConfig};
+use url::Url;
+
+use super::{ChannelConfig, DISABLED_SERVICE_SCHEME, OzConfig, TelemetryConfig, WarpServerConfig};
 use crate::AppId;
 
 #[test]
@@ -11,7 +13,14 @@ fn disabled_server_configuration_never_targets_warp_services() {
         &server.rtc_server_url[..],
         &oz.oz_root_url[..],
     ] {
-        assert!(value.contains("127.0.0.1:9"));
+        let base = Url::parse(value).unwrap();
+        assert_eq!(base.scheme(), DISABLED_SERVICE_SCHEME);
+        assert!(!base.has_host());
+        assert!(base.port().is_none());
+        assert_eq!(
+            base.join("/api/v1/test").unwrap().scheme(),
+            DISABLED_SERVICE_SCHEME
+        );
         assert!(!value.contains("warp.dev"));
     }
     assert!(server.session_sharing_server_url.is_none());
@@ -43,7 +52,17 @@ fn without_warp_services_strips_cloud_and_telemetry() {
     assert!(config.telemetry_config.is_none());
     assert!(config.crash_reporting_config.is_none());
     assert!(config.autoupdate_config.is_none());
-    assert!(config.server_config.server_root_url.contains("127.0.0.1:9"));
-    assert!(config.oz_config.oz_root_url.contains("127.0.0.1:9"));
+    assert!(
+        config
+            .server_config
+            .server_root_url
+            .starts_with(DISABLED_SERVICE_SCHEME)
+    );
+    assert!(
+        config
+            .oz_config
+            .oz_root_url
+            .starts_with(DISABLED_SERVICE_SCHEME)
+    );
     assert!(config.server_config.firebase_auth_api_key.is_empty());
 }

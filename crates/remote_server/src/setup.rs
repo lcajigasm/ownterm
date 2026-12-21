@@ -341,16 +341,16 @@ pub fn parse_uname_output(
 /// - integration: `~/.warp-dev/remote-server`
 /// - OwnTerm:     `~/.ownterm/remote-server`
 pub fn remote_server_dir() -> String {
-    let warp_dir = match ChannelState::channel() {
+    remote_server_dir_for(ChannelState::channel())
+}
+
+fn remote_server_dir_for(channel: Channel) -> String {
+    let warp_dir = match channel {
         Channel::Stable => ".warp",
         Channel::Preview => ".warp-preview",
         Channel::Dev | Channel::Integration => ".warp-dev",
         Channel::Local => ".warp-local",
-        Channel::Oss => {
-            // TODO(alokedesai): need to figure out how remote server works with OwnTerm
-            // For now, return what Dev returns.
-            ".warp-dev"
-        }
+        Channel::Oss => ".ownterm",
     };
     format!("~/{warp_dir}/remote-server")
 }

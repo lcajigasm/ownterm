@@ -853,15 +853,14 @@ rm -f "$PWD/running.$$""#,
             "hook.sh",
             r#"printf 'warned\n\033[1mloudly\033[0m' >&2; printf '{"permission":"deny"}'; exit 2"#,
         );
-        let outcome = run(
-            &runner(),
-            invocation(
-                dir.path(),
-                "./hook.sh",
-                br#"{"command":"rm -rf /"}"#,
-                Duration::from_secs(10),
-            ),
+        let mut request = invocation(
+            dir.path(),
+            "./hook.sh",
+            br#"{"command":"rm -rf /"}"#,
+            Duration::from_secs(10),
         );
+        request.binding.index = 7731;
+        let outcome = run(&runner(), request);
         assert_eq!(outcome.exit, ProcessExit::Code(2));
 
         let lines = records()
@@ -869,12 +868,15 @@ rm -f "$PWD/running.$$""#,
             .expect("records")
             .iter()
             .filter(|(level, message)| {
-                *level == Level::Info && message.starts_with("hook invocation:")
+                *level == Level::Info
+                    && message.starts_with("hook invocation:")
+                    && message.contains(" binding=7731 ")
             })
             .map(|(_, message)| message.clone())
             .collect::<Vec<_>>();
         assert_eq!(lines.len(), 1, "exactly one invocation line: {lines:?}");
         let line = &lines[0];
+        assert!(!line.contains("warned") && !line.contains("loudly"));
         assert!(!line.contains('\n'), "the record is one line: {line:?}");
         assert!(
             !line.contains('\x1b'),
@@ -883,11 +885,10 @@ rm -f "$PWD/running.$$""#,
         for field in [
             "event=beforeShellExecution",
             "source=",
-            "binding=0",
+            "binding=7731",
             "exit=Code(2)",
             "duration_ms=",
-            "stderr_tail=",
-            "loudly",
+            "stderr_present=true",
         ] {
             assert!(line.contains(field), "missing {field} in {line:?}");
         }

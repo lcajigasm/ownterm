@@ -69,12 +69,16 @@ impl ChannelConfig {
     }
 }
 
+// Shared URL builders still require an absolute, hierarchical base. This private scheme
+// cannot be sent by HTTP or WebSocket transports, even if a caller misses the service guard.
+pub const DISABLED_SERVICE_SCHEME: &str = "ownterm-disabled";
+
 impl WarpServerConfig {
     pub fn disabled() -> Self {
         Self {
-            server_root_url: "http://127.0.0.1:9".into(),
+            server_root_url: format!("{DISABLED_SERVICE_SCHEME}:/server").into(),
             prewarmed_sandbox_control_url: None,
-            rtc_server_url: "ws://127.0.0.1:9/graphql/v2".into(),
+            rtc_server_url: format!("{DISABLED_SERVICE_SCHEME}:/rtc/graphql/v2").into(),
             session_sharing_server_url: None,
             firebase_auth_api_key: "".into(),
             iap_config: None,
@@ -112,7 +116,7 @@ pub struct OzConfig {
 impl OzConfig {
     pub fn disabled() -> Self {
         Self {
-            oz_root_url: "http://127.0.0.1:9".into(),
+            oz_root_url: format!("{DISABLED_SERVICE_SCHEME}:/oz").into(),
             workload_audience_url: None,
         }
     }
