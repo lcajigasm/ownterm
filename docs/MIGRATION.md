@@ -1,5 +1,33 @@
 # Migration plan
 
+## Credential storage
+
+On Linux and FreeBSD, start and unlock a Secret Service collection before
+saving a key in Settings. OSS no longer reads or writes the encrypted file
+fallback when Secret Service is unavailable. Re-enter the key in Settings or
+use the configured environment variable. Verify the selected account with
+**Test connection** before revoking any old token. Local servers without
+authentication need no key. On macOS, unlock Keychain and allow access if
+prompted. On Windows, use the same Windows account that saved the key.
+
+## LAN model servers
+
+HTTP is limited to localhost, 127.0.0.0/8 and ::1. Before upgrading a LAN profile,
+configure TLS on the model server or a reverse proxy with a certificate trusted
+by the client and valid for the server name. Use the final HTTPS URL, including
+the API prefix, in Settings and update any overriding `OWNTERM_BASE_URL`.
+Remove fragments and query parameters except `api-version`. Store credentials separately.
+For example, replace `http://studio.local:11434/v1` with `https://studio.local/v1`
+if the proxy listens on port 443 and keeps the same path. Test the connection
+and refresh the catalog before sending a prompt. Model requests bypass system
+proxies and reject redirects, including redirects to HTTPS.
+
+Alternatively, run `ssh -N -L 127.0.0.1:11435:127.0.0.1:11434 studio.local`
+after verifying the host key and use `http://127.0.0.1:11435/v1` while the tunnel
+is active. The remote model still receives the prompt.
+
+## Fork maintenance
+
 This is a staged removal plan, not a blind text replacement. Deleting account
 types before their dependencies are understood is likely to break terminal
 startup and preferences.
@@ -16,9 +44,8 @@ Exit criterion: a clean build and a smoke-tested shell session.
 
 ## Phase 1 — inventory and denylist
 
-Run `scripts/audit-warp-services.sh`. Classify each result as terminal core,
-optional local feature, commercial UI, or remote dependency. Create tests that
-fail when new Warp endpoints or product modules enter OwnTerm.
+Run `python3 scripts/audit-services.py` and follow the [review checklist](SERVICES.md).
+Use `bash scripts/audit-warp-services.sh` for a broader upstream search.
 
 Initial areas to inspect include:
 
@@ -47,8 +74,8 @@ Exit criterion: a new profile can launch and use a shell with networking denied.
 
 - Extract the provider-neutral request and event types.
 - Implement an OpenAI-compatible adapter, including SSE streaming and tools.
-- Add native Anthropic and Google adapters only where their APIs cannot be
-  represented cleanly through the compatibility layer.
+- Anthropic Messages and OpenAI Responses have native adapters. Gemini uses the
+  OpenAI-compatible endpoint. Native Google streaming remains future work.
 - Add secure credential storage and a provider settings screen.
 - Ensure custom base URLs and model selections persist locally.
 - Remove the client-to-Warp GraphQL inference path.
@@ -76,3 +103,24 @@ Exit criterion: no product identity suggests endorsement by Warp.
 - Publish source and reproducible build instructions with every binary release.
 
 Exit criterion: signed artifacts correspond to a public tagged source commit.
+
+## Model pins and Auto
+
+The old shared `~/.ownterm/session-model` file is ignored. Its contents stay on disk for
+reference and cannot automatically activate a cloud provider. To keep a model across launches,
+set it as the default in Settings or `provider.env`. To override Auto in just one shell, run
+`ownterm-tui pin-model --session "$WARP_SESSION_ID" ollama/llama3.3` in that shell. Substitute
+`auto` for the last argument to clear the override. Each new bootstrapped shell has a new
+numeric ID. In Settings the pin applies to the terminal ID shown when the form opened.
+An explicitly exported `OWNTERM_SESSION_MODEL` supplies a process-wide default pin.
+
+Auto now stays within the configured provider unless you explicitly list permitted providers
+in `OWNTERM_AUTO_PROVIDERS`. For example, `ollama,lmstudio` permits both presets. To prohibit
+all remote model connections even for manually selected profiles, set `OWNTERM_LOCAL_ONLY=1`.
+
+
+## Profile-specific credentials
+
+Prefer an absolute `OWNTERM_PROVIDER_FILE` when starting OwnTerm from multiple directories. Credentials and cached catalogs tied to an older relative profile path require a fresh selection or refresh. OwnTerm leaves the old records untouched. This prevents a second directory with the same relative filename from inheriting the first account.
+
+For an endpoint configured in the custom model picker, use its unique model identifier to select it. If two endpoints share an identifier, give them distinct identifiers before trying again. To use the same service through an OwnTerm preset or Auto, configure that profile separately. Selecting a matching host alone does not transfer a key from the custom endpoint list.

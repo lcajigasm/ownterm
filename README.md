@@ -19,9 +19,11 @@
   <a href="https://github.com/lcajigasm/ownterm/actions/workflows/audit-services.yml"><img src="https://github.com/lcajigasm/ownterm/actions/workflows/audit-services.yml/badge.svg" alt="Privacy audit"></a>
 </p>
 
-OwnTerm is a fork of the Warp terminal client. The shell, blocks, and editor stay on this machine. Agent requests go only to the OpenAI-compatible endpoint you configure: Ollama, LM Studio, vLLM, LocalAI, or a cloud API you choose. The `ownterm` binary does not sign you in, does not upload telemetry or crash reports, and does not talk to Warp's servers.
+OwnTerm is a fork of the Warp terminal client. The shell, blocks, and editor stay on this machine. Agent requests go only to the model endpoints you configure: Ollama, LM Studio, vLLM, LocalAI, or a cloud API you choose. The `ownterm` binary does not sign you in, does not upload telemetry or crash reports, and does not talk to Warp's servers.
 
-The desktop app is `ownterm`. `ownterm-tui` is the same terminal without a GPU window, for SSH. Day-to-day steps live in [docs/usage.md](docs/usage.md). The gap list is [docs/ROADMAP.md](docs/ROADMAP.md). What we took from upstream after the fork, and what we left, is [docs/upstream-review.md](docs/upstream-review.md).
+The desktop app is `ownterm`. `ownterm-tui` is the same terminal without a GPU window, for SSH. [Get started](docs/getting-started.md) with a local shell, your own API key or a model on your machine. See the [usage guide](docs/usage.md) for daily commands. Track implementation and verification in [TODO.md](TODO.md). See [docs/ROADMAP.md](docs/ROADMAP.md) for the comparison with Warp. What we took from upstream after the fork, and what we left, is [docs/upstream-review.md](docs/upstream-review.md).
+
+Read the [0.14.0 release notes](docs/release-0.14.0.md) before upgrading custom provider or MCP credentials.
 
 ## How this differs from Warp
 
@@ -30,7 +32,7 @@ The desktop app is `ownterm`. `ownterm-tui` is the same terminal without a GPU w
 | Account | Not required. The shell starts immediately. | A Warp account is part of the product. |
 | Telemetry and crash upload | Not sent. Events are not constructed on the OSS channel. | The product client reports usage and crashes. |
 | Subscription and credits | Not checked. With no model, the prompt says to configure a provider. | Agent use is tied to Warp billing. |
-| Model | Any OpenAI-compatible endpoint, including one on localhost. | Warp's hosted models and gateway. |
+| Model | Chat Completions, Responses and Anthropic Messages, including compatible local servers. | Warp's hosted models and gateway. |
 | Warp Drive, teams, billing | Hidden in OSS Settings. | Core product surfaces. |
 | Updates | You install a GitHub Release, or Homebrew. The app does not download builds. | Warp's updater. |
 
@@ -78,7 +80,7 @@ If a release cannot combine the two Mac builds, it publishes `ownterm-macos-arm6
 | Windows x86_64 (zip) | [ownterm-windows-x86_64.zip](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-windows-x86_64.zip) |
 | Windows x86_64 (tar.gz) | [ownterm-windows-x86_64.tar.gz](https://github.com/lcajigasm/ownterm/releases/latest/download/ownterm-windows-x86_64.tar.gz) |
 
-Check `SHA256SUMS` on the release before you open an unsigned archive. From a checkout, `bash script/install-ownterm.sh` downloads the archive for this machine, checks the sum, and copies `ownterm` and `ownterm-tui` to `~/.local/bin`.
+From a checkout, `bash script/install-ownterm.sh` uses Python 3 and GitHub CLI to verify the signed release checksums and install `ownterm` and `ownterm-tui` in `~/.local/bin`. See [installation and verification](docs/usage.md#install-or-update) for manual checks and the explicit opt-in required for older releases through v0.13.5.
 
 ## Providers
 
@@ -89,7 +91,9 @@ ownterm-tui configure-provider --provider ollama --model llama3.3
 ownterm-tui models --provider ollama
 ```
 
-Or in the desktop app: Settings, Agent, **Local provider**. Click **Fetch models** to load the endpoint's live `/models` catalog, or pick from the static list (`ownterm-tui models --provider ollama --live` does the same from the CLI). You can also store an API key in macOS Keychain from that form; it is never written to `provider.env`.
+In the desktop app, open **Settings → Agent → Model provider**. Click **Fetch models** to load the endpoint's live `/models` catalog, or pick from the static list (`ownterm-tui models --provider ollama --live` does the same from the CLI). The form can save a key through macOS Keychain, Windows DPAPI or Secret Service on Linux and FreeBSD. Only the variable name goes in `provider.env`. See [credential storage](docs/MIGRATION.md#credential-storage) if the store is locked or unavailable.
+
+Use **Local profiles** to save and switch configurations. **Validate offline** checks the draft locally. **Test inference** asks for confirmation before sending a single fixed prompt to your selected model. It can incur a provider charge. No files, shell output or conversation history are included. See [testing a profile from the GUI or CLI](docs/usage.md#test-a-profile-without-activating-it).
 
 | `provider` | Default base URL | Key |
 | :--- | :--- | :--- |
@@ -115,15 +119,17 @@ For a cloud provider, export `OWNTERM_API_KEY` in the environment. Do not put th
 
 ## Auto mode
 
-Set the model to `auto` (Settings, or `model=auto` in `provider.env`). OwnTerm classifies the prompt on this machine, then picks the cheapest catalog model that is actually available and meets that task. Warp's custom model routers are a different feature: they send a YAML map to Warp's servers. Auto does not.
+For local inference only, set `OWNTERM_LOCAL_ONLY=1` before starting OwnTerm. This restricts model requests and discovery to loopback, including retries. It does not sandbox commands or MCP servers. Unset the variable or set it to `0` to allow remote providers again.
 
-Availability is local and free of paid API calls. A cloud provider counts when its key variable or macOS Keychain entry is set. The provider named in `provider.env` also accepts `OWNTERM_API_KEY` or the file's `api_key_env`. Other clouds use `OWNTERM_OPENAI_API_KEY`, `OWNTERM_XAI_API_KEY`, `OWNTERM_OPENROUTER_API_KEY`, or `OWNTERM_GROQ_API_KEY`. A local preset counts when its loopback port accepts a connection. Keys are never written to `provider.env`.
+Set the model to `auto` (Settings, or `model=auto` in `provider.env`). Auto stays with the configured provider unless you explicitly set a list such as `OWNTERM_AUTO_PROVIDERS=ollama,lmstudio`. The list replaces the default. Including a cloud provider allows it to receive the prompt, attachments and tool results and may incur charges. A stored key alone never adds a provider to that list. OwnTerm classifies the prompt on this machine, then picks the cheapest catalog model that is actually available and meets that task. Warp's custom model routers are a different feature: they send a YAML map to Warp's servers. Auto does not.
+
+Availability is local and free of paid API calls. A cloud provider counts when the active profile resolves a key from the environment or secure storage. The provider named in `provider.env` also accepts `OWNTERM_API_KEY` or the file's `api_key_env`. Other clouds use `OWNTERM_OPENAI_API_KEY`, `OWNTERM_XAI_API_KEY`, `OWNTERM_OPENROUTER_API_KEY`, or `OWNTERM_GROQ_API_KEY`. The offline ranking checks local ports. Before sending a prompt to a local Auto candidate, OwnTerm also verifies that its unauthenticated model catalog lists that model. For servers without a public catalog, explicitly select a model. Keys are never written to `provider.env`.
 
 The rules are fixed. A one-line command or a short chat stays on the cheapest model that clears a low quality and context bar. A task that needs tools, or a long context (a long paste, a large code fence, a diff, or a prompt that does not fit the cheaper window), steps up to the next model that has that capability. Agent wording is implement, refactor, numbered steps, and similar. Prices, context, and capabilities live in `crates/ownterm_provider/catalog.json`, dated `priced_on`. Local models cost $0. Rows marked approximate are not a vendor's current price table.
 
 If a cheaper model fits but its server is down or its key is unset, Auto skips it and the choice line says it fell back. That line is written with `log::info` and to `~/.ownterm/last-auto.txt`. If the call then fails with an error, a rate limit, or a timeout before any output, Auto tries the next candidate. The transcript starts with the same line. Settings shows it for a short chat, plus any session pin.
 
-A session pin overrides Auto. In Settings, the session field takes `provider/model` (`openrouter/openai/gpt-4o-mini` for the OpenRouter row). `auto` or an empty field clears it. The same pin is `ownterm-tui pin-model openai/gpt-4o-mini`, and `ownterm-tui auto --prompt "git status"` prints the ranking without calling a model.
+A session pin overrides Auto. In Settings, the session field takes `provider/model` (`openrouter/openai/gpt-4o-mini` for the OpenRouter row). `auto` or an empty field clears it. The same pin is `ownterm-tui pin-model --session "$WARP_SESSION_ID" openai/gpt-4o-mini`, and `ownterm-tui auto --prompt "git status"` prints the ranking without calling a model.
 
 ```bash
 ownterm-tui configure-provider --provider ollama --model auto
@@ -132,13 +138,15 @@ ownterm-tui auto --prompt "refactor the parser and then run the tests"
 
 ## Agent tools and hooks
 
-A configured model can call five built-in local tools (`run_shell_command`, `read_files`, `grep`, `file_glob`, `apply_file_diffs`) plus tools from any local MCP servers you configure, and the terminal runs them on this machine. The same confirmation path Warp uses for a diff still applies. There is no Warp-hosted code index: grep and glob do not call out.
+For plain chat, run `OWNTERM_EXCLUDE_CONTEXT=tools ownterm-tui` or start a prompt with `[[omit=tools]]`. To inspect the proposed model request first, type `[[preview]] [[omit=tools,paths,history]] Explain this error` in agent mode. The [context guide](docs/usage.md#reviewing-agent-context) describes what each field removes and how to reset it.
 
-Local agent hooks (including Cursor-compatible `.cursor/hooks.json` policies for `beforeSubmitPrompt`, `beforeShellExecution`, `afterShellExecution`, `preToolUse`, `postToolUse`, `stop`, and `sessionStart`) run locally without talking to Warp's servers.
+A configured model can call five built-in local tools (`run_shell_command`, `read_files`, `grep`, `file_glob`, `apply_file_diffs`) plus tools from any local MCP servers you configure, and the terminal runs them on this machine. The default interactive profile [asks for permission](docs/usage.md#reviewing-tool-requests) before a tool runs, including file reads and searches. There is no Warp-hosted code index: grep and glob do not call out.
+
+The local hook engine supports the Cursor `hooks.json` format. In OwnTerm, **Settings → Agent → Project trust** and `ownterm-tui rules list --file .cursor/hooks.json` let you inspect project hooks without enabling them. [Starting a project MCP server](docs/usage.md#mcp-server-configuration) requires separate approval. Hooks are programs with your user permissions and can make their own network requests.
 
 The model sees those names on the chat request. When a tool finishes, its result (command output, matching lines, paths, or whether the diff applied) goes back to the model on the next request, and the model keeps going until it stops asking for tools. A call with an unknown tool name or arguments that do not parse is not run; the transcript says so instead.
 
-The request also carries the session's working directory, operating system, shell, any blocks or text you attached, and the project's rule files. Long tool output and old turns are trimmed to fit; `OWNTERM_MAX_HISTORY_CHARS` changes the history budget (240000 characters by default).
+The request can include the working directory, operating system, shell, attachments and tool output. Project rules require local approval for their current contents. Run `ownterm-tui rules list` to review them and see [the rules guide](docs/usage.md). Set `OWNTERM_EXCLUDE_CONTEXT=paths,system,blocks,text,files,rules,results,history,tools` to exclude these fields and disable tools. These settings filter structured context. Review your own prompt and any included file or tool output for sensitive text. Long tool output and old turns are trimmed to fit; `OWNTERM_MAX_HISTORY_CHARS` changes the history budget (240000 characters by default).
 
 ## Shortcuts
 
@@ -163,7 +171,7 @@ Desktop app, from the fixed bindings in the client:
 
 ## Roadmap
 
-[docs/ROADMAP.md](docs/ROADMAP.md) is the gap list against the upstream client. Keychain API keys, live `/models` discovery, local MCP tool calling, agent hooks, Mermaid diagram scroll & zoom, and Developer ID signing/notarization (ticket stapled on `OwnTerm.app` and the DMG) are in place. Next items are optional native Anthropic/Google adapters. The icon in this repository is OwnTerm's, not Warp's.
+[docs/ROADMAP.md](docs/ROADMAP.md) is the gap list against the upstream client. Stored API keys, live `/models` discovery, local MCP tool calling, agent hooks, Mermaid diagram scroll & zoom, and Developer ID signing/notarization (ticket stapled on `OwnTerm.app` and the DMG) are in place. Native Anthropic Messages and OpenAI Responses are also available. Gemini currently uses its OpenAI-compatible endpoint. The icon in this repository is OwnTerm's, not Warp's.
 
 ## Contributing
 

@@ -701,7 +701,7 @@
           <div class="card-icon">🔀</div>
           <h3>Auto mode</h3>
           <p>
-            Set the model to <code>auto</code>. OwnTerm classifies the prompt locally and calls the cheapest catalog model that fits, including a $0 local server when it is up. A failure before any output tries the next candidate. Settings and the transcript say which model was chosen and why. A session pin forces one model without changing the default.
+            Set the model to <code>auto</code>. OwnTerm classifies the prompt locally and ranks eligible models by price within the selected provider. Allow other providers explicitly with <code>OWNTERM_AUTO_PROVIDERS</code>. Set <code>OWNTERM_LOCAL_ONLY=1</code> for loopback inference. Settings and the transcript say which model was chosen and why. A session pin forces one model without changing the default.
           </p>
         </div>
 
@@ -709,7 +709,7 @@
           <div class="card-icon">🧠</div>
           <h3>Bring Your Own Model (BYOM)</h3>
           <p>
-            Connect directly to Ollama, vLLM, LM Studio, OpenAI, xAI, OpenRouter, or Groq. Set <code>OWNTERM_PROVIDER</code> and <code>OWNTERM_MODEL</code>. With no provider, OwnTerm asks you to configure one instead of showing Warp credits. <code>ownterm-tui workflow add</code> writes a command workflow under <code>~/.ownterm/workflows</code>. Command search and the <code>/</code> menu load it. Warp Drive is not involved.
+            Connect directly to Ollama, vLLM, LM Studio, OpenAI, Anthropic Messages, xAI, OpenRouter, or Groq. Set <code>OWNTERM_PROVIDER</code> and <code>OWNTERM_MODEL</code>. With no provider, OwnTerm asks you to configure one instead of showing Warp credits. <code>ownterm-tui workflow add</code> writes a command workflow under <code>~/.ownterm/workflows</code>. Command search and the <code>/</code> menu load it. Warp Drive is not involved.
           </p>
         </div>
 
@@ -741,7 +741,7 @@
           <div class="card-icon">🖥️</div>
           <h3>GUI &amp; Headless TUI</h3>
           <p>
-            Use the beautiful graphical desktop app on your workstation, or deploy the lightweight <code>ownterm-tui</code> binary on remote SSH servers.
+            Use desktop windows and panes locally. Run <code>ownterm-tui --help</code> inside a terminal over SSH for console commands. Configure the provider on the host running OwnTerm.
           </p>
         </div>
       </div>

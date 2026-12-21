@@ -4,12 +4,16 @@ This file provides guidance when working with code in this repository.
 
 ## Development Commands
 
+### OwnTerm release targets
+
+Build the OSS channel with `cargo build -p warp --bin ownterm` and `cargo build -p warp_tui --bin ownterm-tui`. Check [provider documentation](docs/usage.md) with `python3 scripts/provider-docs.py` and [service references](docs/SERVICES.md) with `python3 scripts/audit-services.py`. Preserve shell compatibility, upstream license notices and independent local storage. Never require hosted Warp services for OwnTerm.
+
 ### Build and Run
 - `cargo run` / `./script/run` - Build and run the GUI desktop app locally
 - `./script/run-tui` - Build and run the headless TUI front-end (`crates/warp_tui`)
-- `cargo bundle --bin warp` - Bundle the main (GUI) app
+- `cargo bundle --bin ownterm` - Bundle the main (GUI) app
 
-### Running with local warp-server
+### Upstream reference only — local warp-server (disabled for OwnTerm)
 To connect Warp client to a local warp-server instance:
 
 ```bash

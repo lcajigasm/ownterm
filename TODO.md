@@ -1,318 +1,202 @@
-# OwnTerm — plan para ser nº 1
-
-Documento generado tras revisar competidores (dic 2026) y auditar el árbol fuente de OwnTerm. Actualizado **2026-12-11** contra `v0.13.5` (master) tras auditar el trabajo de proveedores / pesos abiertos (`v0.13.0`–`v0.13.3`) y el scaffolding de empaquetado (`#20`).
-
-**Categoría objetivo:** terminal agentic de escritorio, multiplataforma, con IA de primer nivel **sin cuenta obligatoria**, **sin telemetría** y **BYOK / modelo local** (Ollama, LM Studio, vLLM, endpoints OpenAI/Anthropic/Responses).
-
-**Posicionamiento actual:** fork OSS del cliente Warp (`Channel::Oss`) con agente local (`ownterm_openai`), proveedores en `crates/ownterm_provider`, privacidad auditada en CI. Ya supera a Warp/Mel en “cero cuenta / cero telemetría construida / tráfico solo al endpoint que eliges”. Pierde en profundidad agentic (orquestación, web, voz, memoria de proyecto), workspace visual (Wave), rendimiento puro de emulación (Ghostty) y madurez de empaquetado Linux/Windows.
-
-**Norte de producto:** ser el terminal que un desarrollador elige cuando quiere *el agente de Warp/Mel* con *la soberanía de Ghostty/Wave local* y *la UX de bloques* — y que gane benchmarks de confianza, no solo de features.
-
-Fuentes internas: [README.md](README.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/usage.md](docs/usage.md), [docs/upstream-review.md](docs/upstream-review.md).  
-Fuentes externas consultadas: Warp (producto/pricing/privacidad), Wave Terminal (docs AI/widgets/SSH), Mel (features/agent), Ghostty 1.4, iTerm2 3.7 AI, WezTerm/kitty/Tabby/comparativas 2026, Amazon Q CLI (ex-Fig).
-
----
-
-## 0. Cómo usar este documento
-
-| Prefijo | Significado |
-| :--- | :--- |
-| **P0** | Bloqueante para reclamar liderazgo en la categoría AI-local/privada |
-| **P1** | Necesario para empatar o superar al líder actual de cada eje |
-| **P2** | Diferenciador / excelencia |
-| **P3** | Deuda, pulido, mantenimiento |
-| `[COMP]` | Motivado por un competidor |
-| `[CODE]` | Hallazgo de auditoría del código propio |
-| `[DOC]` | Documentación o messaging |
-
-Marca ítems con `- [ ]` / `- [x]` al implementar. No borres secciones: reescribe el estado.
-
-### Estado auditado 2026-12-11 — proveedores y pesos abiertos
-
-| Trabajo | Estado real | Evidencia |
-| :--- | :--- | :--- |
-| Protocolos Anthropic Messages + OpenAI Responses + Chat Completions | **Hecho** (shipped) | `ApiProtocol` en `crates/ownterm_provider`, agente en `ownterm_openai.rs`, docs en `docs/usage.md` |
-| Presets locales / open-weight (Ollama, LM Studio, vLLM, llama.cpp, MLX, LocalAI, Jan) + DeepSeek/Mistral/… | **Hecho** (shipped) | presets en `lib.rs`, entradas free en `catalog.json` |
-| Fetch `/models` vivo + caché + picker del agente | **Hecho** (shipped `v0.13.3`) | `models_cache.rs`, Settings «Fetch models» |
-| Cambio de modelo mid-session + Escape sale del agente | **Hecho** (shipped `v0.13.2`) | |
-| Docs `ROADMAP` / `ARCHITECTURE` alineados con protocolos reales | **Hecho** (este commit) | antes mentían «no hay adaptadores nativos Anthropic» |
-| Adaptador Gemini nativo | **Pendiente** | solo OpenAI-compat |
-| Suite de tests de contrato reales por proveedor | **Pendiente** | |
-| cfg-out `cloud_objects` (Phase B) | **A medias / revertido** | ramas `eager-sailor` / `integrate/…` rompían compile; plan en `docs/CFG_OUT_PLAN.md` |
-| Empaquetado `.deb`/winget | **A medias** | scaffolding en `#20`; no cableado a `release.yml`; workflow reutilizable falla si se dispara solo |
-| Share block / links `docs.warp.dev` | **Parcial** | Share oculto en OSS (este commit); tips/links residuales siguen |
-
----
-
-## 1. Matriz competitiva (dic 2026)
-
-| Eje | OwnTerm hoy | Warp | Mel | Wave | Ghostty | iTerm2 3.7 | WezTerm / kitty |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Cuenta / login | No | Obligatoria en producto | Backend Mel (créditos o BYOK vía su servidor) | No | No | No | No |
-| Telemetría | No se construye (OSS) | On por defecto, opt-out | Producto comercial | On por defecto, opt-out | Ninguna | Opcional | Ninguna |
-| Agente integrado | Sí, local → tu endpoint | Sí, metered + cloud | Sí, orquestación multi-agente | Chat AI + tools ficheros; **ejecución de comandos “coming soon”** | No (pares con CLIs) | AI Chat + orquestación de sesiones | No nativo |
-| BYOK / local | Fuerte (presets + Anthropic Messages + Responses + Ollama…) | Limitado / enterprise BYOLLM | Free = tu key **pero** inferencia vía backend Mel | Excelente (waveai.json, Gemini nativo, Responses) | N/A | Sí (chat) | N/A |
-| Bloques / UX moderna | Heredada de Warp | Referencia | Bloques + review + editor | Widgets, preview, web, editor | Prompt del shell | Clásica + AI overlay | Clásica / scriptable |
-| SSH / remoto | Shell + TUI SSH; sin host manager rico | Warpify / cloud agents | SSH + agente en sesión | Durable SSH + editor remoto + `wsh` | Shell integration | Maduro + tmux-CC | SSH domains / mux |
-| Multi-agente | No (flags cloud apagados) | Cloud/local agents, Factories | `/orchestrate-agent`, CLI workers | No al nivel Mel | No | Orquestación multi-sesión | Automatización CLI |
-| Web search agente | No | Sí (producto) | Sí | Vía contexto/web widget | N/A | Según modelo/tools | N/A |
-| Performance VT | WarpUI/GPU (pesado) | Similar | — | — | **Líder 2026** (parser, scrollback comprimido) | Muy bueno macOS | Muy bueno |
-| Empaquetado | DMG notarizado, brew, tar.gz Linux/Win | Instaladores maduros | Desktop 3 OS | 3 OS | macOS/Linux (Win WIP) | Solo macOS | 3 OS + BSD |
-| Código abierto cliente | Sí (AGPL/MIT fork) | Cliente AGPL; servicios cerrados | “Open source: planned” | Sí | Sí MIT | Sí | Sí |
-
-### Lectura estratégica
-
-1. **Warp** es el líder de “agente en el terminal” (precio, compliance, Drive, Factories). OwnTerm ya gana en privacidad y coste recurrente; debe empatar en *calidad del agente* y en features de productividad que hoy están apagadas porque eran cloud.
-2. **Mel** es el rival más cercano en *ambición agentic* (equipo de agentes, approvals, memoria, review, MCP-as-server). Su debilidad: el cerebro pasa por su backend. OwnTerm debe ofrecer **orquestación 100 % local**.
-3. **Wave** gana en *workspace* (preview, web, SSH durable, `wsh`) y en configuración AI flexible; pierde si quieres un agente que ejecute shell con el rigor de Warp. OwnTerm debe absorber lo mejor del workspace **sin** traicionar el modelo de bloques.
-4. **Ghostty / WezTerm / kitty** ganan en emulación, peso y scriptabilidad. OwnTerm no los derrota siendo “más ligero mañana”; los derrota siendo el mejor *agente + terminal* y cerrando gaps de VT/protocolos/imágenes.
-5. **iTerm2** en macOS ya tiene orquestación AI de sesiones. OwnTerm debe igualar “ver y controlar paneles” en las tres plataformas.
-6. **Termius / Amazon Q CLI / Tabby** atacan nichos (SSH sync, autocomplete overlay, host manager). Cubrir autocomplete de calidad y un gestor SSH local evita fugas de usuarios.
-
----
-
-## 2. Cambios de producto para ser nº 1
-
-### 2.1 Agente local de clase mundial — P0 / P1 `[COMP:Warp,Mel,iTerm2]`
-
-- [ ] **P0** Suite de pruebas de integración reales por proveedor: Anthropic Messages, OpenAI Chat, OpenAI Responses, Gemini (vía OpenAI-compat y nativo si se añade), Ollama, LM Studio, vLLM, OpenRouter, Groq, Azure. Cobertura de tool-calling, streaming, errores, rate-limit y retry-without-tools. (`docs/ROADMAP.md` lo marca abierto.)
-- [ ] **P0** Herramienta de **búsqueda web opcional y explícita** (opt-in, URL allowlist, sin telemetría OwnTerm): el usuario elige provider (Brave/Serper/local proxy) o la desactiva. Mel/Warp la tienen; OwnTerm no.
-- [ ] **P0** **Comandos interactivos / de larga duración**: PTY interactivo, REPLs, servidores de desarrollo, seguimiento de logs — paridad con el agente Warp (“run, monitor, manage long-running commands”).
-- [ ] **P0** **Subagentes / orquestación local**: un lead agent que abre paneles/workers, reparte tareas y agrega resultados **sin** cloud (`/orchestrate` estilo Mel, orquestación de sesiones estilo iTerm2 3.7). Hoy `OWNTERM_OSS_DISABLED_FEATURES` apaga vistas y cloud agents.
-- [ ] **P1** Modo autónomo con políticas de aprobación configurables (lectura libre / escritura y shell con ask / deny; comandos irreversibles siempre ask) — paridad Mel.
-- [ ] **P1** Memoria de proyecto local (`~/.ownterm/memory/<project>/`) que el system prompt inyecta; sin sync cloud.
-- [ ] **P1** Adjuntos de imagen / visión end-to-end en el agente (modelos con `vision` en el catálogo `auto`). Wave ya declara `images`/`pdfs` en capabilities.
-- [ ] **P1** Compacción / resumen de conversaciones largas (hoy hay trim por `OWNTERM_MAX_HISTORY_CHARS`, no “compact intelligently”).
-- [ ] **P1** Reimplementar sobre el modelo local las features AI apagadas por ser server-backed: next-command, prompt suggestions, AI command search, mensajes de commit, títulos de bloque, voz (`docs/ROADMAP.md` P1).
-- [ ] **P1** Computer Use / captura de pantalla local opt-in (upstream existe; OSS lo desactiva vía flags).
-- [ ] **P2** OwnTerm como **servidor MCP** (exponer el agente a Cursor/VS Code/otros) — Mel ya lo anuncia.
-- [ ] **P2** Panel de code review con diffs acumulados + comentarios → agente (Mel/Warp).
-- [ ] **P2** Skills/rules locales de primer nivel (AGENT.md, CLAUDE.md, `.cursor/hooks.json` ya parcialmente; UX de descubrimiento y validación).
-- [ ] **P2** Fallback multi-proveedor automático ante 429/5xx (Mel “cross-provider fallback”).
-- [ ] **P2** Routing `auto` más inteligente: calidad vs precio, preferencia local-first, preferencia “reasoning”/`code`, actualización viva del `catalog.json` desde `/models` + precios OpenRouter.
-- [ ] **P3** Límites configurables UI para `MAX_TOOL_OUTPUT_CHARS`, `MAX_ATTACHMENT_CHARS`, timeout idle (hoy constantes en `ownterm_openai.rs`).
-
-### 2.2 Proveedores y protocolos — P0 / P1 `[COMP:Wave,Mel]` `[CODE]`
-
-- [x] **P0** Actualizar [docs/ROADMAP.md](docs/ROADMAP.md) y [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): el código **ya** tiene `ApiProtocol::AnthropicMessages` y `OpenAiResponses` (`crates/ownterm_provider`, `docs/usage.md`). ✅ Alineados 2026-12-11; Gemini nativo sigue como hueco.
-- [x] **P0** Presets y protocolos para modelos de **pesos abiertos / locales** y BYOK multi-proveedor. ✅ Shipped `v0.13.0`–`v0.13.3`: Anthropic (API + OAuth/setup token), OpenAI Chat/Responses, Ollama/LM Studio/vLLM/llama.cpp/MLX/LocalAI/Jan, DeepSeek, Mistral, OpenRouter, Groq, xAI, Gemini-compat, Azure, Together, Fireworks, Perplexity; caché live `/models`; selector de agente con catálogo real.
-- [ ] **P1** Adaptador **Google Gemini nativo** (`streamGenerateContent`), no solo el proxy OpenAI-compat — Wave lo ofrece como `google-gemini`.
-- [ ] **P1** Capabilidades por modelo anunciadas al UI y al agente (`tools`, `vision`, `reasoning`, `pdfs`) como Wave `ai:capabilities`.
-- [ ] **P1** Thinking / reasoning levels configurables (`low|medium|high`) en el form de provider.
-- [ ] **P1** Almacenamiento seguro de secretos en **Linux (Secret Service / libsecret) y Windows (Credential Manager)** con la misma UX que Keychain; hoy el copy habla casi solo de Keychain macOS.
-- [ ] **P1** Perfiles AI múltiples conmutables (como modos de `waveai.json`), no un solo `provider.env`.
-- [ ] **P2** Presets NanoGPT, Together, Fireworks, Perplexity ya listados en usage — verificar tool-calling y documentar límites reales.
-- [ ] **P2** Test de conexión + latencia + tokens/s en Settings (métricas locales, nunca enviadas).
-- [ ] **P3** Validación estricta de que claves nunca se loguean (redacción ya mejorada en sync upstream; tests de regresión).
-
-### 2.3 Privacidad y confianza (moat) — P0 `[COMP:todos]`
-
-- [ ] **P0** Página pública “Privacy by construction”: qué NO se envía, diagrama de red, enlace al audit script y al workflow `audit-services.yml`.
-- [ ] **P0** Network log local opcional (estilo Warp Network Log) que muestre **solo** destinos de este proceso — prueba social de soberanía.
-- [ ] **P0** Mantener y endurecer `scripts/audit-ownterm-privacy.sh` + `script/test_network_denied.sh` (nuevos anclajes si aparecen rutas).
-- [x] **P1** Eliminar o enmascarar en OSS el menú contextual **Share block** y cualquier UI de Drive/equipos/billing que aún se renderice (`docs/ROADMAP.md`). ✅ Share block oculto en OSS (`app/src/terminal/view.rs`, 2026-12-11). Drive/billing/cuentas ya gated por flags OSS + auth state; pantallas muertas siguen en el binario (ver §3.1).
-- [ ] **P1** Sustituir ~cientos de enlaces "Learn more" a `docs.warp.dev` por docs OwnTerm o ocultarlos en OSS (auditoría ~745 hits relacionados marca/servidor en app/tui). ✅ **Parcial**: Settings/Privacy/About y varios flujos OSS ya omiten cuenta/Drive/billing. ❌ `app/src/ai/agent_tips.rs` **sigue** con URLs `docs.warp.dev` sin filtro OSS (claim anterior era incorrecto). Queda barrido sistemático + sustitución por docs OwnTerm.
-- [ ] **P1** Política clara de redacción de secretos **on by default** para prompts al modelo (upstream: redaction mejorada; OwnTerm debe default-on en OSS).
-- [ ] **P2** Modo “airgap”: deny-list de DNS/hosts no loopback excepto el `base_url` del provider.
-- [ ] **P2** SBOM + firma de artefactos Linux/Windows; provenance SLSA en releases.
-- [ ] **P3** Limpiar literales/tipos de telemetría muertos del binario (roadmap: “quedan tipos y literales”).
-
-### 2.4 Terminal UX y workspace — P1 / P2 `[COMP:Warp,Wave,Mel]`
-
-- [ ] **P1** Rehabilitar **lista de conversaciones** del panel (hoy apagada en OSS) con almacenamiento **solo local**.
-- [ ] **P1** Workflows / notebooks / prompts / env-sets locales con UX Drive-like **sin nube** (Mel Drive / Warp Drive offline). Ya hay `~/.ownterm/workflows`; falta notebooks, env sets, team-less sharing vía git/carpeta.
-- [ ] **P1** Gestor SSH local: hosts, keys, reconnect durable (Wave). No reintroducir `SshRemoteServer` cloud.
-- [ ] **P1** Preview inline de markdown/imagen/PDF/CSV y editor de ficheros (Wave) reutilizando `crates/editor` / markdown ya en el árbol.
-- [ ] **P2** Widget/web embebido opt-in (Wave) detrás de flag, sin analytics.
-- [ ] **P2** Launch configurations / tab configs (Mel `.toml`, Warp launch configs) — verificar paridad OSS.
-- [ ] **P2** Broadcast input a paneles (kitty/WezTerm/Warp synced inputs).
-- [ ] **P2** Clickable paths → abrir en editor del sistema o panel (Mel/Warp).
-- [ ] **P2** Chips de contexto (git, runtime, cwd) pulidos y documentados.
-- [ ] **P3** Importadores: temas Ghostty/Alacritty/WezTerm (ya hay algo de Alacritty flags), keybindings iTerm2.
-
-### 2.5 Emulación, rendimiento, protocolos — P1 / P2 `[COMP:Ghostty,kitty,WezTerm]`
-
-- [ ] **P1** Benchmarks públicos vs Ghostty 1.4 / WezTerm / kitty (throughput `cat`, resize con scrollback, idle RSS, cold start). Publicar números honestos.
-- [ ] **P1** Scrollback grande eficiente (compresión o paging; Ghostty comprime 70–90 %).
-- [ ] **P1** Kitty graphics protocol + imágenes iTerm2/Sixel donde falte paridad.
-- [ ] **P2** Mejor convivencia con tmux/zellij (documentar límites de blocks/hooks; Ghostty gana aquí al no secuestrar el prompt).
-- [ ] **P2** Ligatures, emoji, fractional scaling crisp en Linux (Ghostty 1.4 EGL).
-- [ ] **P2** Quick terminal / hotkey window (iTerm2/Ghostty).
-- [ ] **P3** Reducir peso del binario: features cloud compiladas fuera del OSS (`firebase`, `cloud_objects`, billing) vía `cfg` / workspace features.
-
-### 2.6 Autocomplete y “smart terminal” — P1 `[COMP:Warp,Amazon Q,Termius]`
-
-- [ ] **P1** Completions de flags/args offline de alta calidad (specs estilo fig/autocomplete, 100 % local).
-- [ ] **P1** Corrección de typos / missing flags sin servidor.
-- [ ] **P2** History search rico (exit code, cwd, branch, timestamp) — Warp Rich History, local DB.
-- [ ] **P2** PageUp/PageDown en menús de sugerencias (TODOs en `app/src/terminal/input.rs`).
-
-### 2.7 Distribución y plataformas — P0 / P1 `[CODE]` `[COMP:Wave,Ghostty]`
-
-- [ ] **P0** Paquetes **`.deb` / `.rpm` / AppImage / Flatpak** propios (sin repos/claves Warp). Roadmap P3 hoy; para liderazgo Linux es P0/P1.
-  ✅ **Progreso**: `packaging/appdata/dev.ownterm.OwnTerm.appdata.xml` creado (AppStream metadata). `script/package-linux-pkg.sh` creado (genera .deb + .rpm). `.github/workflows/package-linux-and-winget.yml` creado (CI job para .deb/winget). Falta: .rpm build con dependencias, AppImage/Flatpak, integración en release.yml.
-- [ ] **P0** **winget / Scoop / Chocolatey / MSIX** firmado en Windows.
-  ✅ **Progreso**: `script/generate-winget-manifest.sh` creado (genera winget YAML). `.github/workflows/package-linux-and-winget.yml` incluye job `winget` para CI. Falta: Scoop/Chocolatey/MSIX, firma de código.
-- [ ] **P1** Updater in-app **opt-in** que solo hable con GitHub Releases + verificación `SHA256SUMS` (hoy deliberadamente ausente).
-- [ ] **P1** Firma de `.tar.gz`/`.zip` o al menos attestations; roadmap: solo DMG/app stapled.
-- [ ] **P1** Homebrew Linux / nix flake / AUR oficiales.
-- [ ] **P2** CI de “smoke GUI” mínimo en macOS/Linux además del TUI.
-- [ ] **P2** Instalador Windows con PATH y asociar como terminal por defecto.
-- [ ] **P3** Universal Linux arm64 desktop packaging (además del tar.gz).
-
-### 2.8 Marca, docs, comunidad — P1 `[DOC]`
-
-- [ ] **P1** Landing que compare OwnTerm vs Warp/Mel/Wave en privacidad con tabla verificable.
-- [ ] **P1** Docs de migración desde Warp, Wave, iTerm2, Ghostty+Claude Code.
-- [ ] **P1** Galería de screenshots GUI (hoy el README enfatiza TUI bajo Xvfb).
-- [ ] **P1** Changelog orientado a usuario (no solo tags).
-- [ ] **P2** Discord/Forum + plantillas de bug con checklist de privacy.
-- [ ] **P2** Demostraciones “agent offline” reproducibles.
-- [ ] **P3** i18n real (comparativa Softwr señala falta de i18n en Warp; oportunidad).
-
-### 2.9 Equipos sin traicionar el modelo — P2 `[COMP:Warp,Mel]`
-
-- [ ] **P2** Colaboración **vía git/carpeta compartida** (workflows, rules, memory) en lugar de Warp Drive cloud.
-- [ ] **P2** Session sharing local (LAN/Tailscale) cifrado, opt-in — no servidores OwnTerm.
-- [ ] **P3** No construir billing propio; el “precio” es el del provider del usuario (mensaje claro vs Warp $20/$200 y Mel Pro/Max).
-
----
-
-## 3. Auditoría de código — mejoras internas
-
-### 3.1 Deuda estructural del fork — P0 / P1 `[CODE]`
-
-- [ ] **P0** Plan de **cfg-out / dead-code elimination** para módulos cloud en el binario OSS: `firebase`, `cloud_object_*`, billing UI, shared sessions, Oz/Factories. Hoy siguen en `app/Cargo.toml` y engordan compile times y superficie de ataque. ✅ **Intento Phase B (2026-12-10/11) revertido**: gating incompleto en `eager-sailor` rompía compile aunque `cloud_objects` estuviera en `default`. Hoja de ruta viva en [docs/CFG_OUT_PLAN.md](docs/CFG_OUT_PLAN.md); no reaplicar sin compilar OSS **sin** el feature.
-- [ ] **P0** Revisar `OWNTERM_OSS_DISABLED_FEATURES` (`app/src/features.rs`): muchas features útiles podrían **reimplementarse localmente** en vez de quedar apagadas para siempre (AgentView conversation list, AmbientAgents sin RTC, etc.).
-- [ ] **P1** Dividir `app/src/ai/agent/api/ownterm_openai.rs` (~2572 líneas) en módulos: protocols (chat/anthropic/responses), history, tools, streaming, config. Extraer a `crates/ownterm_agent` para tests sin levantar toda `app`.
-- [x] **P1** Alinear docs (`ROADMAP`, `ARCHITECTURE`) con la realidad de protocolos Anthropic/Responses. ✅ 2026-12-11.
-- [ ] **P1** Inventario y eliminación de UI muerta: `share_block_modal`, pantallas Drive, login modal paths, resource center Warp.
-- [ ] **P2** Sustituir `TERM_PROGRAM=WarpTerminal` / env `WARP_*` solo donde la compatibilidad lo exija; documentar la matriz de compatibilidad.
-- [ ] **P2** `crates/warp_cli` `--help` y branding OwnTerm.
-- [ ] **P3** Sincronización upstream (`upstream-sync.yml`): playbook para adoptar mejoras de agente **sin** reabrir cloud; checklist en cada PR de sync.
-
-### 3.2 Calidad, tests, CI — P1 `[CODE]`
-
-- [ ] **P1** Ampliar `ownterm_openai_tests.rs` con fixtures SSE reales (Anthropic, Responses) y property tests de historial/tool pairing.
-- [ ] **P1** Tests de `auto` router con catálogo mock y fallos de red (`crates/ownterm_provider/src/auto.rs`).
-- [ ] **P1** Golden tests del form Settings provider (`ownterm_provider_form.rs` ~1100 líneas).
-- [ ] **P1** Job CI “provider contract” opcional (secrets) semanal contra APIs reales.
-- [ ] **P2** Reducir `#[ignore]` / TODO de Windows en `input_tests.rs` (`CORE-3626`).
-- [ ] **P2** Métricas de tiempo de `cargo check -p ownterm` / nextest en CI para detectar regresiones de compile.
-- [ ] **P3** Coverage selectivo de `crates/ownterm_provider` al 90 %+ en líneas críticas (resolve URL, key never on disk).
-
-### 3.3 Seguridad y robustez del agente — P0 / P1 `[CODE]`
-
-- [ ] **P0** Matriz de approvals por herramienta (shell/edit/MCP) con defaults seguros; auditar que MCP write tools siempre confirman.
-- [ ] **P0** Sandbox / working-directory jail opcional para el agente (no escribir fuera del project root sin ask).
-- [ ] **P1** Timeouts y cancelación cooperativa en todas las tool calls; probar cancel mid-stream.
-- [ ] **P1** Manejo uniforme de tool calls malformados / truncados (ya hay notices; unificar telemetría local de errores).
-- [ ] **P1** Límites de profundidad de tool loop y de tokens para evitar runaway costs en APIs de pago.
-- [ ] **P2** Policy pack enterprise-local (JSON) para empresas air-gapped sin SaaS.
-- [ ] **P2** Fuzz del parser de tool arguments (`agent_tools.rs`).
-
-### 3.4 Performance y arquitectura UI — P1 / P2 `[CODE]`
-
-- [ ] **P1** Profiling de arranque OSS (cold start vs Ghostty/Wave); lazy-load de settings/AI.
-- [ ] **P1** Revisar deadlocks documentados de `TerminalModel::lock` en rutas del agente OSS.
-- [ ] **P2** Reducir trabajo en hot path de render cuando Agent Mode está idle.
-- [ ] **P2** Evaluar feature `minimalist_ui` / zen mode como default OSS para sensación “ligera”.
-- [ ] **P3** Limpiar TODOs heredados no aplicables (session sharing, credits purchase, voltron) en paths OSS o guardarlos con `cfg`.
-
-### 3.5 Empaquetado y supply chain — P1 `[CODE]`
-
-- [ ] **P1** Reemplazar scripts de `.deb`/`.rpm` que aún asumen repo Warp.
-  ✅ **Progreso**: Scripts propios creados en `script/package-linux-pkg.sh` (sin repos Warp, sin claves de terceros). CI workflow `.github/workflows/package-linux-and-winget.yml` genera .deb y winget manifest. Falta: integración en release.yml, `.rpm` con build-deps.
-- [ ] **P1** Attestations GitHub + cosign en release.yml.
-- [ ] **P2** Reproducible builds documentados.
-- [ ] **P2** `cargo deny` / audit en CI además del privacy audit.
-- [ ] **P3** Separar binarios `ownterm` (GUI) y `ownterm-tui` en crates features más finas para distros headless.
-
-### 3.6 DX del propio repo — P2 `[CODE]`
-
-- [ ] **P2** `CONTRIBUTING` OwnTerm-first (hoy mezcla herencia Warp): cómo añadir preset, tool, test de privacy.
-- [ ] **P2** Ejemplo mínimo “añade una tool local” en docs.
-- [ ] **P2** Skill/agent docs internas alineadas con el fork (no asumir Warp servers).
-- [ ] **P3** Catalogar crates que OwnTerm nunca usará y marcarlas `publish = false` / excluir del default members si es viable.
-
----
-
-## 4. Backlog priorizado (secuencia sugerida)
-
-### Fase A — Credibilidad nº 1 en privacidad + agente usable (4–8 semanas)
-
-1. Docs honestas (roadmap/architecture vs Anthropic/Responses). ✅
-2. Matriz de tests de proveedores reales + contratos CI.
-3. Ocultar Share/Drive/billing residual; sustituir links warp.dev críticos. ✅ Share OSS; links tips aún pendientes.
-4. Approvals + jail de proyecto + web search opt-in.
-5. Long-running / interactive commands.
-6. Secret store Linux/Windows.
-7. Landing + privacy page + network log local.
-
-### Fase B — Paridad agentic con Mel/Warp sin nube (2–4 meses)
-
-1. Subagentes / orquestación multi-panel local.
-2. Conversation list + memoria de proyecto + compactación.
-3. Reimplementar next-command / suggestions / commit messages / voice sobre modelo local.
-4. Vision/PDF attachments.
-5. MCP server mode + review panel.
-6. `auto` router local-first + multi-provider fallback.
-7. Extraer `ownterm_agent` crate; cfg-out cloud deps.
-
-### Fase C — Superar Wave/Ghostty en su terreno (paralelo)
-
-1. SSH durable + file preview/editor.
-2. Workflows/notebooks/env sets locales tipo Drive.
-3. Benchmarks + scrollback + Kitty graphics.
-4. Completions offline clase Fig/Warp.
-5. deb/rpm/flatpak/winget + updater opt-in firmado.
-
-### Fase D — Moats
-
-1. Airgap mode + policy packs.
-2. Colaboración git-native / LAN share.
-3. i18n + onboarding impecable.
-4. Programa de bug bounty privacy.
-5. Demostrar en public benchmarks “same agent quality, zero account”.
-
----
-
-## 5. Criterios de “somos nº 1” (definición de hecho)
-
-No basta con más checkboxes. OwnTerm es nº 1 en su categoría cuando se cumplan **todos**:
-
-1. **Agente:** en tareas de coding terminal típicas, calidad ≥ Warp Agent / Mel en BYOK, con orquestación local documentada.
-2. **Privacidad:** cero cuenta, cero telemetría construida, audit CI verde, network log demuestra solo endpoint del usuario; review externo independiente citado.
-3. **Plataformas:** macOS (notarizado), Linux (deb/rpm/flatpak), Windows (winget) con instalación en < 3 minutos.
-4. **Workspace:** SSH + preview/editor + workflows locales cubren el 80 % de lo que Wave usa a diario.
-5. **Emulación:** no ser el más lento del grupo GPU en benchmarks públicos (top-3 throughput/RSS).
-6. **Trust:** docs alineadas con el código; roadmap no miente; upstream sync no reintroduce cloud.
-7. **Adopción:** evidencia cualitativa (migraciones Warp/Mel/Wave) y cuantitativa (releases, issues, brew installs) — meta de producto a instrumentar **solo localmente** o vía GitHub stars/downloads, nunca telemetría de producto.
-
----
-
-## 6. No-objetivos (para no diluir el moat)
-
-- No reconstruir Warp Drive cloud, billing, SSO SaaS ni Factories alojadas.
-- No reactivar telemetría “anónima” por presión de product analytics.
-- No depender de un backend OwnTerm para inferencia (eso nos convertiría en Mel).
-- No perseguir feature-paridad con IDE agents (Cursor/Codex) fuera del terminal; sí interoperar vía MCP.
-- No romper compatibilidad de bloques/hooks sin migración clara.
-
----
-
-## 7. Índice rápido de archivos tocados por esta estrategia
-
-| Área | Rutas clave |
-| :--- | :--- |
-| Agente local | `app/src/ai/agent/api/ownterm_openai.rs`, `ownterm_openai_tests.rs`, `app/src/ai/agent/api/impl.rs` |
-| Proveedores | `crates/ownterm_provider/**`, `app/src/settings_view/ownterm_provider_form.rs` |
-| Flags OSS | `app/src/features.rs` |
-| Privacidad | `scripts/audit-ownterm-privacy.sh`, `app/src/bin/oss.rs`, `crates/warp_tui/src/bin/oss.rs`, `crates/warp_core/src/channel/` |
-| Workflows | `crates/ownterm_provider/src/workflows.rs` |
-| Release | `.github/workflows/release.yml`, `script/install-ownterm.sh`, `script/package-macos-dmg.sh` |
-| Docs a corregir | `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md` |
-
----
-
-*Fin del plan. Actualizar este fichero conforme se cierren ítems; la verdad operativa sigue viviendo también en `docs/ROADMAP.md` (huecos vs upstream) — este TODO.md es la visión competitiva + auditoría interna para liderazgo de categoría.*
+# OwnTerm · Plan de trabajo
+
+Base revisada en `9fab42c5`. El [README](README.md) define el producto. La prueba decisiva es instalar OwnTerm sin cuenta, sin claves y sin Internet, trabajar todo el día con la shell y, si se desea, conectar un modelo elegido por el usuario sin ceder el control de los datos.
+
+## Qué debe seguir siendo cierto
+
+- La shell, los bloques, el editor, la búsqueda y los workflows funcionan en local. Desactivar la IA deja una terminal completa.
+- Ningún inicio de sesión obligatorio, plan, saldo, publicidad, sincronización forzosa, telemetría ni envío de fallos. Ningún contacto con servicios de Warp. Las actualizaciones las controla el usuario.
+- La inferencia es opcional y directa. El usuario elige servidor, modelo, credenciales y contexto. Puede usar pesos abiertos servidos en su equipo sin clave o pagar directamente a su proveedor. Auto solo elige dentro de lo autorizado.
+- La GUI y `ownterm-tui` comparten las reglas de producto. Por SSH debe quedar claro en qué máquina se ejecutan la shell, el agente y cada herramienta.
+- Conservar atribuciones, licencias y compatibilidad útil con el ecosistema. Retirar lo comercial sin romper la integración de shell ni los datos existentes.
+
+## Cómo ejecutar el plan
+
+| Orden | Resultado que desbloquea la siguiente entrega | Tareas |
+| --- | --- | --- |
+| 1 · P0 | Terminal independiente y tráfico explicable | OSS-01 a 05, IA-01 a 06, DAT-01 a 03, DOC-01 |
+| 2 · P0 | Sesión resistente y agente que se puede detener | TER-01 a 05, AG-01 a 05, QA-01 a 03 |
+| 3 · P1 | Uso diario en los tres sistemas y proveedores verificables | Resto de P1, en paralelo por área |
+| 4 · P2 | Ampliaciones sujetas a evidencia de utilidad | Última sección |
+
+P0 bloquea declarar estable la versión. P1 es el objetivo de paridad para uso diario. P2 es opcional. Cada casilla define una entrega verificable. Cuando ya exista una función, reproducir el escenario, corregir las diferencias y guardar la prueba de regresión. Para cerrar, enlazar revisión, comando o guion, versión, sistema y resultado. Registrar por separado simulación, ejecución nativa y prueba con servicio real.
+
+**Punto de partida.** Ya existen el canal OSS, los bloques, las dos interfaces, workflows locales, Keychain de macOS, catálogo en vivo, Auto, herramientas, hooks y MCP. Hay 22 presets, incluidos los adaptadores Chat Completions, Responses y Anthropic Messages. La presencia de un preset no acredita compatibilidad real. La revisión de código y configuración se complementó con `cargo test --locked -p ownterm_provider` (68 correctas) y `bash scripts/audit-ownterm-privacy.sh` (incluye el instalador). Quedan por validar la aplicación interactiva, los sistemas nativos, los servicios reales y los artefactos publicados.
+
+### Evidencia de implementación en curso
+
+Última comprobación en macOS ARM64 con 1.075 pruebas seleccionadas de seis paquetes, 118 de proveedores repetidas diez veces con 12 hilos, cinco repeticiones de 67 casos de protocolo con 12 hilos tras corregir una carrera de puerto en el servidor simulado, una repetición de filtros de CI (427 de la aplicación y 88 de TUI con solapamiento), otra selección de 30 sobre recuperación con solapamiento y 621 del núcleo de terminal y 32 de imágenes y caché de WarpUI. Pasó la comprobación cruzada para Windows x64 GNU LLVM de los dos clientes y de las pruebas de terminal y proveedores desde macOS. Falta la ejecución nativa. Linux ARM64 pasó `cargo check` con Rust 1.94 para ambos clientes en un contenedor sin red. La generación de ejecutables Linux recibió SIGKILL con 6.500 MiB de memoria, incluso con un hilo y menos metadatos de depuración. El arranque del nuevo paquete sigue sin comprobar.
+
+Las casillas abiertas conservan todos sus criterios. Esta tabla distingue lo probado por componente de las comprobaciones que faltan.
+
+| Área | Cambios y pruebas locales | Pendiente de verificación |
+| --- | --- | --- |
+| OSS-01/02 | [Inventario](docs/OSS-SURFACES.md), rechazo de opciones comerciales y ayuda local. 299 pruebas de `warp_cli` en macOS arm64. La [auditoría](scripts/audit-ownterm-privacy.sh) comprueba que las acciones alojadas de [RootView](app/src/root_view.rs) se registren fuera de OSS y que sigan disponibles las locales | En macOS pasaron los bloqueos directos de ajustes, pestañas, menús de sesión y resultados de búsqueda antiguos, junto con los controles locales y el canal de pruebas alojado. Verificado el rechazo de agentes secundarios alojados antes de hooks y despacho en GUI y TUI. [Menús con Metal](script/ci/gui_oss_menus.py) en macOS, 13 pasos tanto en perfil limpio como con ajustes antiguos y variables heredadas. Se inspeccionaron la barra real de AppKit, el modelo del Dock, el menú de bloque, la paleta, un atajo personalizado y el panel de perfiles. No apareció el secreto sintético en el hogar temporal. Las pruebas de restauración verificaron que el panel de créditos no se crea ni acepta el estado antiguo y que el foco vuelve al terminal. Se bloquearon publicación, hidratación y enlaces de planes con metadatos de Drive conservando el borrador local. Falta comprobar entradas residuales |
+| OSS-01/03/04/05 | [Auditoría de macOS](docs/macos-oss-audit.md) con 16 arranques de depuración, controles de IPv4, IPv6 y DNS y cuatro sesiones adicionales con 65 s de reposo, inicio limpio y heredado, proveedor caído, SIGKILL y reinicio. Ambas interfaces entraron en un repositorio Git tras SIGCONT, ejecutaron una orden fallida y una posterior sin activar MCP ni registrar conexiones inesperadas. Diez sesiones adicionales confirmaron cierre normal, terminaciones por SIGKILL y SIGABRT y recuperación del perfil sin denegaciones inesperadas en los dos clientes | Repetir con paquete final y suspensión real |
+| OSS-02/03 · Proyectos | La [inicialización](app/src/terminal/view/init_project/mod.rs) excluye la creación de entornos y la indexación alojada en OSS. El [arranque](app/src/lib.rs) desactiva el gestor de embeddings y la restauración de índices previos sin desactivar los símbolos locales. [Ajustes](app/src/settings_view/code_indexing_page.rs) mantiene proyectos, reglas y servidores de lenguaje. Se conserva el identificador de enlaces y ajustes anteriores | Pruebas de carga, presentación y acciones directas dentro de una selección de 62 pruebas de aplicación y 4 de WarpUI en macOS. Falta repetir con perfiles del paquete final |
+| OSS-02 · Control heredado | [Vista de terminal](app/src/terminal/view.rs) rechaza cancelar por token de sesión compartida en OSS. El usuario local conserva la capacidad de detener el proceso. El [controlador](app/src/ai/blocklist/controller.rs) evita una consulta automática al subagente CLI para finalizar una orden tras Ctrl+C | Pruebas con y sin tarea CLI previa, mensaje pendiente entregado una vez al terminar, token heredado y cancelación local |
+| OSS-02 · Cola del agente | El [registro](app/src/search/slash_command_menu/static_commands/commands.rs) reconoce comandos desactivados incluso dentro de varios `/queue`. El [editor](app/src/terminal/input.rs) conserva el borrador y la [vista](app/src/terminal/view.rs) detiene la cola en esa fila. El [controlador](app/src/ai/blocklist/controller.rs) comprueba la fila antes de interrumpir una herramienta o añadir texto a una petición en curso | macOS ARM64, [GUI](crates/integration/src/test/ownterm_agent.rs) en conversación y entrada separada. Se retuvo el borrador en ambas y el marcador privado no llegó al proveedor simulado en ninguna de las dos consultas posteriores de cada caso. En [tmux](script/ci/tui_auto.py), cuatro borradores, incluido `/queue /handoff`, sin consultas de catálogo ni inferencia. Pasaron 51 pruebas seleccionadas de aplicación y las 1.055 de biblioteca TUI. Se verificaron adjunto, orden, borrador, envío inmediato, envío automático y ausencia de interrupción por mensaje bloqueado. Falta repetir con los paquetes de distribución |
+| OSS-02 · Comandos heredados | Se reservan los [nombres de comandos alojados](app/src/search/slash_command_menu/static_commands/commands.rs) incluso si las opciones de compilación los ocultan. Al pulsar Enter en modo agente se conserva el borrador y se evita su envío como consulta. La GUI mantiene la cola sin cambios y la TUI conserva la imagen adjunta. El inicio de sesión y la copia de su URL quedan bloqueados en OSS | macOS con red externa bloqueada, 1.055 pruebas de biblioteca TUI y 17 de aplicación seleccionadas. En [tmux](script/ci/tui_auto.py) con proveedor simulado, /handoff, /upgrade y /remote-control conservaron el texto sin GET ni POST y sin filtrarlo al siguiente turno. CI ejecuta toda la biblioteca TUI y exige presencia de pruebas críticas |
+| OSS-02 · Sesión TUI | [Pruebas de sesión](crates/warp_tui/src/terminal_session_view_tests.rs) en macOS. Se corrigieron 13 expectativas heredadas. Se comprueba que los comandos alojados no estén en el menú, no se interpreten como comandos y no abran URL ni cambien el modo al invocarlos directamente. La acción de mejora de plan tampoco abre el navegador | Pasaron 152 pruebas. La selección de CI incorpora toda la vista de sesión |
+| OSS-02 · Ajustes del agente | [Dos pruebas](app/src/settings_view/warp_agent_page_tests.rs) para los dos diseños de detección de lenguaje natural y las acciones directas. Se quita el formulario de Warp y se rechazan enlaces externos ajenos a la guía de OwnTerm, altas, créditos y suscripciones | Falta comprobar en el paquete final |
+| OSS-02/03 | [Prueba de ciclo de vida](app/src/integration_testing/lifecycle.rs) en macOS ARM64. Dos recorridos de 14 pasos de WarpUI con perfiles limpio y heredado, más dos bajo [auditoría de red](scripts/macos_oss_audit.py). Ambas notificaciones de AppKit alcanzaron el modelo en orden. Se ejecutó una orden posterior sin activar la transferencia a la nube. Controles de IPv4, IPv6 y DNS correctos, cero intentos inesperados | La prueba detectó dos acciones de OpenWarp y la página oculta de claves de Warp Cloud. Tras corregirlas, OSS omite nueve páginas de Ajustes, el controlador de transferencia y las vistas de avisos comerciales. Pruebas unitarias sin servidor verificaron el rechazo de indexación remota, acciones directas y devoluciones de llamada tardías. Volvieron a pasar siete casos gráficos de perfiles con un servidor local simulado. Prueba dentro del proceso con avisos sintéticos. Falta suspensión física con el paquete final |
+| OSS-03/04 | Pruebas de arranque de los modelos OSS sin cliente de telemetría ni suscripciones de reconexión, preferencias locales sin temporizador, recarga y restablecimiento sin reactivar informes, omisión de restos del actualizador | La TUI Linux ARM64 publicada v0.13.5 intentó acceder al puerto 9 en ambos arranques. Verificar los nuevos artefactos con el esquema desactivado y la reanudación del sistema |
+| OSS-04 · Tiempo de uso | Se retiraron el contador diario de foco de WarpUI, su prueba de acumulación y las consultas de identidad de los [callbacks de la GUI](app/src/lib.rs). Con la analítica desactivada se seguían sumando intervalos en memoria, sin evidencia de transmisión. La [auditoría de privacidad](scripts/audit-ownterm-privacy.sh) rechaza la reintroducción del contador | Auditoría superada y GUI verificada en macOS. Falta repetir con los paquetes finales |
+| OSS-04 | [Fallo interno](scripts/macos_oss_audit.py) en macOS ARM64. Ocho arranques de depuración, cuatro por interfaz, con credenciales, Sentry y OTLP sintéticos. Se verificaron la shell, la salida normal, dos errores SQLite consecutivos sin sobrescribir datos, la restauración y `PRAGMA quick_check`. Controles IPv4, IPv6 y DNS correctos, cero intentos inesperados | Se retiraron los envíos automáticos de perfiles de memoria y errores SQLite. Las acciones de prueba de Sentry quedaron fuera de los menús y enlaces de teclado OSS. Pendiente cotejo con las distribuciones |
+| OSS-01/03/04 · macOS | [GUI optimizada ARM64](docs/macos-oss-audit.md#arm64-optimized-gui-from-the-development-tree). 17 arranques de GUI y otros 17 de TUI con perfiles aislados, proyecto, interrupción, aborto, recuperación, reposo de 65 s y base de datos inválida. Ninguna denegación inesperada observada | Dos ejecuciones previas inválidas por ausencia del control IPv4. La TUI pasó los controles explícitos de catálogo y shell. En la matriz final de GUI, el bloque de SQLite necesitó cuatro series para registrar los tres controles al cierre. Binario intermedio anterior al cambio de cancelación. Faltan paquete final y comprobación independiente |
+| OSS-05 | [Detector y matriz de distribución](docs/release-client-verification.md). Ocho pruebas de trazas y control negativo. Ubuntu 24.04 ARM64 aislado, GUI y TUI publicadas v0.13.5, catálogo simulado con un GET, arranque limpio, SIGABRT y reinicio con PID nuevo. Al esperar al prompt, el detector rechazó dos conexiones al puerto 9 de la TUI publicada. La traza identificó un intento por proceso | Repetir la matriz con los artefactos de esta revisión en GitHub Actions |
+| IA-01/02/03 | Selección explícita, lista `OWNTERM_AUTO_PROVIDERS`, modo `OWNTERM_LOCAL_ONLY`, HTTP limitado a loopback, sin proxies ni redirecciones. Pruebas de transporte, 307 y selección con servidor caído en `ownterm_provider` | [Matriz GUI de macOS](script/ci/gui_oss_profiles.py) con 7 escenarios, 14 POST de inferencia y dos GET de catálogo sin claves. Verificados proveedor local, BYOK, Auto limitado a local, rotación, cancelación y recuperación ante 401, 429 y 307. El mismo perfil 0600 sobrevivió a dos arranques con credencial rotada. El llavero se simula en integración |
+| IA-04/05/06 | Cachés por perfil, resolución de secretos y pins por ID de terminal. Dos pestañas gráficas y una TUI conservaron selecciones independientes. El reinicio cambió los identificadores y descartó el pin heredado | [TUI real](script/ci/profile_cycle.py) con dos perfiles sobre el mismo servidor. Cada GET de catálogo y POST de chat usó la clave y modelo del perfil correspondiente. [Formulario WarpUI](app/src/settings_view/ownterm_provider_form_tests.rs) y adaptador de chat con las dos cuentas en HTTP local. La prueba usa claves sintéticas de entorno. El llavero nativo se sigue en DAT-04 |
+| DOC-03 | [Primeros pasos](docs/getting-started.md) y [uso diario](docs/usage.md) enlazados desde el README. [Control en CI](scripts/check-guides.py) de destinos locales y sintaxis de ejemplos Bash y sh. Capturas de la paleta y del panel de perfiles con Metal en macOS, y de workflows en la TUI | La guía está en el repositorio. Validar SSH, LAN y cuentas reales en las matrices de producto |
+| IA-07 | [Plantillas locales](crates/ownterm_provider/src/profiles.rs) y [prueba de CLI](script/ci/tui_profiles.py). Importación conservando la variable de clave, duplicado, borrado protegido, permisos y diagnóstico sin red. En macOS, [dos recorridos de 44 pasos](crates/integration/src/test/ownterm_menus.rs) con ajustes limpios y heredados y red bloqueada verificaron por clics creación, duplicado, importación, carga, validación, cancelación de inferencia, cancelación y confirmación de borrado. Se comprobó el contenido de las plantillas y que la configuración activa quedó intacta. La CLI rechaza crear plantillas sobre la ruta activa incluso si falta el archivo | [Prueba de inferencia](script/ci/profile_probe.py) con el ejecutable de desarrollo de macOS. El GET y el POST exigen modos distintos, se exige confirmación de coste y se comprueba la ausencia de contexto, filtraciones y cambios de perfil. La prueba integrada de WarpUI verificó dos perfiles, cancelación previa, confirmación de un solo uso, POST separado y conversación posterior. Las 122 pruebas del proveedor cubren la separación entre rutas de inferencia con catálogo común. La [migración](docs/usage.md) conserva referencias de entorno y exige volver a guardar claves con el identificador de perfil antiguo. El ejecutable de desarrollo pasó el diagnóstico efectivo con proveedor explícito e implícito. Nueve pruebas de la GUI y siete de la TUI comprobaron perfiles, credenciales y selección |
+| IA-08 | [Guía de primera conversación](docs/usage.md#first-local-chat) y diagnóstico de conexión, carga, memoria, contexto y herramientas para Ollama y LM Studio. El modo de chat permite omitir las herramientas explícitamente | Validar LM Studio real desde una instalación limpia. Los errores reproducidos por un servidor simulado no acreditan las versiones de cada motor |
+| DAT-01 | [Secret Service en Linux ARM64](docs/linux-secret-service.md). Siete pruebas del módulo y operación con D-Bus y GNOME Keyring privados. OSS deja de usar el archivo alternativo. Prueba de códigos macOS para distinguir una clave ausente de un llavero bloqueado o un acceso denegado | Integrar con la aplicación empaquetada y probar DPAPI en Windows |
+| DAT-01/02/05 | [Dos cuentas en una URL](script/ci/profile_cycle.py), rotación y revocación verificadas con claves sintéticas y dos respuestas 401. Se omiten cuerpos de error en el formulario. Catálogo con eco de clave y respuesta SSE fragmentada bloqueados en la TUI. Filtro de credenciales de OwnTerm con proceso hijo y escrituras privadas atómicas. 115 pruebas de `ownterm_provider` en macOS y Linux ARM64, incluido cierre abrupto. Una prueba adicional de Linux agotó un tmpfs de 1 MiB y comprobó que el archivo anterior sobrevivió y se pudo guardar de nuevo | El editor protegido conservó intacto el portapapeles simulado y no recuperó la clave con deshacer/rehacer. Se verificaron el contenido y nombre de la exportación, el ZIP de logs activos y rotados, el rechazo de enlaces y la copia del agente con claves de prueba. [Diagnósticos sin red](script/ci/debug_credentials.py) sin herencia ni eco, dos exportaciones TUI privadas verificadas y [perfil GUI](script/ci/gui_oss.py) sin la clave sintética en SQLite ni ficheros auxiliares. Pendientes ACL y procesos Windows |
+| AG-04 | Las reglas se autorizan por contenido y ubicación. 39 pruebas del ejecutor de hooks. Las 44 pruebas de MCP y la de perfiles pasaron diez veces con doce hilos. Se revocan proceso, identidad y credenciales al perder el origen global o cambiar la definición. Se rechazan definiciones duplicadas y se expanden variables como texto literal. En OSS, errores de lectura, sintaxis o variables ausentes retiran el origen antes del diagnóstico. Los errores JSON y TOML probados no muestran la clave ficticia | Verificados dos proyectos idénticos con identidades independientes, desconexión, timeout y contenido que reclama permisos incluso con contexto recortado. Los perfiles MCP de archivo requieren volver a autorizar OAuth. En macOS pasaron los tests de [revisión de reglas](app/src/settings_view/project_review_tests.rs), [confirmación MCP](app/src/settings_view/mcp_servers/project_review_tests.rs) y 12 de TUI. El formulario impide aprobar contenido cambiado, permite revocar y mantiene los hooks de proyecto en modo de lectura. [TUI real](script/ci/tui_project_review.py) en tmux, tres arranques independientes. Cada uno detectó el servidor, respetó Escape, invalidó la confirmación al cambiar argumentos y completó una única negociación autorizada. JSON truncado y salida 37 mostraron fallo sin reintento durante 2 s. Se corrigió la carrera entre .claude.json y .mcp.json. En QA-03 quedan los clics sobre el selector y modal GUI |
+| AG-03 | 35 pruebas de permisos de la TUI en macOS. Una aprobación caduca si cambia el directorio. Se distinguen traslados entre rutas con el mismo nombre, se escapan caracteres de control y se conservan los atajos en 80 × 12. Escape evitó la ejecución de una orden simulada. [Prueba tmux](script/ci/tui_cancel_tool.py) con máquina local, directorio real y permiso de un uso. La cancelación inmediata produjo dos POST y la tardía tres, con un único efecto en ambos casos. Se bloquearon excepciones del modelo en perfiles heredados. Tres pruebas del adaptador verificaron el rechazo de las cinco herramientas y MCP en lotes mixtos y el bloqueo de nuevas llamadas hasta la próxima instrucción del usuario, aunque se recorte el historial. Cuatro pruebas de rutas cubren enlaces, límites y configuración de agentes | [Matriz TUI en macOS](script/ci/tui_permission_matrix.py) con HTTP y MCP simulados. Las cinco herramientas y MCP respetaron Escape y pidieron un nuevo permiso en la siguiente petición. Lectura de texto, búsquedas, diff, orden y efecto único de MCP verificados. Cuatro cambios de destino mientras se pedía permiso impidieron ejecutar. Se verificó Ctrl+C con el programa esperando entrada en la PTY y su hijo, sin pasar la tecla de aprobación al programa. [GUI](script/ci/gui_permission_matrix.py) en macOS con proveedor y servidor MCP sintéticos. Pasaron lectura, grep, glob, edición y MCP después de rechazar y volver a pedir permiso, con tres POST por caso y foco recuperado. El comando se probó en los 12 recorridos de [agente](script/ci/gui_oss_agent.py). En TUI se rechazaron además cuatro solicitudes fuera del proyecto sin segunda petición. Cinco pruebas de caducidad, sesión, ruta, enlaces y cambios concurrentes. Se comprueba el destino antes del despacho. Sigue existiendo un intervalo hasta la apertura efectiva y no se inmoviliza el árbol de directorios |
+| TER-01/02 · Cierre | [Recogida asíncrona](app/src/terminal/local_tty/terminal_manager.rs) con pruebas de concurrencia, panel bloqueado, cierres simultáneos y barrera de salida de la TUI. En macOS se liberó el bloqueo del proceso activo ante SIGINT, SIGTERM y SIGHUP y se restauraron modos, cursor y ratón. La reconexión SSH conservó el borrador y la PTY. 623 pruebas de terminal en macOS y otras 623 en Linux ARM64. Ambos clientes pasaron cargo check en Linux ARM64. Compilación cruzada de las pruebas de ConPTY y Winit para Windows x64 | [Salida final](crates/warp_terminal/src/local_tty/event_loop.rs) limitada a 16 ráfagas. Pendiente comprobar la trama final en Windows nativo |
+| TER-02/03/15 · Entrada y cierre | El [lector TUI](crates/warpui_core/src/runtime/mod.rs) limita el canal a un evento, con otro posible en envío y uno en procesamiento. El límite cuenta eventos, no bytes. Comprueba el cierre durante el sondeo y cede periódicamente la ejecución. Los [flujos de WarpUI](crates/warpui_core/src/core/app.rs) admiten 32 elementos pendientes y liberan al productor cuando el receptor deja de atender una vista cerrada | macOS ARM64, 591 pruebas activas de WarpUI Core superadas, incluidas tres reactivadas de cancelación y cierre. Las cuatro omitidas de desplazamiento también pasaron por separado. 25 repeticiones de las 21 pruebas críticas. [Pegado](script/ci/tui_paste.py) con 64 secuencias multilínea intercaladas con teclas, siete recorridos tmux con restauración de modos, teclado gráfico y prueba de dos paneles con 1 MiB exacto y 96/126/172 ráfagas. Pendientes los demás sistemas |
+| TER-02 · Redimensionado | El [canal local](crates/warp_terminal/src/local_tty/mio_channel.rs) conserva solo el último tamaño pendiente de cada ráfaga sin cruzar pulsaciones, interrupciones ni cambios de shell. [Pruebas](crates/warp_terminal/src/local_tty/mio_channel_tests.rs) con 100.100 cambios y 100 teclas, receptor concurrente, desconexión y presupuesto agotado | macOS ARM64, 629 pruebas de núcleo y 20 repeticiones adicionales de los cinco casos. La [GUI](script/ci/gui_oss_dispatch.py) mantuvo la salida activa con 78/101/131 ráfagas, selección y copia, 1 MiB exacto en el otro panel, cancelación de ambos trabajos y cierre. Incorporado al control de Windows, pendiente de ejecución nativa |
+| TER-02 | [Pruebas de saturación](crates/warp_terminal/PTY_STRESS.md) con dos paneles, 1 MiB de pegado, Ctrl+C y trama final. 100 repeticiones en Unix | [GUI macOS](script/ci/gui_oss_stress.py) en cuatro ejecuciones con dos paneles, 24 órdenes en secuencia, más de 5 MB de salida y respuesta a 1 MiB en 146–176 ms. [WarpUI de integración](script/ci/gui_oss_dispatch.py) pasó tres veces con selección y copia de salida activa, pegado exacto de 1 MiB, Ctrl+C en ambos paneles, nueva orden y Cmd+W. Tras dos esperas agotadas en integración se migró la prueba a OSS con los menús nativos de copiar, dividir, pegar y cerrar. Pasó con 97/130/157 ráfagas y sin el error de autenticación alojada. También pasaron 44 pasos en perfil limpio y 44 en heredado. Cola local de 16 MiB con reserva para interrupción. 609 pruebas de warp_terminal en macOS y prueba del controlador que recupera el borrador sin iniciar un bloque. [GUI de macOS](script/ci/gui_pty_input_budget.py) con segunda PTY activa y lectura detenida 2 s. Se recibieron exactamente 16.776.959 bytes y se rechazaron 16.776.961 sin entregar ningún byte. Ctrl+C en ambos paneles, nueva orden y cierre correctos. AppKit abrió la paleta durante la saturación. El lector recuperó el foco y recibió 1 MiB exacto mientras el otro panel pasó de 75 a 101 y 130 ráfagas. Prueba de dos ConPTY con 1 MiB, salida simultánea, Ctrl+C, nueva entrada y cierre bajo carga comprobada por compilación cruzada. Pendiente ejecución nativa |
+| TER-01/06 | 621 pruebas de `warp_terminal` correctas en macOS con `local_fs`, incluidas las dos de Unicode y la recuperación ante `WARP_SHELL_PATH` vacío, incompatible o inexistente. Verificado el arranque en directorio de recuperación tras borrar el proyecto, la continuación tras un rc lento con error de sintaxis y el cierre con hijos activos y suspendidos. Cinco series adicionales de 100 ciclos con lectura de salida al cerrar. Dos series anteriores de 100 ciclos por sistema en macOS y Linux ARM64 (606 pruebas en cada uno) y otra de 621 pruebas por sistema con los nuevos casos de PTY, con suspensión y reanudación del proceso, Ctrl+C, EOF, cierre y conteo de descriptores. Cierre de sandbox con ejecutable simulado | Comprobados los tipos para Windows x86-64 de la prueba de 100 ciclos con cambio de tamaño, Ctrl+C, hijos y recuento de handles. Ejecución nativa y sandbox real pendientes |
+| IA-11 | [Matriz](docs/provider-matrix.md) con 22 presets, 24 perfiles sintéticos, 81 ejecuciones de pruebas compartidas y cuatro pruebas del guion | [Ollama real](docs/provider-contracts.md) probado sin clave. Con herramientas faltó confirmación. En chat puro devolvió 234 y 235 en dos peticiones. Pendientes los demás servicios, reanudación y convivencia de perfiles |
+| TER-05 | Validadas la copia previa a migración, la recuperación WAL tras salida abrupta y las rutas con caracteres reservados. Errores reales por permisos, límite de escritura y SQLITE_FULL conservan la copia y el layout anterior. Restauración tras salida abrupta con layout, cwd, bloques, MCP y rechazo de shell desconocida | [Recuperación gráfica en macOS](script/ci/gui_oss_recovery.py) verificada tres veces con SIGKILL durante una orden. El panel, cwd y bloque sobreviven sin repetir la orden ni preexec. Dos repeticiones adicionales con uno y dos paneles conservaron UUID, foco, proporciones, directorios y bloques. Repetido con MCP activo en cada panel sin reactivación al restaurar. Verificados hooks de sesión, bloques incompletos sin sesión viva y modo temporal sin cambios en la base ni sus ficheros auxiliares |
+| REL-01/02/03 | [Pruebas de distribución](docs/release-verification.md), instalación y reversión con paquetes de prueba, análisis de flujos y SBOM. [Control de versiones de acciones](script/ci/check_action_pins.rb) verificó 58 referencias externas en 10 archivos y rechazó dos referencias mutables. Pasó actionlint en los seis flujos | Los paquetes Windows incluyen ConPTY, OpenConsole, DXC y avisos. Seis pruebas con clientes PE simulados, dependencias reales y verificación de arquitectura, hash y contenido. Faltan artefactos publicados, firmas de producción, equipos nativos y avisos de dependencias |
+| TER-03 | [Lector PTY](script/ci/tui_paste.py) reprodujo dos retornos de carro no solicitados en TUI. Se comparte el codificador con GUI y se revalida el destino antes del pegado. Pasaron tres pruebas de pegado, toma de control y editor en macOS | El cliente TUI de macOS pasó tres veces en tmux con lectura en bruto de áñ€, CRLF y Ctrl+C dentro del pegado. [WarpUI macOS](script/ci/gui_oss_keyboard.py) verificó pestañas, borradores, agente, paleta, composición sintética y bytes de pegado normal y entre delimitadores en pantalla alternativa. El canal OSS pasó la misma prueba en local y con OpenSSH. Pegar, abrir una pestaña y abrir la paleta se ejecutaron desde los menús de AppKit. La [vista nativa de AppKit](app/src/integration_testing/input/native.rs) recibió marcado, actualización, cancelación y confirmación de texto japonés en macOS. El lector local y OpenSSH recibieron una sola confirmación. Se verificaron también editor, paleta y borrador del agente. Cuatro pruebas adicionales para UTF-16 y UTF-8, dos ventanas y cancelación de la composición. [UCKeyTranslate](script/ci/spanish_keyboard.m) generó éñ@€ con tecla muerta en español ISO local y español por SSH. Se comprobaron 22 bytes de entrada y 24 de pegado delimitado en cada sesión. Pendientes teclado físico, motor de composición del sistema y AltGr |
+| TER-04 | [Corpus ANSI](crates/warp_terminal/FUZZING.md), 1.100.000 mutaciones tras reparar CSI 2026 anidada. Límites de OSC, bloqueo de rutas remotas conocidas y Clippy. Dos pruebas con TerminalView en macOS verifican los cambios de origen para títulos, OSC 52, enlaces y resultados de escaneo en segundo plano | El modelo rechaza controles desde preexec para órdenes reconocidas de SSH, contenedores y PowerShell remoto, y vuelve a admitirlos en el siguiente bloque. La detección por comando no cubre todos los alias o scripts opacos. Imágenes subpíxel Kitty e iTerm, desplazamiento y sustitución de posiciones probados. Límite de 4096 posiciones por cuadrícula. Se comprobaron los límites por eje, fotogramas, píxeles y expulsión por tamaño y cantidad. Se verificó en dos terminales el aislamiento de imágenes con el mismo ID. El historial descarta filas UTF-8 completas al superar 32 MiB y se comprobó la recuperación tras Sixel sin almacenar el contenido. [OpenSSH en WarpUI](script/ci/gui_oss_ssh.py) con servidor Paramiko aislado en socket Unix. Tras OSC 0, 52 y 8 se comprobó la política remota del modelo, el portapapeles intacto y los bytes exactos de dos pegados. Al desconectar se recuperó la política local y se ejecutó otra orden. Los efectos sobre título y apertura de archivos se verificaron por separado en pruebas de vista |
+| DAT-03 | [Vista previa y exclusiones](docs/usage.md#reviewing-agent-context) en el agente. Prueba real en tmux con dos turnos SSE simulados. El borrador, su respuesta local, la ruta privada y la clave no aparecen en los cuerpos | [GUI de macOS](script/ci/gui_oss_agent.py) verificada dos veces con Cmd+Enter y Cmd+I. Vista previa y JSON enviado coinciden tras excluir historial, reglas y herramientas. Cambio de proveedor y restauración verificados en el adaptador |
+| QA-01/02 | [Pruebas nativas](script/ci/gui_sessions.py) en macOS, 13 de 13 correctas tras corregir la comprobación de paneles divididos. [Prueba del binario OSS](script/ci/gui_oss.py) confirmó arranque sin claves y reinicio tras SIGKILL con claves heredadas, sin red | Repetir con paquetes de distribución |
+| QA-01 | Las 18 pruebas de [preferencias](app/src/settings/cloud_preferences_syncer_tests.rs) pasaron ocho veces con doce hilos tras alinear los identificadores del cliente y del servidor simulado. Los filtros críticos comprobaron 336 pruebas de GUI y 78 de TUI en macOS, sin filtros vacíos | Mantener separada la validación del canal OSS sin sincronización |
+| QA-02 | Con Metal activo pasaron 26 recorridos gráficos en macOS, incluidos cinco de permisos, doce de agente, siete de perfiles, teclado y estrés de salida. macOS arm64 con HTTP/SSE simulado y perfiles aislados. [TUI](script/ci/profile_cycle.py) con dos cuentas, 401, rotación y reinicio, 3 POST y 6 GET. [Auto](script/ci/tui_auto.py) con 2 POST y 3 GET. Fallos y cancelaciones en ambas interfaces documentados en IA y AG | [Reinicio nativo GUI](script/ci/gui_profile_restart.py) leyó dos veces el mismo perfil sin red ni llavero. La inferencia tras reiniciar se probó en integración con llavero simulado. Las cuentas reales se verifican aparte |
+| OSS-01/04 · Linux | [Monitor de lectura XDG](script/ci/offline_sessions.py) sobre ownterm/settings.toml y owntermtui/cli/settings.toml antes de que el verificador inspeccione los archivos. 11 pruebas en Linux ARM64 con inotify. La versión publicada 0.13.5 abrió ambos perfiles antiguos y su TUI reinició tras SIGABRT | En esa versión publicada la GUI falla antes del aborto cuando hereda WARP_OUTPUT_FORMAT inválido. El código local usa OwnTermArgs. Repetir con los binarios nuevos |
+| OSS-03/04 · Red en Windows | [Verificador ETW](script/ci/windows_network.py) integrado en el [flujo de distribución](.github/workflows/release.yml) para ambos clientes. Exige tres ciclos de proceso entre controles de DNS y tráfico TCP y UDP por IPv4 e IPv6. Separa PowerShell por proceso, rechaza pérdida de eventos y descarta la traza temporal | 12 pruebas portables de atribución, intervalos y gestión de errores con eventos sintéticos. [Cierre de traza](script/ci/stop_trace.c) compilado para x64. Falta validar proveedores, controles y resultados en Windows nativo |
+| OSS-01/03/04 · Windows | [Preparación de pruebas interactivas](docs/release-verification.md#interactive-windows-checks) para los binarios de distribución. Pasaron 18 pruebas portables. La GUI exige una shell nueva tras el cierre forzado y la TUI exige otro archivo y contenido. Ambas mantienen el observador TCP durante el reinicio. El puente ConPTY compiló para x64 con Zig 0.14.1. En una PTY de macOS con red bloqueada, el cliente real escribió `conpty_ok`, terminó por SIGKILL, reinició en el mismo perfil heredado, escribió `restart_ok` y salió con código 0 | Pendientes ejecución nativa de ambos recorridos en Windows, trazado por proceso de DNS y demás destinos y fallo interno con recuperación |
+| QA-03 | [Verificación previa al empaquetado](script/ci/release_clients.py) en cinco destinos. Cuatro pruebas de arquitectura, duplicados, alteración y revisión. Instalador probado con el archivo ARM64 publicado en Ubuntu 22.04 y 24.04. Rechazo sin sobrescritura y carga satisfactoria respectivamente. [DMG y tarball de desarrollo](docs/release-verification.md#local-macos-package-observation) en macOS ARM64, comprobados los hashes, UUID, icono, versión, licencias y ocho sesiones sin denegaciones de red inesperadas. Ocho pruebas del verificador, incluido rechazo de Rosetta simulado para no atribuir resultados a Intel nativo | [DMG y tarball optimizados intermedios](docs/release-verification.md#optimized-arm64-package-rehearsal) verificados en macOS 27.3 ARM64 con 16 arranques. Faltan paquetes finales, firma, actualización, reversión y matriz nativa |
+| QA-04 | [Protocolo de medición](docs/BENCHMARK.md) con seis pruebas sintéticas | Medir en equipo dedicado y publicar los datos |
+| OSS-06 | [Diez grafos de dependencias](docs/dependency-extraction.md) y cuatro pruebas del analizador | Separar clientes enlazados y medir cada lote |
+| IA-09 | Auto clasifica instrucciones en español y etiqueta precios con fecha y fiabilidad. 29 pruebas de Auto. Se estima el contexto de mensajes y herramientas, se conserva el recorte si ningún modelo disponible tiene espacio y se relegan precios desconocidos | [Presupuesto por terminal](docs/usage.md#session-budget-and-auto) con reservas atómicas antes de cada POST, conciliación con uso completo y retención tras errores. Ocho pruebas de presupuesto en macOS y [TUI en tmux](script/ci/tui_auto.py). Clasificación en español con red bloqueada, cero gasto permitido para un modelo de pago, ruta no tarifada sin POST, y servidor Ollama simulado con 123 tokens de entrada y 7 de salida cotejados con la estimación. No se validó facturación real |
+| IA-10 | [Adaptador](app/src/ai/agent/api/ownterm_openai.rs) separado en ocho módulos. Pasaron 67 [pruebas](app/src/ai/agent/api/ownterm_openai_tests.rs) con historial, JSON completo, SSE, errores y uso acumulado para Chat Completions, Responses y Anthropic. Una prueba adicional comprobó que los totales de conversación se saturan sin reiniciarse | Servidores simulados. Se reconstruyeron dos llamadas paralelas con sus identificadores y argumentos fragmentados. Al cancelar tras el primer texto se descartaron las llamadas y el proveedor alternativo recibió cero peticiones |
+| DAT-06 | [Inventario de almacenamiento](docs/local-storage.md) y seis pruebas de medición. La GUI temporal mantuvo intactos SQLite y sus archivos auxiliares | Retención, exportación, borrado y reinicio |
+| AG-08 | [Formato local](docs/workflow-format.md) con 16 pruebas de Unicode, duplicados, validación y escritura concurrente | Expansión y ejecución por shell |
+| TER-08 | [Pruebas de teclado](crates/warp_terminal/VT_MATRIX.md), corrección de pila y liberación de modificadores. 77 pruebas del runtime y 12 de entrada TUI | Liberaciones en GUI y Neovim dentro de OwnTerm |
+| TER-11 | [Matriz gráfica](docs/gui-shell-matrix.md) en macOS. Heredoc y PS2 corregidos en Bash 3. Pasaron 29 verificaciones finales y 15 casos de arrastre | Fish, PowerShell y SSH anidado |
+| TER-15 | [Contrato de la TUI](docs/TUI-SSH.md). Siete casos tmux, incluidos SIGTERM, SIGHUP y SIGINT, restauraron los modos del terminal | [OpenSSH local](script/ci/tui_oss_ssh.py) conservó PTY, PID, salida y borrador tras desconectar a 32×12 y reconectar a 120×36. Faltan host externo y máquina sin GPU |
+| TER-07 | [Matriz VT](crates/warp_terminal/VT_MATRIX.md), diez pruebas nuevas, seis grabaciones de vttest. Identificación del terminal distinta a terminfo | vttest interactivo y decisión de compatibilidad para DA1 |
+| OSS-08 | Directorio remoto propio. Prueba `ownterm_remote_state_is_separate_from_warp_channels` correcta en macOS | Coexistencia de las aplicaciones instaladas |
+| AG-02 · OpenSSH | [Herramienta SSH](script/ci/gui_oss_agent_ssh.py) ejecutada por la GUI en macOS, con servidor Paramiko local sobre socket Unix y PTY real. Cinco de cinco recorridos tras corregir el cierre de la PTY. Un Ctrl+C, padre e hijo recibieron SIGINT y salieron con 130, segundo modelo sin repetir la orden | Se repitió la prueba cooperativa y se cortó SSH antes de entregar Ctrl+C en un segundo recorrido. El cliente local se recuperó con dos POST y una sola ejecución en ambos casos. En el corte, los procesos remotos sobrevivieron hasta la limpieza explícita del servidor de pruebas. OpenSSH aislado devolvió 130 y 255 respectivamente. Se añadió ssh-resist a CI. En macOS pasaron 12/12 recorridos (cuatro por escenario). Cuando ambos procesos recibieron SIGINT y siguieron activos, el cliente SSH cerró a los 1,003–1,006 s desde el inicio de la acción local. Ambos sobrevivieron hasta la limpieza del servidor de prueba. Falta validar la sesión remota integrada y la terminación remota verificable |
+| AG-02 · Destino de Ctrl+C | [Ejecutor compartido](app/src/ai/blocklist/action_model/execute/shell_command.rs) con comprobación de la sesión capturada, sesión del bloque, conversación y control antes de emitir la interrupción en GUI y TUI. Diez pruebas del ejecutor en macOS, incluidas desconexión, sustitución y toma de control | La TUI conserva los tres identificadores hasta el [controlador](app/src/terminal/writeable_pty/pty_controller.rs), que revalida antes de encolar ETX. Prueba de sesión sustituida sin envío y sesión correcta con un único byte. Pasaron 11 pruebas de aplicación y 153 de la TUI. En tmux se verificaron cancelación normal y cancelación tras respuesta parcial con SIGINT y SIGTERM ignorados (2,02 s), una ejecución y recuperación con un segundo modelo. [Bucle de E/S](crates/warp_terminal/src/local_tty/event_loop.rs) de PTY local con revalidación en cada intento de escritura para GUI y TUI nativas. La prueba descarta el ETX obsoleto tras una escritura bloqueada y conserva la entrada posterior. Pasaron 624 pruebas del motor, 26 de aplicación y 153 de la TUI en macOS. La TUI en tmux recuperó el prompt tras 2,10 s con SIGINT y SIGTERM ignorados. En la GUI se observó un EOF anticipado tras la interrupción SSH. Cuatro repeticiones posteriores de ambos escenarios pasaron sin modificar la prueba. El servidor de prueba ahora devuelve el estado antes de esperar EOF y comprueba la ausencia de entradas duplicadas. El reloj comienza antes de procesar el teclado. No se repitió el EOF prematuro en los cuatro recorridos cooperativos posteriores |
+| AG-02 · Ejecutor auxiliar | [Procesos locales](app/src/terminal/model/session/command_executor/local_command_executor.rs). Se cierra la carrera entre la creación y el registro de procesos. En Windows se crea el proceso suspendido, se asigna a un Job Object y se registra antes de reanudarlo. En macOS pasaron 17 pruebas de command y las cuatro de cancelación Unix, incluido un grupo registrado tarde. Comprobación cruzada de los tests de command y warp en Windows x64 GNU LLVM | CI exige siete pruebas nativas de Windows. Pendientes su ejecución, comprobar rechazo durante el arranque y cancelar herramientas de primer plano en ConPTY y SSH. Si async-process falla antes de devolver el proceso, el ejecutor carece de su identificador |
+| AG-02 | macOS con proveedor simulado. [GUI](script/ci/gui_oss_agent.py) 12/12 y [TUI](script/ci/tui_cancel_tool.py) 6/6. Ctrl+C cancela el flujo y la herramienta, incluso tras respuesta parcial. La TUI tardó 1,04–1,06 s si ignoraban SIGINT y 2,06–2,10 s si también ignoraban SIGTERM. Misma shell, segundo modelo sin duplicados. La GUI conservó al hijo al salir el líder o cambiar de grupo. Comprobados 8 MiB de datos SSE, límites de llamadas totales y repetidas, inactividad y ausencia de reintento alojado tras 429. Cuatro pruebas del adaptador verificaron el descarte de una herramienta lista, la liberación de la conexión aunque se retenga el flujo, el límite de tiempo total y la cancelación antes de reintentar o cambiar de proveedor | ConPTY y procesos remotos. La comprobación de grupo y la señal son operaciones separadas. Dos fallos iniciales de detección de cierre SSE se resolvieron al separar los marcadores de prueba |
+
+## 1. Independencia de Warp
+
+Rutas principales en `app/src/{auth,server,autoupdate,settings_view,terminal}`, `crates/warp_core`, `crates/warp_tui/src/session.rs`, `app/Cargo.toml` y [plan de dependencias](docs/CFG_OUT_PLAN.md).
+
+- [ ] **OSS-01 · P0** Hacer que todos los binarios y paquetes públicos arranquen en OSS. Probar hogar vacío, configuración antigua, variables WARP heredadas, sesión caducada y servidor inaccesible. Deben abrir una shell utilizable sin esperar autenticación, mostrar bienvenida comercial ni pedir una clave.
+- [ ] **OSS-02 · P0** Inventariar las entradas a cuenta, Drive, equipos, créditos, referidos, compartir, Oz/Factory, indexación remota, soporte comercial y actualizador. Recorrer menús, contextual de bloques, paleta, atajos, enlaces profundos, CLI, errores y estados vacíos. Eliminar acciones visibles y rechazar invocaciones directas antes de crear clientes. Cubrir también `GetGitAccessJwt`, ya rechazado en OSS.
+- [ ] **OSS-03 · P0** Sustituir destinos ficticios como `127.0.0.1:9` por servicios desactivados sin temporizadores, DNS ni reintentos. Probar arranque, reposo, apertura de proyecto, suspensión, reanudación, error y cierre con registro de intentos de conexión. Separar tráfico del cliente del que inicia una orden del usuario.
+- [ ] **OSS-04 · P0** Verificar en binarios de distribución que no arrancan Sentry, exportadores de trazas, analítica, envío de diagnósticos ni descarga de actualizaciones incluso con variables heredadas. Provocar un fallo controlado en un perfil temporal y comprobar cero envíos al reiniciar.
+- [x] **OSS-05 · P0** Hacer obligatorio el aislamiento en CI con `script/test_network_denied.sh`. Activar `OWNTERM_REQUIRE_NETWORK_ISOLATION=1` en un runner capaz, añadir control negativo y capturar conexiones intentadas aunque fallen. Extender a GUI, TUI interactiva y servidor simulado permitido en loopback. Verificado el detector en Linux con clientes reales y controles negativos. `actionlint` y la auditoría de privacidad validaron la configuración obligatoria. La ejecución remota sobre el nuevo candidato se registra en QA-03.
+- [ ] **OSS-06 · P1** Obtener el árbol efectivo de dependencias por plataforma y binario. Separar primero modelos de datos locales de clientes de nube. Retirar por lotes Firebase, autenticación de servidor, clientes cloud, facturación, colaboración, OTLP y actualización que sigan enlazados. Medir tamaño y tiempo de compilación por lote. Conservar lectura de SQLite, reglas, temas, workflows y MCP.
+- [x] **OSS-07 · P1** Convertir la auditoría de literales en un inventario con propietario, uso y prueba. Distinguir enlaces abiertos deliberadamente, protocolos, licencias, pruebas y destinos de ejecución. Impedir que una sincronización upstream reactive servicios o vuelva a introducir botones comerciales. Verificado en macOS arm64 con [inventario](docs/SERVICES.md), `python3 -B scripts/test-service-inventory.py`, `python3 -B scripts/audit-services.py` y `bash scripts/audit-ownterm-privacy.sh`. CI exige revisar las diferencias.
+- [ ] **OSS-08 · P1** Revisar ayuda CLI, iconos, instaladores, nombres de proceso, rutas de datos y enlaces. Hay referencias a `docs.warp.dev` en 55 archivos de app/src y crates. Reemplazar las visibles por documentación propia. Probar coexistencia con Warp sin compartir llavero, IPC, preferencias ni base de datos. Documentar excepciones como `TERM_PROGRAM` y `WARP_*`.
+
+## 2. Claves propias, modelos locales y selección
+
+Seguir el recorrido desde `app/src/settings_view/ownterm_provider_form.rs` y `crates/warp_tui/src/session.rs` hasta `crates/ownterm_provider/src/{lib,auto,models_cache}.rs` y `app/src/ai/agent/api/ownterm_openai.rs`.
+
+- [x] **IA-01 · P0** Exigir una decisión explícita antes de inferir. `attempt_from_available_byok_keys` contiene proveedores y modelos predeterminados y `live_attempts` puede recurrir a ellos. Con solo una clave ambiental o guardada y sin modelo elegido, mostrar configuración y comprobar cero peticiones. No sustituir silenciosamente una selección inválida. Eliminada la ruta de claves implícitas. Verificado en macOS arm64 con `inherited_auto_requires_an_explicit_model_even_with_credentials` y `python3 -B script/ci/tui_loopback.py target/debug/ownterm-tui`. Sin configurar, el binario muestra ayuda sin enviar inferencia. Con modelo manual se recibe exactamente una petición por turno.
+- [x] **IA-02 · P0** Ofrecer «Solo local», proveedor fijo y Auto con lista explícita de destinos. Con Ollama apagado y varias claves cloud disponibles, el modo local debe terminar con un diagnóstico local. Probar también 429, espera agotada, cambio de modelo y continuación tras una herramienta. Indicar destino antes del envío y motivo de cada cambio sin guardar el prompt. Verificado en macOS arm64 con [Auto interactivo](script/ci/tui_auto.py), [modelo fijo y pin](script/ci/tui_loopback.py) y el adaptador compartido ante 429 y 504. Con tres claves cloud sintéticas y Ollama detenido hubo diagnóstico local. Al recuperar el modelo no se envió el borrador rechazado.
+- [x] **IA-03 · P0** Aplicar la regla HTTP del README a inferencia, catálogo y prueba de conexión. `validate_endpoint_url` y el test `allows_lan_http_and_azure_and_responses_protocols` admiten LAN. Mantener HTTP para loopback IPv4/IPv6 y localhost, exigir HTTPS en LAN y fuera. Dar instrucciones de migración para servidores privados. Probar redirecciones, proxy, rutas base, certificados y cambios de origen sin reenviar claves ni cuerpo a terceros. Verificado en macOS arm64 con `cargo test --locked -p ownterm_provider` (88 pruebas), GET y POST con 307 a segundo origen sin peticiones, [prueba TLS y proxy](script/ci/model_tls.py) sobre el binario y [guía de migración](docs/MIGRATION.md#lan-model-servers).
+- [x] **IA-04 · P0** Centralizar la resolución de perfil, URL, modelo y secreto en [ModelCatalog](crates/ownterm_provider/src/models_cache.rs). Publicada la [precedencia](docs/usage.md#choosing-credentials-and-profiles). Cambiar de servidor borra la clave introducida y pide elegir otra. La [prueba del agente](app/src/ai/agent/api/ownterm_openai_tests.rs) ejecuta Fetch models y Test connection en el formulario y dos solicitudes por cuenta, con selección automática y explícita. El servidor comprueba ruta, modelo y autorización. La [TUI](script/ci/profile_cycle.py) verifica conexión y listado con `models --live` y conversación en tmux. Se probaron dos cuentas del mismo proveedor sobre una URL.
+- [x] **IA-05 · P0** Corregir el alcance del pin. `session_model_path` apunta a un único `~/.ownterm/session-model`. Separar preferencia persistente y selección por sesión, definir cómo apunta `pin-model` a una sesión y migrar el archivo anterior sin activar nube. Dos pestañas y una TUI simultáneas deben mantener elecciones independientes al cambiar, limpiar y reiniciar. [Prueba simultánea](script/ci/live_pins.py) superada dos veces sobre el mismo perfil macOS arm64. Se verificaron los ID reales de las tres shells y los ficheros independientes. El servidor comprobó el modelo enviado por la TUI y su vuelta al predeterminado. El pin global antiguo se ignora y se conserva para [migración explícita](docs/MIGRATION.md#model-pins-and-auto).
+- [x] **IA-06 · P0** Separar catálogo incluido, último catálogo observado y disponibilidad real. La caché se indexa por proveedor y Auto comprueba puertos. Indexar por perfil, protocolo y origen con ruta, sin secretos. Mostrar antigüedad y fuente. Probar puerto ocupado por otro proceso, servidor sin modelo, dos URLs compatibles, cambio de URL durante la carga, respuesta vacía y modelo retirado. Conservar entrada manual si no existe `/models`. Verificado con [caché por perfil](crates/ownterm_provider/src/models_cache_tests.rs), [pruebas del formulario](app/src/settings_view/ownterm_provider_form_tests.rs), rechazo de servicio ajeno en el adaptador y retirada y recuperación de un modelo en [TUI](script/ci/tui_auto.py).
+- [x] **IA-07 · P1** Crear perfiles con nombre, duplicado, prueba, importación y borrado en GUI y CLI. Migrar `provider.env` sin perder `api_key_env`. Añadir diagnóstico local que muestre origen de cada valor, protocolo, host saneado, modelo y capacidad, sin hacer una llamada facturable. Separar consultar catálogo de enviar una prueba de inferencia.
+- [ ] **IA-08 · P1** Guiar la primera conexión a Ollama y LM Studio desde instalación limpia. Distinguir servicio parado, modelo sin cargar, memoria insuficiente, contexto excesivo y herramienta no soportada. Permitir chat sin herramientas. No descargar pesos, ejecutar instaladores ni iniciar servidores sin intervención explícita.
+- [x] **IA-09 · P1** Revisar Auto en `catalog.json` y `auto.rs`. Clasificar también instrucciones en español, calcular contexto con historial y herramientas, mostrar fecha y fiabilidad de precios y permitir techo de gasto por sesión. Comparar estimación con uso devuelto. Si falta precio, indicarlo como desconocido. Probar que el ranking sin conexión no genera consumo.
+- [x] **IA-10 · P1** Separar transporte, codecs de cada protocolo, selección y composición de historial del adaptador de más de 2.500 líneas. Conservar fixtures de ida y vuelta por protocolo. Cubrir streaming y respuesta completa cuando proceda, texto, uso, herramientas paralelas, IDs, argumentos fragmentados, errores y cancelación.
+- [ ] **IA-11 · P1** Versionar una matriz por preset con fecha, servidor, modelo exacto, SO, método de clave, catálogo, chat, streaming, herramientas, cancelación y reanudación. Publicar «simulado», «real», «no soportado» o «pendiente» por celda. Ejecutar estas filas independientemente.
+
+| Grupo de IA-11 | Escenario adicional obligatorio |
+| --- | --- |
+| Ollama, LM Studio, llama.cpp, vLLM, MLX, LocalAI, Jan | Sin Internet ni clave, modelo pequeño sin tools y modelo con tools cuando exista, arranque en frío y parada del servidor |
+| OpenAI, openai-responses, Anthropic, Gemini, Azure | Chat y Responses por separado, Messages con los métodos admitidos, Gemini compatible, despliegue y versión de Azure |
+| OpenRouter, xAI, Groq, DeepSeek, Mistral, Together, Fireworks, Perplexity | ID con ruta, límites y errores específicos, capacidades reales de cada modelo |
+| compatible, anthropic-compatible | URL con prefijo, autenticación opcional, catálogo ausente y dos perfiles concurrentes |
+
+## 3. Datos bajo control del usuario
+
+- [x] **DAT-01 · P0** Auditar el ciclo de una clave desde el formulario y el entorno hasta la petición. Usar secretos ficticios rastreables en pruebas. Verificar `provider.env`, URLs, logs, errores HTTP, historial, capturas de depuración, SQLite, portapapeles y exportaciones. Sanear también los fragmentos de error que presenta Fetch models. Probar rotación y revocación. Verificado en macOS arm64 con el [formulario y almacén en memoria](app/src/settings_view/ownterm_provider_form_tests.rs), dos perfiles HTTP simulados, diagnóstico, portapapeles de prueba, ZIP, SQLite y exportaciones privadas. Las comprobaciones nativas del llavero siguen en DAT-04.
+- [x] **DAT-02 · P0** Revisar qué heredan PTY, herramientas, hooks y servidores MCP. Mantener las credenciales gestionadas por OwnTerm fuera de procesos hijos salvo autorización explícita. Diferenciar variables que el usuario ya exportó a su shell. Probar con un hijo que solo informa presencia o ausencia de una marca sintética. Verificado en macOS arm64 con el [filtro común](crates/warp_core/src/child_environment.rs), pruebas de entorno de hooks, revisión de MCP y [shell real de la GUI](script/ci/gui_oss.py). La validación nativa de Windows sigue en QA-03.
+- [x] **DAT-03 · P0** Mostrar contexto saliente por turno y permitir quitar bloques, texto, rutas, reglas y resultados. Aplicar exclusiones y redacción antes de enviar y al reintentar. Capturar el cuerpo en servidor de prueba y verificar que lo excluido tampoco reaparece al cambiar de proveedor o restaurar conversación. El servidor de prueba comprobó la continuación restaurada y el cambio de destino tras 429 y 504. La TUI verificó la vista previa sin peticiones. La GUI verificó continuidad y conversación nueva con un proveedor simulado.
+- [ ] **DAT-04 · P1** Completar almacenamiento seguro nativo en Linux y Windows y comprobar Keychain en macOS, también desde TUI. Probar llavero bloqueado, sesión SSH sin servicio de secretos y borrado de perfil. Permitir secreto efímero o referencia a variable sin degradar a texto plano.
+- [ ] **DAT-05 · P1** Unificar escrituras privadas y atómicas para configuración, caché, pins, workflows y última elección. `write_private_line` escribe antes de aplicar permisos Unix. Probar permisos desde la creación, ACL Windows, escrituras simultáneas, enlace simbólico, disco lleno, cierre forzado y recuperación del último archivo válido.
+- [ ] **DAT-06 · P1** Inventariar rutas, retención y lectores de bloques, historial, conversaciones, reglas, logs y copias. Ofrecer sesión privada, límites por edad y tamaño, exportación saneada y borrado selectivo. Reiniciar y comprobar búsqueda, cachés y restauración. Explicar por separado el historial propio de cada shell.
+
+## 4. Terminal antes que agente
+
+Rutas en `crates/warp_terminal/src/{local_tty,model,shell}`, `app/src/terminal`, `app/src/workspace`, `crates/editor`, `crates/warpui` y `crates/warp_tui`.
+
+- [ ] **TER-01 · P0** Probar PTY y ConPTY desde creación hasta cierre. Cubrir directorio eliminado, shell inexistente, rc lento o roto, proceso hijo, Ctrl+C, Ctrl+Z donde corresponda, EOF, resize, suspensión y cierre de panel. Ofrecer arranque limpio sin integración. Tras 100 ciclos no deben quedar procesos propios ni descriptores creciendo. Revisar la limpieza de sandbox indicada en `local_tty/unix.rs` si la ruta sigue activa.
+- [ ] **TER-02 · P0** Someter a estrés lectura, escritura, renderizado y selección con salida continua, pegado grande, varios paneles y cierre concurrente. Revisar llamadas anidadas a `TerminalModel::lock`, acotar colas y sacar E/S del hilo de UI. Un panel saturado debe permitir escribir y cancelar en otro sin bloqueo ni pérdida de entrada.
+- [ ] **TER-03 · P0** Asegurar destino único del teclado entre editor, terminal, pantalla alternativa, agente, modal y pestaña. Reproducir cambios rápidos de foco, atajos personalizados, composición IME, teclas muertas, AltGr, teclado español, pegado multilínea y bracketed paste. Verificar bytes exactos y que pegar nunca confirme una orden inesperadamente.
+- [x] **TER-04 · P0** Limitar memoria y trabajo por secuencia de control, imagen, línea y scrollback. Añadir corpus y fuzzing para ANSI, CSI, OSC, DCS, APC, UTF-8 partido y entradas incompletas. Controlar portapapeles OSC 52, enlaces OSC 8, títulos y apertura de archivos por origen local/remoto. Una secuencia rechazada debe permitir seguir escribiendo.
+- [x] **TER-05 · P0** Probar recuperación tras caída, migración SQLite, base ocupada o dañada, permisos denegados y disco lleno. Respaldar antes de migrar y ofrecer modo temporal. Recuperar layout, directorio y bloques válidos sin volver a ejecutar órdenes, hooks o herramientas. Diferenciar sesión viva de transcripción.
+- [x] **TER-06 · P1** Implementado CSI I con parámetros omitidos, cero, varias paradas, paradas borradas y margen derecho. Corregido el rango al borrar la línea completa y comprobada la copia tras EL 0/1/2. En macOS arm64 pasaron 119 pruebas con `cargo test -p warp_terminal --lib -- local_tty:: model::grid::grid_handler::tests`, incluidas `forward_tabs_respect_stops_and_right_margin` y `copying_selected_cells_after_erase_line_uses_visible_text`.
+- [ ] **TER-07 · P1** Mantener matriz VT con pruebas de cursor, márgenes, regiones de scroll, atributos, color 24 bits, consultas, ratón, foco, salida sincronizada y restauración de modos. Contrastar capacidades anunciadas por TERM/terminfo con comportamiento. Ejecutar vttest y guardar por caso resultado y divergencias.
+- [ ] **TER-08 · P1** Verificar protocolo de teclado kitty ya presente, secuencias modificadas, pulsación/repetición/liberación y pila de modos al anidar tmux y Neovim. Comparar bytes con la [especificación de kitty](https://sw.kovidgoyal.net/kitty/keyboard-protocol/). Mantener fallback para aplicaciones clásicas.
+- [ ] **TER-09 · P1** Probar grafemas combinados, CJK, emoji ZWJ, ancho ambiguo, ligaduras, fallback tipográfico y escalado mixto. Tras redimensionar, buscar, seleccionar por columna y copiar, comparar texto exacto, celdas y cursor en GUI y TUI.
+- [ ] **TER-10 · P1** Caracterizar imágenes kitty e iTerm, recorte, scroll, borrado y liberación al cerrar. Documentar límites y soporte efectivo de Sixel. Probar tamaños extremos con memoria acotada y degradación legible en TUI y SSH.
+- [ ] **TER-11 · P1** Verificar integración con zsh, bash, fish, PowerShell y shells sin integración. Ensayar prompt personalizado, entorno virtual, heredoc, tubería, Ctrl+C, subshell y SSH anidado. Cada bloque conserva comando, salida, estado, cwd y duración correctos. Si faltan marcadores, continuar como terminal convencional.
+- [ ] **TER-12 · P1** Perfeccionar navegación por bloques, plegado, filtrado por errores, copia separada, búsqueda literal/regex, historial por directorio y reutilización editable. Probar 100.000 líneas, órdenes repetidas y contenido privado. Comparar pasos y precisión con el [flujo de bloques de Warp](https://docs.warp.dev/terminal/blocks/).
+- [ ] **TER-13 · P1** Completar autocompletado local con historial, rutas, Git, alias, variables y firmas de comandos. Cancelar sugerencias obsoletas, respetar comillas y espacios, evitar ejecutar scripts del repositorio para sugerir. Medir latencia en árboles grandes sin red y permitir desactivar desde Ajustes y paleta.
+- [ ] **TER-14 · P1** Probar pestañas, divisiones, zoom, orden, movimiento entre ventanas, perfiles, restauración multimonitor y cierre con trabajo activo. Asegurar foco, CWD y modelo por panel. Verificar que cambiar tema, fuente o atajo en caliente conserva sesiones y permite revertir configuración inválida.
+- [ ] **TER-15 · P1** Definir el contrato de `ownterm-tui` por SSH. Probar sin GPU ni sesión gráfica, terminal estrecha, tmux, reconexión, señales, Ctrl+C en shell y agente, salida por error y restauración de raw mode, cursor y ratón. Documentar diferencias con GUI y qué significa localhost en remoto.
+- [ ] **TER-16 · P1** Verificar autenticación SSH gestionada por el cliente del usuario, host keys, agentes, ProxyJump, latencia, desconexión y fallback sin integración. No reenviar secretos propios ni instalar componentes remotos por defecto. Comparar la experiencia con [Ghostty](https://ghostty.org/docs/features).
+- [ ] **TER-17 · P1** Probar navegación completa por teclado, orden y señal de foco, contraste, zoom, movimiento reducido, alto contraste y lectores VoiceOver, NVDA y Orca. Validar que el streaming no inunda anuncios y que permisos y errores se pueden resolver sin ratón.
+
+## 5. Agente y automatización locales
+
+Revisar `ownterm_openai.rs`, `crates/ownterm_provider/src/{agent_tools,workflows}.rs`, `crates/mcp` y las vistas de permisos de ambas interfaces.
+
+- [x] **AG-01 · P0** Distinguir fin correcto, cancelación, corte y límite de salida. El bucle agrupa `response.incomplete` con `response.completed`. Conservar texto parcial y motivo sin ejecutar herramientas incompletas. Probar EOF, SSE malformado, silencio, 401, 429 y 5xx antes y después del primer delta. Verificado en macOS arm64 con [pruebas del adaptador](app/src/ai/agent/api/ownterm_openai_tests.rs), incluidas respuestas HTTP antes de abrir SSE y errores en banda tras texto parcial. Ctrl+C cerró el socket y el siguiente turno respondió en tmux. La TUI recibió 429 sin repetir la petición y completó el turno siguiente.
+- [ ] **AG-02 · P0** Hacer cancelable toda la cadena de petición, reintento, herramienta y proceso hijo. Fijar límites de pasos, tiempo, salida y llamadas repetidas. Comprobar que detener no cambia de proveedor, no duplica efectos, libera el prompt y permite continuar con otro modelo.
+- [x] **AG-03 · P0** Aplicar una política común a las cinco herramientas integradas y MCP. Mostrar orden o diff exacto, máquina, directorio y alcance. Probar denegación, caducidad, rutas fuera del proyecto, enlaces, cambios concurrentes y comandos interactivos. Una negativa debe prevalecer en GUI, TUI y reintentos.
+- [x] **AG-04 · P0** Separar confianza en proyecto, reglas, hooks y servidores MCP. Al abrir un repositorio desconocido, mostrar qué se cargaría antes de ejecutar código o enviar reglas. Invalidar permiso al cambiar definición. Probar timeout, salida inválida, servidor caído, nombres duplicados y contenido de herramientas que solicita permisos.
+- [x] **AG-05 · P0** Preservar el emparejamiento de llamadas y resultados al recortar historial. Probar múltiples herramientas intercaladas, resultado enorme, cambio de protocolo y restauración. Mantener instrucciones y última petición dentro del contexto efectivo. Avisar del contenido omitido y permitir iniciar un contexto limpio. Verificado con las pruebas del adaptador de restauración, resultados grandes y llamadas paralelas en cada protocolo. Se conserva el último mensaje o se indica que supera el presupuesto. El aviso de recorte indica cómo reiniciar el contexto.
+- [ ] **AG-06 · P1** Ofrecer vista previa por archivo, aprobación parcial, comprobación de versión y reversión de cambios propios. Validar árbol Git con cambios previos, archivo sin seguimiento, conflicto y fallo intermedio sin perder trabajo ajeno.
+- [ ] **AG-07 · P1** Recuperar conversaciones locales con búsqueda, renombrado, exportación y borrado. Mostrar perfil, coste conocido, herramientas y estado. Reabrir tras cierre forzado sin reenviar peticiones ni mezclar proyectos.
+- [ ] **AG-08 · P1** Probar workflows en paleta y menú / con argumentos vacíos, Unicode, comillas y metacaracteres en cada shell. Distinguir valores literales de fragmentos ejecutables. Mostrar expansión editable antes de ejecutar. Cubrir archivos malformados, nombres duplicados y edición concurrente.
+- [ ] **AG-09 · P1** Incorporar bajo acción explícita explicación de errores, propuesta de comando y resumen de bloque con el perfil seleccionado. Mostrar contexto y permitir insertar para editar. Con IA desactivada, conservar búsqueda, autocompletado e historial sin peticiones.
+
+## 6. Pruebas, rendimiento y distribución
+
+- [x] **QA-01 · P0** Ampliar `.github/workflows/ci.yml`. A los checks de binarios y filtros del agente añadir regresiones del parser, PTY, bloques, foco, persistencia, permisos, perfiles y render a líneas TUI. Ejecutar pruebas de GUI con pantalla real donde corresponda. Fallar si un filtro crítico recoge cero pruebas. Todos los filtros de [critical_tests.sh](script/ci/critical_tests.sh) tienen casos aprobados en los registros locales. Pasaron 533 pruebas integradas en cinco crates y 13 sesiones gráficas en macOS arm64. La ejecución de los runners remotos queda por observar.
+- [x] **QA-02 · P0** Crear pruebas integradas con HOME, llavero, entorno y ejecutables aislados. Recorrer sin IA, local, BYOK, Auto, fallo, cancelación y reinicio en ambas interfaces con servidores HTTP/SSE controlados. Registrar destino, número de peticiones y efecto final. Mantener pruebas reales fuera de CI de forks y sin secretos en artefactos.
+- [ ] **QA-03 · P0** Ejecutar la matriz nativa inferior con el paquete final instalado. Probar instalación limpia, actualización desde versión anterior, desinstalación preservando datos y vuelta atrás con copia compatible. Verificar hashes, contenido, versión, icono, licencias, arranque offline y ambos binarios. Registrar por separado cada arquitectura.
+- [ ] **QA-04 · P1** Crear benchmark reproducible de arranque hasta prompt, tecla a píxel, salida masiva, scroll, búsqueda, RSS, GPU, CPU en reposo y consumo con diez paneles. Fijar hardware, shell, fuente, resolución, datos y versiones. Publicar mediana y p95 de 30 pasadas, separar frío/caliente y revisar regresiones superiores al 10 % frente a la base del mismo equipo.
+- [ ] **QA-05 · P1** Ejecutar ocho horas de uso mixto, ciclos de suspensión, cambios de pantalla, desconexiones y presión de memoria. Simular pérdida de dispositivo gráfico y falta de aceleración. Exigir cero cuelgues, recuperación documentada y memoria estable al alcanzar el límite de historial.
+- [ ] **QA-06 · P1** Repetir tareas equivalentes en OwnTerm y terminales de referencia sobre el mismo equipo. Guardar comandos, versiones, resultados y regresiones. Comparar trabajo por bloques con Warp, entrada con kitty, representación y SSH con Ghostty y recuperación de sesiones con [WezTerm](https://wezterm.org/multiplexing.html). No declarar paridad por una lista de funciones.
+
+| Plataforma de QA-03 | Pruebas específicas |
+| --- | --- |
+| macOS arm64 e Intel | DMG universal y archivos por CPU, firma, Gatekeeper, ticket grapado en app y DMG, copia por Finder, cask y acceso a Keychain tras actualizar |
+| Linux x86_64 y arm64 | Wayland y X11, GPU y render por software donde se admita, dependencias en instalación mínima, Secret Service y SSH sin escritorio |
+| Windows x86_64 | ZIP y tar.gz, ConPTY, PowerShell, cmd, WSL, rutas largas y Unicode, escalado y almacén de credenciales |
+
+- [ ] **REL-01 · P1** Conectar `package-linux-and-winget.yml` con `release.yml`. Validar paquetes Linux generados en contenedores limpios y manifiesto WinGet contra URL, arquitectura, versión y hash finales. Probar instalación, actualización y retirada antes de anunciar canales.
+- [ ] **REL-02 · P1** Firmar binarios Windows y publicar sumas autenticadas y procedencia verificable de los archivos. Comprobar la firma antes de instalar. Añadir casos de archivo alterado, enlace fuera de destino y fallo a mitad de actualización al instalador. Conservar validación de notarización antes de actualizar Homebrew.
+- [ ] **REL-03 · P1** Revisar dependencias y acciones fijadas, avisos de seguridad, licencias transitivas y generación de SBOM por versión. Verificar que cada paquete incluye avisos AGPL, MIT y de terceros y enlaza al código del tag exacto. Ensayar reconstrucción desde checkout limpio.
+- [x] **DOC-01 · P0** Actualizada la [política de seguridad](SECURITY.md) con versiones mantenidas, datos que excluir y coordinación privada con upstream. Activado el canal privado de OwnTerm y verificado mediante `gh api repos/lcajigasm/ownterm/private-vulnerability-reporting` (enabled=true). Última estable comprobada con `gh release view`, v0.13.5.
+- [ ] **DOC-02 · P1** Unificar README, web, uso, arquitectura, migración, roadmap, FAQ, contribución y AGENTS. Generar tabla de presets desde código. Resolver la mención de Anthropic como pendiente pese al adaptador existente, explicar Auto y el alcance real de la TUI. Probar comandos de compilación y ejemplos en perfil limpio.
+- [x] **DOC-03 · P1** Publicar guías reproducibles para terminal sin IA, Ollama sin clave, servidor LAN por HTTPS, API propia, SSH y migración desde Warp sin importar credenciales. Añadir diagnóstico por síntomas y capturas reales de GUI y TUI. Enlazar este archivo como lista única de trabajo pendiente.
+
+## 7. P2 · Después de la paridad básica
+
+- [ ] **EXT-01** Evaluar Gemini nativo si las pruebas del modo compatible muestran carencias. Exigir contratos de streaming, herramientas, uso y cancelación antes de ofrecerlo.
+- [x] **EXT-02** Evaluar sesiones persistentes con tmux o multiplexación propia. Demostrar desconexión y reenganche con permisos locales, limpieza y distinción entre sesión viva y restaurada. [Prueba tmux](docs/TUI-SSH.md) superada en macOS arm64 con el mismo PID, PTY y borrador tras reconectar. Las siete pruebas de salida y reconexión pasaron. SSH externo sigue en TER-15.
+- [ ] **EXT-03** Priorizar RPM, AppImage, Flatpak o MSIX por demanda y capacidad de mantenerlos. Cada formato debe superar QA-03, incluida interacción con shell, llavero y sandbox.
+- [ ] **EXT-04** Explorar intercambio de temas, perfiles y workflows mediante archivos o Git elegidos por el usuario. Previsualizar diferencias, excluir secretos y dejar hooks desactivados al importar.
+- [ ] **EXT-05** Evaluar tareas largas y subagentes solo con aislamiento, permisos por tarea, presupuesto conjunto, cancelación en árbol y registro local. Demostrar que una tarea fallida no deja procesos ni cambios sin identificar.
+
+Quedan fuera del producto un gateway obligatorio, cuentas de OwnTerm, créditos, venta de inferencia, contenido promocional, analítica remota y un actualizador que descargue en segundo plano.

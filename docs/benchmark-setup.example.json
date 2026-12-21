@@ -1,0 +1,36 @@
+{
+  "machine": "",
+  "cpu": "",
+  "ram": "",
+  "gpu": "",
+  "driver": "",
+  "os": "",
+  "shell": "",
+  "font": "",
+  "resolution": "1920 1080",
+  "refresh": "",
+  "power": "",
+  "build_profile": "",
+  "toolchain": "",
+  "instrumentation": "",
+  "layout": {
+    "gpu_busy_percent": "/sys/class/drm/card0/device/gpu_busy_percent",
+    "scroll": "Shift+Prior",
+    "find": "ctrl+shift+f",
+    "splits": [
+      ["ctrl+shift+d"], ["ctrl+shift+e"], ["ctrl+shift+e"],
+      ["ctrl+shift+e"], ["ctrl+shift+e"], ["alt+Left", "ctrl+shift+e"],
+      ["ctrl+shift+e"], ["ctrl+shift+e"], ["ctrl+shift+e"]
+    ],
+    "targets": {
+      "prompt": [[0, 0, 0, 0], ""],
+      "key": [[0, 0, 0, 0], ""],
+      "bulk": [[0, 0, 0, 0], ""],
+      "scroll": [[0, 0, 0, 0], ""],
+      "find": [[0, 0, 0, 0], ""],
+      "prefix": [[0, 0, 0, 0], ""],
+      "search": [[0, 0, 0, 0], ""],
+      "ten": [[0, 0, 0, 0], ""]
+    }
+  }
+}
