@@ -15443,7 +15443,7 @@ dependencies = [
 
 [[package]]
 name = "warp"
-version = "0.13.5"
+version = "0.14.0"
 dependencies = [
  "addr",
  "aha-reqwest-eventsource",
@@ -16384,7 +16384,7 @@ dependencies = [
 
 [[package]]
 name = "warp_tui"
-version = "0.13.5"
+version = "0.14.0"
 dependencies = [
  "ai",
  "anyhow",
