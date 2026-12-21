@@ -111,6 +111,8 @@ pub use crate::ai::blocklist::view_util::{
     chatgpt_subscription_message_with_links, failed_output_presentation, format_credits,
     format_dollars, should_show_failed_output_usage_notice,
 };
+pub const TOOL_APPROVAL_TTL: std::time::Duration = crate::ai::blocklist::TOOL_APPROVAL_TTL;
+
 pub use crate::ai::blocklist::{
     AIActionStatus, AskUserQuestionExecutor, AttachmentType, BlocklistAIActionEvent,
     BlocklistAIActionModel, BlocklistAIContextEvent, BlocklistAIContextModel,
@@ -134,10 +136,11 @@ pub use crate::ai::cloud_environments::{
 pub use crate::ai::connected_self_hosted_workers::{
     ConnectedSelfHostedWorkersEvent, ConnectedSelfHostedWorkersModel,
 };
-#[cfg(feature = "local_fs")]
 pub use crate::ai::conversation_export::{
     ConversationFileExport, ConversationFileExportError, export_conversation_markdown,
 };
+#[cfg(feature = "local_fs")]
+pub use crate::ai::credential_redaction::CredentialRedactor;
 pub use crate::ai::get_relevant_files::controller::GetRelevantFilesController;
 pub use crate::ai::harness_availability::{
     AuthSecretEntry, AuthSecretFetchState, HarnessAvailability, HarnessAvailabilityEvent,
@@ -355,4 +358,12 @@ pub fn agent_conversations_cloud_metadata_load_failed(app: &warpui::AppContext) 
 /// tool/server identity in permission cards and transcript labels.
 pub fn mcp_server_name_for_id(uuid: &uuid::Uuid, app: &warpui::AppContext) -> Option<String> {
     crate::ai::mcp::TemplatableMCPServerManager::get_mcp_name(uuid, app)
+}
+
+pub fn stored_catalog_key(
+    catalog: &ownterm_provider::ModelCatalog,
+    app: &warpui::AppContext,
+) -> Option<String> {
+    crate::settings_view::ownterm_provider_form::stored_catalog_key(catalog, app)
+        .map(|(_, key)| key)
 }

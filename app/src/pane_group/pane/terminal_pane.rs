@@ -1565,7 +1565,14 @@ fn dispatch_start_agent_conversation(
     ctx: &mut ViewContext<PaneGroup>,
 ) {
     let team_context = UserWorkspaces::as_ref(ctx).team_context_for_operation(ctx);
-    if !request.request_team_scope.matches_scope(&team_context) {
+    let error = if !crate::workspace::has_warp_services() {
+        Some(StartAgentRequest::HOSTED_ONLY)
+    } else if !request.request_team_scope.matches_scope(&team_context) {
+        Some(TEAM_CHANGED_DURING_CHILD_LAUNCH_ERROR)
+    } else {
+        None
+    };
+    if let Some(reason) = error {
         let _ = create_error_child_agent_conversation(
             group,
             ErrorChildAgentConversationRequest {
@@ -1574,7 +1581,7 @@ fn dispatch_start_agent_conversation(
                 parent_conversation_id: request.parent_conversation_id,
                 request_id: Some(request.id),
                 orchestration_harness: None,
-                error_message: TEAM_CHANGED_DURING_CHILD_LAUNCH_ERROR.to_string(),
+                error_message: reason.to_string(),
             },
             ctx,
         );

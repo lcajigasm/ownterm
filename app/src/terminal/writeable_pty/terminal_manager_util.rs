@@ -63,6 +63,10 @@ pub fn wire_up_pty_controller_with_surface<T: EventLoopSender, S: TerminalSurfac
                     controller.write_interrupt(ctx);
                 });
             }
+            #[cfg(not(target_family = "wasm"))]
+            PtyIntent::InterruptAgent(event) => {
+                controller.update(ctx, |controller, ctx| controller.write_agent_interrupt(&event, ctx));
+            }
             PtyIntent::ShutdownPty => {
                 controller.update(ctx, |controller, ctx| {
                     controller.shutdown_pty(ctx);
@@ -133,6 +137,9 @@ pub fn wire_up_pty_controller_with_surface<T: EventLoopSender, S: TerminalSurfac
         };
 
         match event {
+            PtyControllerEvent::InputRejected(draft) => surface.update(ctx, |surface, ctx| {
+                surface.on_pty_input_rejected(draft.as_deref(), ctx);
+            }),
             PtyControllerEvent::PtyDisconnected => surface.update(ctx, |_, _| {
                 model.lock().exit(ExitReason::PtyDisconnected);
             }),

@@ -1,7 +1,12 @@
 use remote_server::codebase_index_proto::{RemoteCodebaseIndexState, RemoteCodebaseIndexStatus};
 
+use warp_core::channel::Channel;
+use warp_util::host_id::HostId;
+use warp_util::standardized_path::StandardizedPath;
+
 use super::{
-    INDEXING_DISABLED_ADMIN_TEXT, codebase_indexing_disabled_admin_text,
+    CodeIndexingPageAction, INDEXING_DISABLED_ADMIN_TEXT, LSPServerType, RemotePath,
+    codebase_indexing_disabled_admin_text, page_search_terms, page_title,
     remote_codebase_index_limit_reached,
 };
 
@@ -49,4 +54,59 @@ fn other_team_disabling_indexing_names_that_team() {
         codebase_indexing_disabled_admin_text(Some("Team A"), false),
         "Codebase indexing is unavailable because Team A has disabled it."
     );
+}
+
+#[test]
+fn ownterm_projects_page_rejects_hosted_index_actions_even_for_local_paths() {
+    let remote = RemotePath::new(
+        HostId::new("test-host".to_string()),
+        StandardizedPath::try_new("/workspaces/project").unwrap(),
+    );
+    for action in [
+        CodeIndexingPageAction::ToggleCodebaseContext,
+        CodeIndexingPageAction::ToggleAutoIndexing,
+        CodeIndexingPageAction::ManualAddDirectory,
+        CodeIndexingPageAction::ManualResync("project".into()),
+        CodeIndexingPageAction::DeleteIndex("project".into()),
+        CodeIndexingPageAction::RequestRemoteIndex(remote.clone()),
+        CodeIndexingPageAction::ManualResyncRemote(remote.clone()),
+        CodeIndexingPageAction::DeleteRemoteIndex(remote),
+        CodeIndexingPageAction::SignupAnonymousUser,
+    ] {
+        assert!(!action.available_on(Channel::Oss), "{action:?}");
+        assert!(action.available_on(Channel::Stable), "{action:?}");
+    }
+}
+
+#[test]
+fn ownterm_projects_page_keeps_language_servers_and_project_rules() {
+    for action in [
+        CodeIndexingPageAction::OpenProjectRules {
+            rule_paths: vec!["AGENTS.md".into()],
+        },
+        CodeIndexingPageAction::OpenLspLogs {
+            log_path: "server.log".into(),
+        },
+        CodeIndexingPageAction::ToggleLspServer {
+            workspace_path: "project".into(),
+            server_type: LSPServerType::RustAnalyzer,
+            currently_enabled: false,
+        },
+        CodeIndexingPageAction::EnableSuggestedLspServer {
+            workspace_path: "project".into(),
+            server_type: LSPServerType::RustAnalyzer,
+        },
+        CodeIndexingPageAction::InstallAndEnableLspServer {
+            workspace_path: "project".into(),
+            server_type: LSPServerType::RustAnalyzer,
+        },
+    ] {
+        assert!(action.available_on(Channel::Oss), "{action:?}");
+    }
+    assert_eq!(page_title(Channel::Oss), "Projects and language servers");
+    let terms = page_search_terms(Channel::Oss);
+    assert!(!terms.contains("index"));
+    assert!(!terms.contains("embedding"));
+    assert!(terms.contains("lsp") && terms.contains("rules"));
+    assert!(page_search_terms(Channel::Stable).contains("indexing"));
 }

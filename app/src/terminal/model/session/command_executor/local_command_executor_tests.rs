@@ -147,6 +147,34 @@ mod unix {
     }
 
     #[test]
+    fn cancellation_during_spawn_reaps_the_late_group() {
+        let groups = Arc::new(ActiveProcessGroups::default());
+        let generation = groups.cancel_generation.load(Ordering::SeqCst);
+        let mut child = Command::new_with_process_group("/bin/sleep")
+            .arg("10")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        groups.cancel_all();
+        let group = ActiveProcessGroup { id: child.id() };
+        let result = SpawnedChildCleanup::register(group, &groups, generation);
+        assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Interrupted));
+        assert!(groups.process_groups.lock().is_empty());
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(status) = child.try_status().unwrap() {
+                assert!(!status.success());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Late command escaped cancellation"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
     fn cancel_active_commands_kills_descendant_process() {
         futures_lite::future::block_on(async {
             let temp_dir = tempfile::tempdir().expect("create temp dir");
@@ -210,5 +238,152 @@ mod unix {
                 "descendant-ran"
             );
         });
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::fs;
+    use std::time::Duration;
+
+    use async_io::Timer;
+    use futures_lite::future::{block_on, or};
+    use futures_util::future::{AbortHandle, Abortable, Aborted};
+    use instant::Instant;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    use windows::core::Owned;
+
+    use super::super::*;
+
+    const SPAWN_CHILD: &str = r#"
+        $ErrorActionPreference = 'Stop'
+        $worker = Start-Process -FilePath "$PSHOME\powershell.exe" -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30'
+        Set-Content -Path ready.tmp -Encoding ASCII -Value "$PID $($worker.Id)"
+        Move-Item ready.tmp ready.pid
+        Wait-Process -Id $worker.Id
+    "#;
+
+    fn executor() -> LocalCommandExecutor {
+        let path = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        LocalCommandExecutor::new(Some(path), ShellType::PowerShell)
+    }
+
+    async fn observe_processes(dir: &Path) -> Vec<Owned<HANDLE>> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(pids) = fs::read_to_string(dir.join("ready.pid")) {
+                let handles: Vec<_> = pids
+                    .split_whitespace()
+                    .map(|pid| {
+                        let pid = pid.parse().unwrap();
+                        // Wait on stable handles so PID reuse cannot mask a surviving process.
+                        unsafe { Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, pid).unwrap()) }
+                    })
+                    .collect();
+                assert_eq!(handles.len(), 2);
+                for handle in &handles {
+                    assert_eq!(unsafe { WaitForSingleObject(**handle, 0) }, WAIT_TIMEOUT);
+                }
+                return handles;
+            }
+            assert!(Instant::now() < deadline, "Missing shell and child PIDs");
+            Timer::after(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn bounded<T>(future: impl Future<Output = T>) -> T {
+        or(future, async {
+            Timer::after(Duration::from_secs(10)).await;
+            panic!("Local command did not finish")
+        })
+        .await
+    }
+
+    fn cancel_tree(drop_future: bool) {
+        block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let executor = executor();
+            let (abort, registration) = AbortHandle::new_pair();
+            let command = executor.execute_local_command(
+                SPAWN_CHILD,
+                dir.path().to_str(),
+                None,
+                ExecuteCommandOptions::default(),
+            );
+            let tasks = async_executor::LocalExecutor::new();
+            tasks
+                .run(async {
+                    let pending = tasks.spawn(Abortable::new(command, registration));
+                    let handles = observe_processes(dir.path()).await;
+                    if drop_future {
+                        abort.abort();
+                        assert!(matches!(bounded(pending).await, Err(Aborted)));
+                    } else {
+                        executor.cancel_active_commands();
+                        let output = bounded(pending).await.unwrap().expect("collect shell");
+                        assert!(!output.success());
+                    }
+                    for handle in handles {
+                        assert_eq!(
+                            unsafe { WaitForSingleObject(*handle, 5_000) },
+                            WAIT_OBJECT_0
+                        );
+                    }
+                    assert!(
+                        executor
+                            .active_process_groups
+                            .process_groups
+                            .lock()
+                            .is_empty()
+                    );
+                    executor.cancel_active_commands();
+                    let result = bounded(executor.execute_local_command(
+                        "Write-Output 'recovered'",
+                        dir.path().to_str(),
+                        None,
+                        ExecuteCommandOptions::default(),
+                    ))
+                    .await
+                    .unwrap();
+                    assert!(result.success());
+                    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "recovered");
+                })
+                .await;
+        });
+    }
+
+    #[test]
+    fn cancel_active_commands_ends_windows_job_and_allows_next_command() {
+        cancel_tree(false);
+    }
+
+    #[test]
+    fn dropping_future_ends_windows_job_and_allows_next_command() {
+        cancel_tree(true);
+    }
+
+    #[test]
+    fn failed_windows_spawn_leaves_no_registered_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let executor =
+            LocalCommandExecutor::new(Some(dir.path().join("missing.exe")), ShellType::PowerShell);
+        let result = block_on(executor.execute_local_command(
+            "exit 0",
+            dir.path().to_str(),
+            None,
+            ExecuteCommandOptions::default(),
+        ));
+        assert!(result.is_err());
+        assert!(
+            executor
+                .active_process_groups
+                .process_groups
+                .lock()
+                .is_empty()
+        );
     }
 }

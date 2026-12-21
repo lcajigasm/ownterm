@@ -54,3 +54,45 @@ fn test_memory_usage_stats_construction() {
     assert_eq!(stats.inactive_24h_stats.num_blocks, 1);
     assert_eq!(stats.inactive_24h_stats.num_lines, 0);
 }
+
+#[test]
+fn ownterm_memory_warning_stays_local_without_resource_samples() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    App::test(crate::ASSETS, |mut app| async move {
+        assert_eq!(ChannelState::channel(), Channel::Oss);
+        let warnings = Rc::new(Cell::new(0));
+        let received = warnings.clone();
+        let info = app.update(|ctx| {
+            let info = ctx.add_model(SystemInfo::new);
+            ctx.subscribe_to_model(&info, move |_, event, _| {
+                if matches!(event, SystemInfoEvent::MemoryUsageHigh) {
+                    received.set(received.get() + 1);
+                }
+            });
+            info
+        });
+        info.update(&mut app, |info, ctx| {
+            info.handle_block_created();
+            info.refresh(ctx);
+            assert_eq!(
+                info.resource_usage_reporter
+                    .blocks_created_since_last_report,
+                0
+            );
+            assert_eq!(info.stats.iter().count(), 0);
+            let low = Byte::from_u64(1);
+            let high = Byte::from_u64(MEMORY_USAGE_WARNING_THRESHOLD_BYTES);
+            for size in [low, high, low, high] {
+                info.check_for_excessive_memory_usage(low, size, ctx);
+            }
+            assert!(!info.has_emitted_memory_warning_event);
+            for _ in 0..3 {
+                info.check_for_excessive_memory_usage(low, high, ctx);
+            }
+            assert!(info.has_emitted_memory_warning_event);
+        });
+        assert_eq!(warnings.get(), 1);
+    });
+}

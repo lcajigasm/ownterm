@@ -235,7 +235,7 @@ impl EnableAutoReloadModalBody {
             ),
             FormattedTextFragment::hyperlink(
                 "Learn more",
-                "https://docs.warp.dev/support-and-community/plans-and-billing/add-on-credits#id-2.-enable-auto-reload",
+                "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services",
             ),
         ];
         let explanation_text = warpui::elements::FormattedTextElement::new(

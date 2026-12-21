@@ -209,3 +209,41 @@ fn compute_valid_paths_keeps_trailing_fullwidth_punctuation_when_it_is_the_filen
         }
     );
 }
+
+#[test]
+fn ownterm_osc_view_drops_pending_file_scan_after_session_is_shared() {
+    use warpui::App;
+
+    use crate::terminal::shared_session::SharedSessionStatus;
+    use crate::test_util::add_window_with_terminal;
+    use crate::test_util::terminal::initialize_app_for_terminal_view;
+
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        std::fs::write(&file, "notes").unwrap();
+        let candidate = WithinModel::AltScreen(PossiblePath {
+            path: CleanPathResult {
+                path: file.to_str().unwrap().to_owned(),
+                line_and_column_num: None,
+            },
+            range: Point { row: 0, col: 0 }..=Point { row: 0, col: 7 },
+        });
+        let result = TerminalView::compute_valid_paths(
+            dir.path().to_str().unwrap(),
+            iter::once(candidate),
+            1000,
+            None,
+        );
+        assert!(result.is_some());
+        terminal.update(&mut app, |view, ctx| {
+            view.model
+                .lock()
+                .set_shared_session_status(SharedSessionStatus::ActiveSharer);
+            view.handle_file_link_completed(result, ctx);
+            assert!(view.highlighted_link.is_none());
+        });
+    });
+}

@@ -7,6 +7,7 @@ use async_channel::unbounded;
 use futures::channel::oneshot;
 use futures_lite::future::poll_once;
 use parking_lot::FairMutex;
+use warp_core::SessionId;
 use warp_terminal::event::ObservedExitStatus;
 use warpui::{App, EntityId, ModelHandle};
 
@@ -568,4 +569,115 @@ fn shell_recovery_waits_through_bootstrap_before_resolving_follow_up_read() {
         assert_eq!(result.block_id, block_id);
         assert_eq!(result.status, ObservedExitStatus::Code(7));
     });
+}
+
+#[test]
+fn manual_tool_interrupt_only_targets_the_owned_foreground_command() {
+    App::test((), |mut app| async move {
+        let (executor, dispatcher, model) = shell_command_executor(&mut app);
+        let remote = SessionId::from(1);
+        let local = SessionId::from(2);
+        dispatcher.update(&mut app, |dispatcher, _| {
+            dispatcher.set_active_session_id(remote)
+        });
+        let id = AIAgentActionId::from("run".to_owned());
+        let owner = AIConversationId::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_model(&executor, move |_, event: &ShellCommandExecutorEvent, _| {
+                observed.borrow_mut().push(event.clone());
+            });
+        });
+        model.lock().simulate_long_running_block("lint", "working");
+        executor.update(&mut app, |executor, ctx| {
+            executor.interrupt_for_manual_stop(owner, ctx);
+        });
+        let block_id = {
+            let mut model = model.lock();
+            let block = model.block_list_mut().active_block_mut();
+            block.set_session_id(remote);
+            block.set_agent_interaction_mode_for_requested_command(id.clone(), None, owner);
+            block.id().clone()
+        };
+        executor.update(&mut app, |executor, ctx| {
+            executor.interrupt_for_manual_stop(AIConversationId::new(), ctx);
+        });
+        assert!(events.borrow().is_empty());
+        executor.update(&mut app, |executor, ctx| {
+            executor.interrupt_for_manual_stop(owner, ctx);
+        });
+        assert!(matches!(events.borrow().as_slice(),
+            [ShellCommandExecutorEvent::InterruptForInjectedFollowup {
+                conversation_id, block_id: interrupted, session_id,
+            }] if *session_id == remote && *conversation_id == owner && interrupted == &block_id
+        ));
+        let event = events.borrow()[0].clone();
+        assert!(event.should_interrupt(&model.lock(), Some(remote)));
+        assert!(!event.should_interrupt(&model.lock(), None));
+        assert!(!event.should_interrupt(&model.lock(), Some(local)));
+        {
+            let mut model = model.lock();
+            model
+                .block_list_mut()
+                .active_block_mut()
+                .set_session_id(local);
+            assert!(!event.should_interrupt(&model, Some(remote)));
+            model
+                .block_list_mut()
+                .active_block_mut()
+                .set_session_id(remote);
+            let block = model.block_list_mut().active_block_mut();
+            block
+                .set_agent_interaction_mode_for_agent_monitored_command(
+                    &TaskId::new("cli".into()),
+                    owner,
+                )
+                .unwrap();
+            block.set_user_control_for_teardown();
+        }
+        executor.update(&mut app, |executor, ctx| {
+            executor.interrupt_for_manual_stop(owner, ctx);
+        });
+        assert!(!event.should_interrupt(&model.lock(), Some(remote)));
+        assert_eq!(events.borrow().len(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn manual_tool_stop_requires_a_distinct_live_foreground_group_in_the_shell_session() {
+    use super::PendingToolStop;
+
+    assert!(PendingToolStop::is_owned_group(10, 20, 30, 10, 10, 20));
+    for (shell, foreground, own, session, group_session, leader_group) in [
+        (10, 0, 30, 10, 10, 0),
+        (10, 1, 30, 10, 10, 1),
+        (10, 10, 30, 10, 10, 10),
+        (10, 20, 20, 10, 10, 20),
+        (10, 20, 30, 40, 10, 20),
+        (10, 20, 30, 10, 40, 20),
+        (10, 20, 30, 10, 10, 40),
+    ] {
+        assert!(!PendingToolStop::is_owned_group(
+            shell,
+            foreground,
+            own,
+            session,
+            group_session,
+            leader_group
+        ));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn manual_tool_stop_requires_stable_direct_child_identity() {
+    use super::PendingToolStop;
+
+    let pid = nix::unistd::getpid().as_raw();
+    let parent = nix::unistd::getppid().as_raw();
+    let start = PendingToolStop::child_start(pid, parent).expect("current process start");
+    assert_eq!(PendingToolStop::child_start(pid, parent), Some(start));
+    assert_eq!(PendingToolStop::child_start(pid, pid), None);
 }

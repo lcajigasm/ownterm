@@ -30,7 +30,7 @@ use warp::settings::AppEditorSettings;
 #[cfg(feature = "voice_input")]
 use warp::tui_export::UserWorkspaces;
 use warp::tui_export::{
-    AcceptSlashCommandOrSavedPrompt, BlocklistAIInputModel, InputType,
+    AcceptSlashCommandOrSavedPrompt, BlocklistAIInputModel, COMMAND_REGISTRY, InputType,
     InputTypeAutoDetectionSource, LLMId, TuiMcpAction, TuiUpArrowHistoryItemKind,
 };
 use warp_editor::model::CoreEditorModel;
@@ -1415,6 +1415,16 @@ impl TuiInputView {
             // bootstrapping. Consume Enter without accepting a hidden menu item;
             // otherwise the accepted-menu event bypasses the session's normal
             // submission guard and can execute or clear the draft.
+            return true;
+        }
+        if matches!(action, TuiInputAction::Submit)
+            && inline_menu.mode() == TuiInputSuggestionsMode::SlashCommands
+            && !self.is_shell_mode(ctx)
+            && COMMAND_REGISTRY
+                .unavailable_prompt_command(&self.plain_text(ctx))
+                .is_some()
+        {
+            self.submit(ctx);
             return true;
         }
         if matches!(action, TuiInputAction::Complete) {

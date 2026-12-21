@@ -1799,6 +1799,9 @@ impl TypedActionView for ExecutionProfileEditorView {
                 ctx.emit(ExecutionProfileEditorViewEvent::Pane(PaneEvent::Close));
             }
             ExecutionProfileEditorViewAction::SetPlanAutoSync { enabled } => {
+                if !crate::workspace::has_warp_services() {
+                    return;
+                }
                 AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles_model, ctx| {
                     profiles_model.set_autosync_plans_to_warp_drive(
                         &self.profile_id,

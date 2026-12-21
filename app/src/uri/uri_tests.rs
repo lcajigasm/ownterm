@@ -1116,3 +1116,38 @@ fn test_decode_uuid_hex_rejects_wrong_length() {
 fn test_decode_uuid_hex_rejects_invalid_chars() {
     assert!(super::decode_uuid_hex("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ").is_none());
 }
+
+#[test]
+fn ownterm_limits_deep_links_to_local_actions() {
+    for target in [
+        "auth/redirect",
+        "team/invite",
+        "drive/object",
+        "conversation/id",
+        "linear/issue",
+        "settings/teams?invite=test",
+        "settings/billing_and_usage",
+        "settings/platform",
+        "settings/environments",
+        "settings/mcp?autoinstall=test",
+        "settings?widget=custom_router",
+        "action/cloud_agent_setup",
+        "action/create_environment",
+        "action/auto-handoff-to-cloud",
+    ] {
+        let url = Url::parse(&format!("ownterm://{target}")).unwrap();
+        let host = UriHost::from_str(url.host_str().unwrap()).unwrap();
+        assert!(!host.allowed_in_ownterm(&url), "{target}");
+    }
+    for target in [
+        "settings/appearance",
+        "settings/mcp",
+        "settings/warp_agent",
+        "action/new_tab",
+        "session/id",
+    ] {
+        let url = Url::parse(&format!("ownterm://{target}")).unwrap();
+        let host = UriHost::from_str(url.host_str().unwrap()).unwrap();
+        assert!(host.allowed_in_ownterm(&url), "{target}");
+    }
+}

@@ -1,8 +1,10 @@
+use uuid::Uuid;
 use warp::editor::{CodeEditorModel, CodeEditorModelEvent};
 use warp::tui_export::{
-    TuiMcpAction, TuiMcpManager, TuiMcpManagerEvent, TuiMcpServerId, TuiMcpServerStatus,
-    TuiMcpSnapshot, TuiMcpTransport,
+    TuiMcpAction, TuiMcpFileScope, TuiMcpManager, TuiMcpManagerEvent, TuiMcpServerId,
+    TuiMcpServerSnapshot, TuiMcpServerSource, TuiMcpServerStatus, TuiMcpSnapshot, TuiMcpTransport,
 };
+use warp_core::channel::{Channel, ChannelState};
 use warp_editor::model::CoreEditorModel;
 use warpui_core::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity as _};
 
@@ -37,10 +39,70 @@ pub(crate) enum TuiMcpMenuEvent {
     Updated,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ProjectReview {
+    action: TuiMcpAction,
+    uuid: Uuid,
+    name: String,
+    roots: Vec<String>,
+    preview: String,
+}
+
+fn project_roots(server: &TuiMcpServerSnapshot) -> Vec<String> {
+    let TuiMcpServerSource::FileBased { sources } = &server.source else {
+        return Vec::new();
+    };
+    sources
+        .iter()
+        .filter(|source| source.scope == TuiMcpFileScope::Project)
+        .map(|source| format!("{:?} {:?}", source.provider, source.root_path))
+        .collect()
+}
+
+impl ProjectReview {
+    fn confirmed(&self, current: &Self, input: &str) -> bool {
+        self == current && input == "start"
+    }
+
+    fn snapshot(&self) -> TuiInlineMenuSnapshot {
+        let lines = [
+            format!("Server: {:?}", self.name),
+            format!("Project: {}", self.roots.join(", ")),
+            format!("Target: {}", self.preview.escape_debug()),
+            "Review the full configuration before starting.".to_owned(),
+            "Type start and press Enter to allow, or Esc to cancel.".to_owned(),
+        ];
+        TuiInlineMenuSnapshot {
+            header: Some(TuiInlineMenuHeader {
+                title: Some("Review project MCP server".to_owned()),
+                tabs: Vec::new(),
+            }),
+            rows: lines
+                .into_iter()
+                .map(|title| TuiInlineMenuRow {
+                    title,
+                    prefix: None,
+                    description: None,
+                    state_suffix: None,
+                    promotional_suffix: None,
+                    is_selectable: false,
+                    style: TuiInlineMenuRowStyle::Default,
+                })
+                .collect(),
+            selected_index: None,
+            scroll_offset: 0,
+            scroll_anchor: crate::inline_menu::TuiInlineMenuScrollAnchor::ScrollOffset,
+            max_visible_rows: MAX_VISIBLE_ROWS,
+            status: None,
+        }
+    }
+}
+
 pub(crate) struct TuiMcpMenuModel {
     input_editor: ModelHandle<CodeEditorModel>,
     suggestions_mode: ModelHandle<TuiInputSuggestionsModeModel>,
     state: TuiMcpMenuState,
+    review: Option<ProjectReview>,
 }
 
 impl TuiMcpMenuModel {
@@ -66,6 +128,7 @@ impl TuiMcpMenuModel {
             input_editor,
             suggestions_mode,
             state: TuiMcpMenuState::Closed,
+            review: None,
         }
     }
 
@@ -98,6 +161,7 @@ impl TuiMcpMenuModel {
 
     pub(crate) fn dismiss(&mut self, ctx: &mut ModelContext<Self>) {
         if self.is_open(ctx) {
+            self.review = None;
             self.state = TuiMcpMenuState::Closed;
             self.suggestions_mode.update(ctx, |mode, ctx| {
                 mode.close_if_active(TuiInputSuggestionsMode::Mcp, ctx);
@@ -112,6 +176,9 @@ impl TuiMcpMenuModel {
         let TuiMcpMenuState::Open { list } = &mut self.state else {
             return;
         };
+        if self.review.is_some() {
+            return;
+        }
         list.select_previous(MAX_VISIBLE_ROWS, row_is_selectable);
         ctx.emit(TuiMcpMenuEvent::Updated);
     }
@@ -120,6 +187,9 @@ impl TuiMcpMenuModel {
         let TuiMcpMenuState::Open { list } = &mut self.state else {
             return;
         };
+        if self.review.is_some() {
+            return;
+        }
         list.select_next(MAX_VISIBLE_ROWS, row_is_selectable);
         ctx.emit(TuiMcpMenuEvent::Updated);
     }
@@ -135,6 +205,9 @@ impl TuiMcpMenuModel {
         let TuiMcpMenuState::Open { list } = &mut self.state else {
             return false;
         };
+        if self.review.is_some() {
+            return false;
+        }
         let selected = list.select_absolute(index, MAX_VISIBLE_ROWS, row_is_selectable);
         ctx.emit(TuiMcpMenuEvent::Updated);
         selected
@@ -155,10 +228,75 @@ impl TuiMcpMenuModel {
         let TuiMcpMenuState::Open { list } = &self.state else {
             return None;
         };
+        if self.review.is_some() {
+            return None;
+        }
         list.selected_row().and_then(|row| row.primary_action)
     }
     pub(crate) fn accept_selected(&self, ctx: &AppContext) -> Option<TuiMcpAction> {
+        if let Some(review) = &self.review {
+            return self.is_open(ctx).then_some(review.action);
+        }
         self.selected_primary_action(ctx)
+    }
+
+    pub(crate) fn allow_action(
+        &mut self,
+        action: TuiMcpAction,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<bool, &'static str> {
+        if ChannelState::channel() != Channel::Oss {
+            return Ok(true);
+        }
+        let (TuiMcpAction::Start(id @ TuiMcpServerId::FileBased(_))
+        | TuiMcpAction::Retry(id @ TuiMcpServerId::FileBased(_))) = action
+        else {
+            return Ok(true);
+        };
+        if !self.is_open(ctx) {
+            return Ok(false);
+        }
+        let manager = TuiMcpManager::as_ref(ctx);
+        let changed = "MCP configuration changed. Reopen /mcp to review it.";
+        let server = manager
+            .snapshot()
+            .servers
+            .iter()
+            .find(|server| server.id == id)
+            .ok_or(changed)?;
+        let roots = project_roots(server);
+        if roots.is_empty() {
+            return if self.review.is_none()
+                && matches!(&server.source, TuiMcpServerSource::FileBased {sources} if !sources.is_empty())
+            {
+                Ok(true)
+            } else {
+                Err(changed)
+            };
+        }
+        let current = ProjectReview {
+            action,
+            uuid: server.installation_uuid.ok_or(changed)?,
+            name: server.name.clone(),
+            roots,
+            preview: manager.project_server_preview(id, ctx).ok_or(changed)?,
+        };
+        if let Some(review) = &self.review {
+            if review != &current {
+                self.dismiss(ctx);
+                return Err(changed);
+            }
+            if review.confirmed(&current, &input_text(&self.input_editor, ctx)) {
+                self.dismiss(ctx);
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        self.review = Some(current);
+        self.input_editor
+            .update(ctx, |editor, ctx| editor.clear_buffer(ctx));
+        ctx.emit(TuiMcpMenuEvent::Updated);
+        Ok(false)
     }
 
     pub(crate) fn logout_selected(&self, ctx: &AppContext) -> Option<TuiMcpAction> {
@@ -168,6 +306,9 @@ impl TuiMcpMenuModel {
         let TuiMcpMenuState::Open { list } = &self.state else {
             return None;
         };
+        if self.review.is_some() {
+            return None;
+        }
         list.selected_row().and_then(|row| row.logout_action)
     }
     pub(crate) fn can_log_out_selected(&self, ctx: &AppContext) -> bool {
@@ -175,8 +316,13 @@ impl TuiMcpMenuModel {
     }
 
     pub(crate) fn input_hint_text(&self, ctx: &AppContext) -> Option<&'static str> {
-        (self.is_open(ctx) && input_text(&self.input_editor, ctx).is_empty())
-            .then_some("Search MCP servers…")
+        (self.is_open(ctx) && input_text(&self.input_editor, ctx).is_empty()).then_some(
+            if self.review.is_some() {
+                "Type start to allow or Esc to cancel"
+            } else {
+                "Search MCP servers…"
+            },
+        )
     }
 
     pub(crate) fn snapshot(&self, app: &AppContext) -> Option<TuiInlineMenuSnapshot> {
@@ -186,6 +332,9 @@ impl TuiMcpMenuModel {
         let TuiMcpMenuState::Open { list } = &self.state else {
             return None;
         };
+        if let Some(review) = &self.review {
+            return Some(review.snapshot());
+        }
         let query = input_text(&self.input_editor, app);
         let status = list.rows().is_empty().then(|| {
             let label = if !query.trim().is_empty() {
@@ -225,6 +374,10 @@ impl TuiMcpMenuModel {
         if !self.is_open(ctx) {
             return;
         }
+        if self.review.is_some() {
+            ctx.emit(TuiMcpMenuEvent::Updated);
+            return;
+        }
         let snapshot = TuiMcpManager::as_ref(ctx).snapshot();
         let previous_server_id = match &self.state {
             TuiMcpMenuState::Open { list } => list.selected_row().and_then(|row| row.server_id),
@@ -255,11 +408,11 @@ fn menu_rows(snapshot: &TuiMcpSnapshot, query: &str) -> Vec<TuiMcpMenuRow> {
     for diagnostic in &snapshot.diagnostics {
         rows.push(TuiMcpMenuRow {
             server_id: None,
-            title: format!("{} config error", diagnostic.provider),
+            title: format!("{} config error", diagnostic.provider.escape_debug()),
             description: Some(format!(
                 "{} · {}",
-                diagnostic.config_path.display(),
-                diagnostic.message
+                diagnostic.config_path.to_string_lossy().escape_debug(),
+                diagnostic.message.escape_debug()
             )),
             primary_action: None,
             logout_action: None,
@@ -317,8 +470,8 @@ fn menu_rows(snapshot: &TuiMcpSnapshot, query: &str) -> Vec<TuiMcpMenuRow> {
                 description.push(status);
                 TuiMcpMenuRow {
                     server_id: Some(server.id),
-                    title: server.name.clone(),
-                    description: Some(description.join(" · ")),
+                    title: server.name.escape_debug().to_string(),
+                    description: Some(description.join(" · ").escape_debug().to_string()),
                     primary_action,
                     logout_action: server
                         .can_log_out

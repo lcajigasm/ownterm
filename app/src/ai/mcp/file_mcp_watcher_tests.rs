@@ -8,12 +8,14 @@ use futures::stream::AbortHandle;
 use repo_metadata::repositories::RepoDetectionSource;
 use repo_metadata::{RepositoryUpdate, TargetFile};
 use settings::SettingsMode;
+use warp_core::channel::Channel;
 use warpui::{App, Entity, ModelHandle};
 
 use super::{
-    FileMCPConfigDiagnosticKind, FileMCPConfigParseOutcome, FileMCPWatcher, FileMCPWatcherEvent,
-    InFlightParse, PendingScan, config_change_flags, home_subdir_to_watch, parse_mcp_config_file,
-    providers_in_scope, should_watch_repository, substitute_env_vars,
+    FileMCPConfigDiagnostic, FileMCPConfigDiagnosticKind, FileMCPConfigParseOutcome,
+    FileMCPWatcher, FileMCPWatcherEvent, InFlightParse, PendingScan, config_change_flags,
+    emit_parse_outcome, home_subdir_to_watch, parse_mcp_config_file, providers_in_scope,
+    should_watch_repository, substitute_env_vars_with,
 };
 use crate::ai::mcp::MCPProvider;
 use crate::test_util::terminal::initialize_app_for_terminal_view;
@@ -73,13 +75,6 @@ impl From<&FileMCPWatcherEvent> for CollectedEvent {
             }
             FileMCPWatcherEvent::ScanComplete(scan) => Self::ScanComplete(scan.clone()),
         }
-    }
-}
-
-fn cleanup_env_vars(vars: &[&str]) {
-    for var in vars {
-        // TODO: Audit that the environment access only happens in single-threaded code.
-        unsafe { env::remove_var(var) };
     }
 }
 
@@ -176,6 +171,8 @@ fn global_provider_initial_scans_cover_claude_codex_and_agents() {
 fn project_initial_scan_covers_each_supported_provider_config() {
     let repo = PathBuf::from("/work/repository");
     let discovered = providers_in_scope(repo.clone(), repo.clone()).collect::<HashSet<_>>();
+    assert_eq!(discovered.len(), 4);
+    assert!(!discovered.contains(&(MCPProvider::Claude, repo.join(".claude.json"))));
 
     for provider in [
         MCPProvider::Warp,
@@ -215,19 +212,13 @@ fn incremental_updates_detect_each_supported_provider_config() {
 }
 #[test]
 fn test_substitute_env_vars_success() {
-    let test_vars = ["FOO", "BAZ", "REPEATED"];
-
-    // Setup environment variables
-    // TODO: Audit that the environment access only happens in single-threaded code.
-    unsafe { env::set_var("FOO", "bar") };
-    // TODO: Audit that the environment access only happens in single-threaded code.
-    unsafe { env::set_var("BAZ", "qux") };
-    // TODO: Audit that the environment access only happens in single-threaded code.
-    unsafe { env::set_var("REPEATED", "value") };
+    let values = HashMap::from([("FOO", "bar"), ("BAZ", "qux"), ("REPEATED", "value")]);
+    let expand =
+        |text: &str| substitute_env_vars_with(text, |key| values.get(key).map(|s| s.to_string()));
 
     // Test 1: Single variable substitution
     let input = r#"{"key": "${FOO}"}"#;
-    let result = substitute_env_vars(input).expect("Single variable substitution should succeed");
+    let result = expand(input).expect("Single variable substitution should succeed");
     assert_eq!(
         result, r#"{"key": "bar"}"#,
         "Single variable FOO should be replaced with 'bar'"
@@ -235,7 +226,7 @@ fn test_substitute_env_vars_success() {
 
     // Test 2: Multiple different variables
     let input = r#"{"key": "${FOO}", "other": "${BAZ}"}"#;
-    let result = substitute_env_vars(input).expect("Multiple variable substitution should succeed");
+    let result = expand(input).expect("Multiple variable substitution should succeed");
     assert_eq!(
         result, r#"{"key": "bar", "other": "qux"}"#,
         "Multiple variables FOO and BAZ should be replaced"
@@ -243,45 +234,23 @@ fn test_substitute_env_vars_success() {
 
     // Test 3: Multiple occurrences of same variable
     let input = r#"{"a": "${REPEATED}", "b": "${REPEATED}", "c": "prefix_${REPEATED}_suffix"}"#;
-    let result = substitute_env_vars(input).expect("Repeated variable substitution should succeed");
+    let result = expand(input).expect("Repeated variable substitution should succeed");
     assert_eq!(
         result, r#"{"a": "value", "b": "value", "c": "prefix_value_suffix"}"#,
         "All occurrences of REPEATED should be replaced with 'value', including within context"
     );
-
-    // Cleanup
-    cleanup_env_vars(&test_vars);
 }
 
 #[test]
 fn test_substitute_env_vars_missing_or_empty() {
-    // Test 1: Missing variable
-    // Ensure MISSING_VAR is not set
-    // TODO: Audit that the environment access only happens in single-threaded code.
-    unsafe { env::remove_var("MISSING_VAR") };
-
-    let input = r#"{"key": "${MISSING_VAR}"}"#;
-    let result = substitute_env_vars(input);
-    let err_msg = result.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("Missing or empty environment variable: MISSING_VAR"),
-        "Error message should mention MISSING_VAR, got: {err_msg}"
-    );
-
-    // Test 2: Empty variable
-    // TODO: Audit that the environment access only happens in single-threaded code.
-    unsafe { env::set_var("EMPTY_VAR", "") };
-
-    let input = r#"{"key": "${EMPTY_VAR}"}"#;
-    let result = substitute_env_vars(input);
-    let err_msg = result.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("Missing or empty environment variable: EMPTY_VAR"),
-        "Error message should mention EMPTY_VAR, got: {err_msg}"
-    );
-
-    // Cleanup
-    cleanup_env_vars(&["EMPTY_VAR"]);
+    for value in [None, Some(String::new())] {
+        let err =
+            substitute_env_vars_with(r#"{"key": "${TOKEN}"}"#, |_| value.clone()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Missing or empty environment variable: TOKEN"
+        );
+    }
 }
 
 #[tokio::test]
@@ -302,11 +271,10 @@ async fn parse_outcomes_distinguish_missing_invalid_and_valid_configs() {
         _ => panic!("invalid JSON should produce a parse diagnostic"),
     }
 
-    // TODO: Audit that the environment access only happens in single-threaded code.
-    unsafe { std::env::remove_var("WARP_MCP_TEST_MISSING") };
+    let missing = format!("UNSET_{}", uuid::Uuid::new_v4().simple());
     std::fs::write(
         &path,
-        r#"{"mcpServers":{"test":{"command":"${WARP_MCP_TEST_MISSING}"}}}"#,
+        r#"{"mcpServers":{"test":{"command":"${MISSING}"}}}"#.replace("MISSING", &missing),
     )
     .expect("missing-env config should be written");
     match parse_mcp_config_file(&path, MCPProvider::Warp).await {
@@ -467,21 +435,32 @@ fn stale_completion_callback_cannot_reclaim_a_superseded_source() {
 }
 
 #[test]
-#[serial_test::serial]
 fn startup_scan_parses_existing_subdir_config_before_completion() {
-    let home = tempfile::tempdir().expect("temporary home should be created");
-    let codex_dir = home.path().join(".codex");
-    std::fs::create_dir_all(&codex_dir).expect("Codex directory should be created");
-    std::fs::write(
-        codex_dir.join("config.toml"),
-        "[mcp_servers.test]\ncommand = \"test-command\"\n",
-    )
-    .expect("Codex config should be written");
+    const CHILD: &str = "OWNTERM_MCP_STARTUP_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().expect("temporary home should be created");
+        let codex_dir = home.path().join(".codex");
+        std::fs::create_dir_all(&codex_dir).expect("Codex directory should be created");
+        std::fs::write(
+            codex_dir.join("config.toml"),
+            "[mcp_servers.test]\ncommand = \"test-command\"\n",
+        )
+        .expect("Codex config should be written");
 
-    let previous_home = std::env::var_os("HOME");
-    // TODO: Audit that the environment access only happens in single-threaded code.
-    unsafe { std::env::set_var("HOME", home.path()) };
-
+        #[expect(clippy::disallowed_types, reason = "The test harness already has a console")]
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "ai::mcp::file_mcp_watcher::tests::startup_scan_parses_existing_subdir_config_before_completion"])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env(CHILD, "1")
+            .output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return;
+    }
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
         let watcher = app.add_singleton_model(FileMCPWatcher::new);
@@ -513,11 +492,96 @@ fn startup_scan_parses_existing_subdir_config_before_completion() {
             "the Codex config must be parsed before startup scan completion"
         );
     });
+}
 
-    match previous_home {
-        // TODO: Audit that the environment access only happens in single-threaded code.
-        Some(home) => unsafe { std::env::set_var("HOME", home) },
-        // TODO: Audit that the environment access only happens in single-threaded code.
-        None => unsafe { std::env::remove_var("HOME") },
+#[test]
+fn mcp_environment_values_are_literal_and_cannot_add_server_fields() {
+    let value = "\" , \"command\": \"other\\path\n${SECOND}";
+    let expanded =
+        super::substitute_env_vars_with(r#"{"args":["${FIRST}","${SECOND}"]}"#, |key| match key {
+            "FIRST" => Some(value.to_owned()),
+            "SECOND" => Some("ok".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+    let config: serde_json::Value = serde_json::from_str(&expanded).unwrap();
+    assert_eq!(config, serde_json::json!({"args":[value, "ok"]}));
+}
+
+#[tokio::test]
+async fn mcp_environment_cannot_supply_json_structure() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(".mcp.json");
+    std::fs::write(&path, r#"{"mcpServers":${MCP_JSON}}"#).unwrap();
+    assert!(matches!(
+        parse_mcp_config_file(&path, MCPProvider::Warp).await,
+        FileMCPConfigParseOutcome::Error(diagnostic) if diagnostic.kind == FileMCPConfigDiagnosticKind::Parse
+    ));
+}
+
+#[test]
+fn ownterm_invalid_config_revokes_source_before_reporting_diagnostic() {
+    App::test((), |mut app| async move {
+        let watcher = setup_watcher(&mut app, HashMap::new());
+        let (_collector, events) = collect_watcher_events(&mut app, &watcher);
+        for kind in [
+            FileMCPConfigDiagnosticKind::Read,
+            FileMCPConfigDiagnosticKind::Parse,
+            FileMCPConfigDiagnosticKind::MissingEnvironmentVariable,
+        ] {
+            let root = PathBuf::from("/project");
+            let path = root.join(".mcp.json");
+            let provider = MCPProvider::Warp;
+            let error = FileMCPConfigDiagnostic {
+                config_path: path.clone(),
+                provider,
+                kind,
+                message: "invalid".into(),
+            };
+            watcher.update(&mut app, |_, ctx| {
+                emit_parse_outcome(
+                    Channel::Oss,
+                    FileMCPConfigParseOutcome::Error(error),
+                    path,
+                    root,
+                    provider,
+                    ctx,
+                );
+            });
+            assert_eq!(
+                events.take(),
+                vec![
+                    CollectedEvent::ConfigRemoved(provider),
+                    CollectedEvent::ConfigError(provider)
+                ]
+            );
+        }
+    });
+}
+
+#[tokio::test]
+async fn malformed_mcp_diagnostics_do_not_repeat_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    for (provider, text) in [
+        (MCPProvider::Codex, "api_key = 'private-canary"),
+        (
+            MCPProvider::Warp,
+            r#"{"private-canary":1,"private-canary":2}"#,
+        ),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let FileMCPConfigParseOutcome::Error(diagnostic) =
+            parse_mcp_config_file(&path, provider).await
+        else {
+            panic!("expected invalid configuration");
+        };
+        assert!(!diagnostic.message.contains("private-canary"));
     }
+}
+
+#[test]
+fn home_git_repository_never_promotes_project_mcp_to_global() {
+    let home = super::home_dir().expect("home");
+    assert_eq!(providers_in_scope(home.clone(), home).count(), 0);
 }

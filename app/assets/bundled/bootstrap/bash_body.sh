@@ -1098,6 +1098,21 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
       precmd_functions+=("warp_update_prompt_vars")
     }
     
+    # Bash 3 echoes PS2 into captured multiline input when the integrated editor owns the prompt.
+    function warp_update_continuation_prompt() {
+      if [[ ${BASH_VERSINFO[0]} == 3 ]]; then
+        if [[ $WARP_HONOR_PS1 != 1 && ${PS2-} == '> ' ]]; then
+          PS2=''
+          WARP_HID_DEFAULT_PS2=1
+        elif [[ $WARP_HONOR_PS1 == 1 && ${WARP_HID_DEFAULT_PS2-} == 1 ]]; then
+          if [[ ${PS2-} == '' ]]; then
+            PS2='> '
+          fi
+          unset WARP_HID_DEFAULT_PS2
+        fi
+      fi
+    }
+
     # Changes the WARP_HONOR_PS1 variable to 1, to indicate we want to use the PS1. Restores
     # the original PS1 value (which we unset for Warp prompt) and calls warp_update_prompt_vars
     # to refresh the prompt. Note that we use an "empty block" workaround to achieve instant
@@ -1107,6 +1122,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
       PS1="$SAVED_PS1"
       WARP_HONOR_PS1="1"
 
+      warp_update_continuation_prompt
       warp_update_prompt_vars
     }
 
@@ -1117,6 +1133,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
     function warp_change_prompt_modes_to_warp_prompt() {
       WARP_HONOR_PS1="0"
 
+      warp_update_continuation_prompt
       warp_update_prompt_vars
     }
 
@@ -1574,6 +1591,7 @@ esac
 
     WARP_BOOTSTRAPPED=1
 
+    warp_update_continuation_prompt
     warp_update_prompt_vars
 
     # Set the history file to append

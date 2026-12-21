@@ -694,6 +694,7 @@ impl RequestedCommandView {
     ) {
         match event {
             CodeEditorEvent::Focused => ctx.emit(RequestedCommandViewEvent::EditorFocused),
+            CodeEditorEvent::ContentChanged { .. } if self.is_editing => ctx.notify(),
             CodeEditorEvent::SelectionChanged => {
                 // If there's an ongoing text selection, clear all other selections within the
                 // `RequestedCommandView`'s view sub-hierarchy to ensure only one component
@@ -752,9 +753,12 @@ impl RequestedCommandView {
             .with_on_select_action(RequestedCommandViewAction::Accept)
             .into_item();
 
-            let auto_item = MenuItemFields::new_with_label("Auto-approve", auto_keystroke.as_str())
-                .with_on_select_action(RequestedCommandViewAction::AcceptAndAutoExecute)
-                .into_item();
+            let auto_item = MenuItemFields::new_with_label(
+                "Auto-approve this conversation",
+                auto_keystroke.as_str(),
+            )
+            .with_on_select_action(RequestedCommandViewAction::AcceptAndAutoExecute)
+            .into_item();
 
             self.accept_split_button_menu.update(ctx, |menu, ctx| {
                 menu.set_items(vec![accept_item, auto_item], ctx);
@@ -1673,6 +1677,23 @@ impl View for RequestedCommandView {
             .with_child(Clipped::new(header_element).finish());
 
         if let (true, Some(editor)) = (should_render_editor, &self.editor) {
+            let command = editor.as_ref(app).text(app).into_string();
+            if let Some(literal) = escaped_command_review(&command) {
+                content.add_child(
+                    Container::new(
+                        Text::new(
+                            literal,
+                            appearance.monospace_font_family(),
+                            appearance.monospace_font_size(),
+                        )
+                        .with_color(theme.active_ui_text_color().into())
+                        .finish(),
+                    )
+                    .with_horizontal_padding(INLINE_ACTION_HORIZONTAL_PADDING)
+                    .with_vertical_padding(4.)
+                    .finish(),
+                );
+            }
             content.add_child(
                 ConstrainedBox::new(
                     Container::new(ChildView::new(editor).finish())
@@ -2204,6 +2225,13 @@ impl RequestedCommand {
             command.set_is_header_expanded(false, ctx);
         })
     }
+}
+
+fn escaped_command_review(command: &str) -> Option<String> {
+    let hidden = command
+        .chars()
+        .any(|c| !matches!(c, '\'' | '"' | '\\') && c.escape_debug().count() > 1);
+    (hidden || command.trim() != command).then(|| format!("Escaped command  {command:?}"))
 }
 
 /// Formats the command text to truncate at the first newline and add an ellipsis.

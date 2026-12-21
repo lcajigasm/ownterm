@@ -10,6 +10,7 @@ use futures::{FutureExt, select};
 use futures_lite::pin;
 use itertools::Itertools;
 use parking_lot::{FairMutex, Mutex};
+use warp_core::SessionId;
 use warp_core::command::ExitCode;
 use warp_core::execution_mode::AppExecutionMode;
 use warp_core::features::FeatureFlag;
@@ -41,6 +42,160 @@ use crate::terminal::model_events::{ModelEvent, ModelEventDispatcher};
 use crate::terminal::shell::ShellType;
 use crate::workspaces::user_workspaces::TeamContext;
 use crate::{TelemetryEvent, send_telemetry_from_ctx};
+
+#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+struct PendingToolStop {
+    block: BlockId,
+    action: AIAgentActionId,
+    shell: crate::terminal::model::terminal_model::ShellProcessInfo,
+    foreground: nix::unistd::Pid,
+    child_start: Option<u64>,
+}
+
+#[cfg(unix)]
+impl PendingToolStop {
+    fn capture(model: &TerminalModel, owner: AIConversationId) -> Option<Self> {
+        use nix::unistd::{Pid, getpgid, getpgrp, getsid, tcgetpgrp};
+
+        let block = model.block_list().active_block();
+        if block.ai_conversation_id() != Some(owner)
+            || !block.is_executing()
+            || !block.is_agent_driving_command()
+        {
+            return None;
+        }
+        let action = block.requested_command_action_id()?.clone();
+        let shell = *model.shell_process_info()?;
+        let leader = Pid::from_raw(i32::try_from(shell.pid).ok()?);
+        let foreground = tcgetpgrp(shell.pty_leader_fd?).ok()?;
+        // Never signal the shell, a reused descriptor's unrelated session, or our own group.
+        if !Self::is_owned_group(
+            leader.as_raw(),
+            foreground.as_raw(),
+            getpgrp().as_raw(),
+            getsid(Some(leader)).ok()?.as_raw(),
+            getsid(Some(foreground)).ok()?.as_raw(),
+            getpgid(Some(foreground)).ok()?.as_raw(),
+        ) {
+            return None;
+        }
+        Some(Self {
+            block: block.id().clone(),
+            action,
+            shell,
+            foreground,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            child_start: Some(Self::child_start(foreground.as_raw(), leader.as_raw())?),
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            child_start: None,
+        })
+    }
+
+    // A numeric foreground PGID can be reused during the grace period. Only force-stop
+    // a direct child of the shell whose kernel birth timestamp is still the same.
+    #[cfg(target_os = "macos")]
+    fn child_start(pid: i32, parent: i32) -> Option<u64> {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: PROC_PIDTBSDINFO writes one proc_bsdinfo to this sized buffer.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if written != size {
+            return None;
+        }
+        // SAFETY: the kernel filled the entire structure.
+        let info = unsafe { info.assume_init() };
+        (info.pbi_pid == pid as u32
+            && info.pbi_ppid == parent as u32
+            && info.pbi_status != libc::SZOMB
+            && info.pbi_start_tvsec != 0)
+            .then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn child_start(pid: i32, parent: i32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Field 2 (comm) can contain spaces and closing parentheses.
+        let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+        if matches!(fields.next()?, "Z" | "X" | "x")
+            || fields.next()?.parse::<i32>().ok()? != parent
+        {
+            return None;
+        }
+        fields.nth(17)?.parse().ok().filter(|start| *start != 0)
+    }
+
+    fn schedule(
+        self,
+        owner: AIConversationId,
+        session: SessionId,
+        signal: nix::sys::signal::Signal,
+        ctx: &mut ModelContext<ShellCommandExecutor>,
+    ) {
+        use nix::sys::signal::{Signal, killpg};
+
+        ctx.spawn(
+            async {
+                Timer::after(Duration::from_secs(1)).await;
+            },
+            move |executor, (), ctx| {
+                let active = executor.active_session.as_ref(ctx);
+                if active.session_id(ctx) != Some(session)
+                    || !matches!(active.session_type(ctx), Some(SessionType::Local))
+                {
+                    return;
+                }
+                let model = executor.terminal_model.lock();
+                if Self::capture(&model, owner).as_ref() != Some(&self)
+                    || self
+                        .shell
+                        .pty_leader_fd
+                        .and_then(|fd| nix::unistd::tcgetpgrp(fd).ok())
+                        != Some(self.foreground)
+                {
+                    return;
+                }
+                if let Err(error) = killpg(self.foreground, signal) {
+                    if error != nix::errno::Errno::ESRCH {
+                        log::warn!(
+                            "Failed to signal interrupted foreground tool ({signal}): {error}"
+                        );
+                    }
+                    return;
+                }
+                drop(model);
+                if signal == Signal::SIGTERM && self.child_start.is_some() {
+                    self.schedule(owner, session, Signal::SIGKILL, ctx);
+                }
+            },
+        );
+    }
+
+    fn is_owned_group(
+        shell: i32,
+        foreground: i32,
+        own_group: i32,
+        shell_session: i32,
+        foreground_session: i32,
+        leader_group: i32,
+    ) -> bool {
+        shell > 1
+            && foreground > 1
+            && foreground != shell
+            && foreground != own_group
+            && shell == shell_session
+            && foreground_session == shell
+            && leader_group == foreground
+    }
+}
 
 pub struct ShellCommandExecutor {
     active_session: ModelHandle<ActiveSession>,
@@ -116,7 +271,11 @@ impl ShellCommandExecutor {
         block_id: BlockId,
         ctx: &mut ModelContext<Self>,
     ) {
+        let Some(session_id) = self.active_session.as_ref(ctx).session_id(ctx) else {
+            return;
+        };
         ctx.emit(ShellCommandExecutorEvent::InterruptForInjectedFollowup {
+            session_id,
             conversation_id,
             block_id,
         });
@@ -897,6 +1056,47 @@ impl ShellCommandExecutor {
         }
     }
 
+    pub(crate) fn interrupt_for_manual_stop(
+        &self,
+        conversation_id: AIConversationId,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        #[cfg(unix)]
+        let pending_stop;
+        let block_id = {
+            let model = self.terminal_model.lock();
+            let block = model.block_list().active_block();
+            if block.ai_conversation_id() != Some(conversation_id)
+                || !block.is_agent_requested_command()
+                || !block.is_executing()
+                || !block.is_agent_driving_command()
+            {
+                return;
+            }
+            #[cfg(unix)]
+            {
+                pending_stop = PendingToolStop::capture(&model, conversation_id);
+            }
+            block.id().clone()
+        };
+        #[cfg(unix)]
+        if matches!(
+            self.active_session.as_ref(ctx).session_type(ctx),
+            Some(SessionType::Local)
+        ) && let Some(stop) = pending_stop
+            && let Some(session) = self.active_session.as_ref(ctx).session_id(ctx)
+        {
+            stop.schedule(
+                conversation_id,
+                session,
+                nix::sys::signal::Signal::SIGTERM,
+                ctx,
+            );
+        }
+        // Reuse the scoped interrupt so the view rechecks ownership at PTY dispatch time.
+        self.interrupt_for_injected_followup(conversation_id, block_id, ctx);
+    }
+
     pub(super) fn cancel_execution(&mut self, id: &AIAgentActionId, _ctx: &mut ModelContext<Self>) {
         let terminal_model = self.terminal_model.lock();
         let active_block = terminal_model.block_list().active_block();
@@ -1213,6 +1413,7 @@ pub enum ShellCommandExecutorEvent {
     },
     CancelExecution,
     InterruptForInjectedFollowup {
+        session_id: SessionId,
         conversation_id: AIConversationId,
         block_id: BlockId,
     },
@@ -1221,6 +1422,33 @@ pub enum ShellCommandExecutorEvent {
         action_id: AIAgentActionId,
         reason: String,
     },
+}
+
+impl ShellCommandExecutorEvent {
+    /// An SSH exit can return the PTY to a local shell while an interrupt is queued.
+    pub fn should_interrupt(
+        &self,
+        model: &TerminalModel,
+        active_session: Option<SessionId>,
+    ) -> bool {
+        let Self::InterruptForInjectedFollowup {
+            session_id,
+            conversation_id,
+            block_id,
+        } = self
+        else {
+            return false;
+        };
+        let block = model.block_list().active_block();
+        active_session == Some(*session_id)
+            && block.session_id() == active_session
+            && block.id() == block_id
+            && block.ai_conversation_id() == Some(*conversation_id)
+            && block.is_executing()
+            && !block
+                .long_running_control_state()
+                .is_some_and(|state| state.is_user_in_control())
+    }
 }
 
 impl Entity for ShellCommandExecutor {

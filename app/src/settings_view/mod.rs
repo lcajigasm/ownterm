@@ -110,6 +110,7 @@ mod platform;
 mod platform_page;
 mod privacy;
 mod privacy_page;
+pub(crate) mod project_review;
 mod referrals_page;
 mod remove_custom_endpoint_confirmation_dialog;
 mod scripting_page;
@@ -356,6 +357,9 @@ impl Display for SettingsSection {
             SettingsSection::AgentMCPServers => write!(f, "MCP servers"),
             SettingsSection::Knowledge => write!(f, "Knowledge"),
             SettingsSection::ThirdPartyCLIAgents => write!(f, "Third party CLI agents"),
+            SettingsSection::CodeIndexing if !crate::workspace::has_warp_services() => {
+                f.write_str("Projects and language servers")
+            }
             SettingsSection::CodeIndexing => write!(f, "Indexing and projects"),
             SettingsSection::EditorAndCodeReview => write!(f, "Editor and Code Review"),
             SettingsSection::CloudEnvironments => write!(f, "Environments"),
@@ -439,7 +443,9 @@ impl SettingsSection {
             "Knowledge" => Self::Knowledge,
             "Third party CLI agents" | "ThirdPartyCLIAgents" => Self::ThirdPartyCLIAgents,
             // "Code" named the combined page before it split in two.
-            "Indexing and projects" | "CodeIndexing" | "Code" => Self::CodeIndexing,
+            "Projects and language servers" | "Indexing and projects" | "CodeIndexing" | "Code" => {
+                Self::CodeIndexing
+            }
             "Editor and Code Review" | "EditorAndCodeReview" => Self::EditorAndCodeReview,
             "Environments" | "CloudEnvironments" => Self::CloudEnvironments,
             "Oz Cloud API Keys" | "OzCloudAPIKeys" => Self::WarpCloudAgentAPIKeys,
@@ -1050,9 +1056,8 @@ enum NavStop {
     },
 }
 
-/// Cloud, billing, and account screens stay in the binary but do nothing useful
-/// on the OSS channel. The sidebar drops them so Settings opens on the agent page.
-fn oss_settings_section_visible(section: SettingsSection) -> bool {
+/// Keep navigation and saved deep links restricted to pages built in OSS.
+pub(crate) fn oss_settings_section_visible(section: SettingsSection) -> bool {
     !matches!(
         section,
         SettingsSection::Account
@@ -1214,7 +1219,7 @@ pub struct SettingsView {
     clipped_scroll_state: ClippedScrollStateHandle,
     context_menu: ViewHandle<Menu<SettingsAction>>,
     context_menu_state: Option<Vector2F>,
-    environments_page_handle: ViewHandle<EnvironmentsPageView>,
+    environments_page_handle: Option<ViewHandle<EnvironmentsPageView>>,
     /// Sidebar navigation items (pages + umbrellas). This is the single source
     /// of truth for which sections sit under which umbrella.
     nav_items: Vec<SettingsNavItem>,
@@ -1244,10 +1249,13 @@ impl SettingsView {
         let pane_configuration = ctx.add_model(|_ctx| PaneConfiguration::new("Settings"));
 
         let global_resource_handles = GlobalResourceHandlesProvider::as_ref(ctx).get().clone();
-        // Main settings page with accounts info
-        let main_page_handle = ctx.add_typed_action_view(MainSettingsPageView::new);
-        ctx.subscribe_to_view(&main_page_handle, |me, _, event, ctx| {
-            me.handle_main_page_event(event, ctx);
+        let hosted = ChannelState::channel() != Channel::Oss;
+        let main_page_handle = hosted.then(|| {
+            let main_page_handle = ctx.add_typed_action_view(MainSettingsPageView::new);
+            ctx.subscribe_to_view(&main_page_handle, |me, _, event, ctx| {
+                me.handle_main_page_event(event, ctx);
+            });
+            main_page_handle
         });
 
         // Appearance & themes page
@@ -1266,17 +1274,20 @@ impl SettingsView {
         });
 
         // Shared blocks page
-        let block_client = ServerApiProvider::as_ref(ctx).get_block_client();
-        let show_blocks_view_handle =
-            ctx.add_typed_action_view(|ctx| ShowBlocksView::new(block_client, ctx));
+        let show_blocks_view_handle = hosted.then(|| {
+            let block_client = ServerApiProvider::as_ref(ctx).get_block_client();
+            let show_blocks_view_handle =
+                ctx.add_typed_action_view(|ctx| ShowBlocksView::new(block_client, ctx));
 
-        ctx.subscribe_to_view(&show_blocks_view_handle, |_, _, event, ctx| match event {
-            ShowBlocksEvent::ShowToast { message, flavor } => {
-                ctx.emit(SettingsViewEvent::ShowToast {
-                    message: message.clone(),
-                    flavor: *flavor,
-                })
-            }
+            ctx.subscribe_to_view(&show_blocks_view_handle, |_, _, event, ctx| match event {
+                ShowBlocksEvent::ShowToast { message, flavor } => {
+                    ctx.emit(SettingsViewEvent::ShowToast {
+                        message: message.clone(),
+                        flavor: *flavor,
+                    })
+                }
+            });
+            show_blocks_view_handle
         });
 
         // About page
@@ -1307,17 +1318,23 @@ impl SettingsView {
         });
 
         // Environments page
-        let environments_page_handle = ctx.add_typed_action_view(EnvironmentsPageView::new);
-        ctx.subscribe_to_view(&environments_page_handle, |me, _, event, ctx| {
-            me.handle_environments_page_event(event, ctx);
+        let environments_page_handle = hosted.then(|| {
+            let environments_page_handle = ctx.add_typed_action_view(EnvironmentsPageView::new);
+            ctx.subscribe_to_view(&environments_page_handle, |me, _, event, ctx| {
+                me.handle_environments_page_event(event, ctx);
+            });
+            environments_page_handle
         });
 
         // Billing & Usage page (internally, this routes to the v1 or v2 version. Depending on FFs and current plan).
-        let billing_and_usage_handle = ctx.add_typed_action_view(BillingAndUsageDispatchView::new);
-        ctx.subscribe_to_view(&billing_and_usage_handle, |me, _, event, ctx| {
-            me.handle_billing_and_usage_page_event(event, ctx);
+        let billing_and_usage_handle = hosted.then(|| {
+            let billing_and_usage_handle =
+                ctx.add_typed_action_view(BillingAndUsageDispatchView::new);
+            ctx.subscribe_to_view(&billing_and_usage_handle, |me, _, event, ctx| {
+                me.handle_billing_and_usage_page_event(event, ctx);
+            });
+            billing_and_usage_handle
         });
-        let billing_and_usage_page = SettingsPage::new(billing_and_usage_handle);
 
         // Keybindings page
         let keybindings_handle = ctx.add_typed_action_view(KeybindingsView::new);
@@ -1329,25 +1346,29 @@ impl SettingsView {
         });
         let editor_review_page_handle = ctx.add_typed_action_view(EditorAndCodeReviewPageView::new);
 
-        // Teams page, adding unconditionally, as `should_render` later on decides whether it
-        // should be shown to the user or not
-        let teams_page_handle = ctx.add_typed_action_view(TeamsPageView::new);
-        ctx.subscribe_to_view(&teams_page_handle, |_, _, event, ctx| match event {
-            TeamsPageViewEvent::TeamsChanged => ctx.notify(),
-            TeamsPageViewEvent::OpenWarpDrive => ctx.emit(SettingsViewEvent::OpenWarpDrive),
-            TeamsPageViewEvent::ShowToast { message, flavor } => {
-                ctx.emit(SettingsViewEvent::ShowToast {
-                    message: message.clone(),
-                    flavor: *flavor,
-                })
-            }
-            // Modal rendering is handled in get_modal_content_for_page
-            TeamsPageViewEvent::ModalVisibilityChanged => ctx.notify(),
+        let teams_page_handle = hosted.then(|| {
+            let teams_page_handle = ctx.add_typed_action_view(TeamsPageView::new);
+            ctx.subscribe_to_view(&teams_page_handle, |_, _, event, ctx| match event {
+                TeamsPageViewEvent::TeamsChanged => ctx.notify(),
+                TeamsPageViewEvent::OpenWarpDrive => ctx.emit(SettingsViewEvent::OpenWarpDrive),
+                TeamsPageViewEvent::ShowToast { message, flavor } => {
+                    ctx.emit(SettingsViewEvent::ShowToast {
+                        message: message.clone(),
+                        flavor: *flavor,
+                    })
+                }
+                // Modal rendering is handled in get_modal_content_for_page
+                TeamsPageViewEvent::ModalVisibilityChanged => ctx.notify(),
+            });
+            teams_page_handle
         });
 
-        let warpify_page_handle = ctx.add_typed_action_view(WarpifyPageView::new);
-        ctx.subscribe_to_view(&warpify_page_handle, |me, _, event, ctx| {
-            me.handle_warpify_page_event(event, ctx);
+        let warpify_page_handle = hosted.then(|| {
+            let warpify_page_handle = ctx.add_typed_action_view(WarpifyPageView::new);
+            ctx.subscribe_to_view(&warpify_page_handle, |me, _, event, ctx| {
+                me.handle_warpify_page_event(event, ctx);
+            });
+            warpify_page_handle
         });
 
         // Render the privacy page only if telemetry opt-out is enabled.
@@ -1356,11 +1377,14 @@ impl SettingsView {
             me.handle_privacy_page_event(event, ctx);
         });
 
-        let referrals_client = ServerApiProvider::as_ref(ctx).get_referrals_client();
-        let referrals_page_handle =
-            ctx.add_typed_action_view(|ctx| ReferralsPageView::new(referrals_client, ctx));
-        ctx.subscribe_to_view(&referrals_page_handle, |me, _, event, ctx| {
-            me.handle_referrals_page_event(event, ctx);
+        let referrals_page_handle = hosted.then(|| {
+            let referrals_client = ServerApiProvider::as_ref(ctx).get_referrals_client();
+            let referrals_page_handle =
+                ctx.add_typed_action_view(|ctx| ReferralsPageView::new(referrals_client, ctx));
+            ctx.subscribe_to_view(&referrals_page_handle, |me, _, event, ctx| {
+                me.handle_referrals_page_event(event, ctx);
+            });
+            referrals_page_handle
         });
         let scripting_page_handle = if FeatureFlag::WarpControlCli.is_enabled() {
             Some(ctx.add_typed_action_view(ScriptingSettingsPageView::new))
@@ -1369,15 +1393,22 @@ impl SettingsView {
         };
 
         // Warp Drive page
-        let warp_drive_page_handle =
-            ctx.add_typed_action_view(warp_drive_page::WarpDriveSettingsPageView::new);
-        ctx.subscribe_to_view(&warp_drive_page_handle, |me, _, event, ctx| {
-            me.handle_warp_drive_page_event(event, ctx);
+        let warp_drive_page_handle = hosted.then(|| {
+            let warp_drive_page_handle =
+                ctx.add_typed_action_view(warp_drive_page::WarpDriveSettingsPageView::new);
+            ctx.subscribe_to_view(&warp_drive_page_handle, |me, _, event, ctx| {
+                me.handle_warp_drive_page_event(event, ctx);
+            });
+            warp_drive_page_handle
         });
 
-        let platform_page_handle = ctx.add_typed_action_view(platform_page::PlatformPageView::new);
-        ctx.subscribe_to_view(&platform_page_handle, |me, _, event, ctx| {
-            me.handle_platform_page_event(event, ctx);
+        let platform_page_handle = hosted.then(|| {
+            let platform_page_handle =
+                ctx.add_typed_action_view(platform_page::PlatformPageView::new);
+            ctx.subscribe_to_view(&platform_page_handle, |me, _, event, ctx| {
+                me.handle_platform_page_event(event, ctx);
+            });
+            platform_page_handle
         });
 
         // MCP Servers page
@@ -1414,33 +1445,38 @@ impl SettingsView {
             me.handle_menu_event(event, ctx);
         });
 
-        let mut settings_pages = vec![
-            SettingsPage::new(main_page_handle),
+        let mut settings_pages = Vec::new();
+        settings_pages.extend(main_page_handle.map(SettingsPage::new));
+        settings_pages.extend([
             SettingsPage::new(warp_agent_page_handle),
             SettingsPage::new(agent_profiles_page_handle),
             SettingsPage::new(knowledge_page_handle),
             SettingsPage::new(cli_agents_page_handle),
-            billing_and_usage_page,
+        ]);
+        settings_pages.extend(billing_and_usage_handle.map(SettingsPage::new));
+        settings_pages.extend([
             SettingsPage::new(code_indexing_page_handle),
             SettingsPage::new(editor_review_page_handle),
-            SettingsPage::new(teams_page_handle),
+        ]);
+        settings_pages.extend(teams_page_handle.map(SettingsPage::new));
+        settings_pages.extend([
             SettingsPage::new(appearance_page_handle),
             SettingsPage::new(features_page_handle),
             SettingsPage::new(keybindings_handle),
-            SettingsPage::new(platform_page_handle),
-            SettingsPage::new(warpify_page_handle),
-            SettingsPage::new(referrals_page_handle),
-            SettingsPage::new(show_blocks_view_handle),
-            SettingsPage::new(warp_drive_page_handle),
-        ];
+        ]);
+        settings_pages.extend(platform_page_handle.map(SettingsPage::new));
+        settings_pages.extend(warpify_page_handle.map(SettingsPage::new));
+        settings_pages.extend(referrals_page_handle.map(SettingsPage::new));
+        settings_pages.extend(show_blocks_view_handle.map(SettingsPage::new));
+        settings_pages.extend(warp_drive_page_handle.map(SettingsPage::new));
 
         if let Some(scripting_page_handle) = scripting_page_handle {
             settings_pages.push(SettingsPage::new(scripting_page_handle));
         }
 
-        settings_pages.extend(vec![
-            SettingsPage::new(mcp_servers_page_handle),
-            SettingsPage::new(environments_page_handle.clone()),
+        settings_pages.push(SettingsPage::new(mcp_servers_page_handle));
+        settings_pages.extend(environments_page_handle.clone().map(SettingsPage::new));
+        settings_pages.extend([
             SettingsPage::new(privacy_page_handle),
             SettingsPage::new(about_page_handle),
         ]);
@@ -1500,6 +1536,11 @@ impl SettingsView {
         }
 
         if ChannelState::channel() == Channel::Oss {
+            debug_assert!(
+                settings_pages
+                    .iter()
+                    .all(|page| oss_settings_section_visible(page.section))
+            );
             nav_items = local_settings_nav(nav_items);
         }
 
@@ -2748,22 +2789,14 @@ impl View for SettingsView {
             );
         }
 
-        // Render environment setup mode selector overlay when open.
-        if let Some(selector_handle) = self
-            .environments_page_handle
-            .as_ref(app)
-            .environment_setup_mode_selector_handle()
-        {
-            stack.add_child(ChildView::new(selector_handle).finish());
-        }
-
-        // Render agent-assisted environment modal overlay when open.
-        if let Some(modal_handle) = self
-            .environments_page_handle
-            .as_ref(app)
-            .agent_assisted_environment_modal_handle(app)
-        {
-            stack.add_child(ChildView::new(modal_handle).finish());
+        if let Some(environments) = &self.environments_page_handle {
+            let page = environments.as_ref(app);
+            if let Some(selector_handle) = page.environment_setup_mode_selector_handle() {
+                stack.add_child(ChildView::new(selector_handle).finish());
+            }
+            if let Some(modal_handle) = page.agent_assisted_environment_modal_handle(app) {
+                stack.add_child(ChildView::new(modal_handle).finish());
+            }
         }
 
         SavePosition::new(stack.finish(), POSITION_ID).finish()

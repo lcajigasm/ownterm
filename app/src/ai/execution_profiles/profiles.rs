@@ -319,7 +319,7 @@ impl AIExecutionProfilesModel {
                     (
                         DefaultProfileState::Unsynced {
                             id: ExecutionProfileId::default_profile(),
-                            profile: AIExecutionProfile::default(),
+                            profile: super::interactive_profile_defaults(),
                         },
                         HashMap::new(),
                         HashMap::new(),
@@ -979,7 +979,7 @@ impl AIExecutionProfilesModel {
                     profile: AIExecutionProfile {
                         name: "Default".to_string(),
                         is_default_profile: true,
-                        ..Default::default()
+                        ..super::interactive_profile_defaults()
                     },
                 };
                 self.profile_id_to_sync_id.clear();
@@ -991,7 +991,7 @@ impl AIExecutionProfilesModel {
             id: ExecutionProfileId::new(),
             profile: AIExecutionProfile {
                 is_default_profile: true,
-                ..Default::default()
+                ..super::interactive_profile_defaults()
             },
         };
         self.profile_id_to_sync_id.clear();
@@ -1033,7 +1033,7 @@ impl AIExecutionProfilesModel {
                     AIExecutionProfile {
                         name: "Default".to_string(),
                         is_default_profile: true,
-                        ..Default::default()
+                        ..super::interactive_profile_defaults()
                     }
                 });
             return AIExecutionProfileInfo {
@@ -1057,7 +1057,7 @@ impl AIExecutionProfilesModel {
                     return AIExecutionProfileInfo {
                         id: id.clone(),
                         sync_id: None,
-                        data: AIExecutionProfile::default(),
+                        data: super::interactive_profile_defaults(),
                     };
                 };
                 let cloud_model = CloudModel::as_ref(ctx);
@@ -2353,7 +2353,7 @@ impl AIExecutionProfilesModel {
                     id: profile_id.clone(),
                     profile: AIExecutionProfile {
                         is_default_profile: true,
-                        ..Default::default()
+                        ..super::interactive_profile_defaults()
                     },
                 };
             }

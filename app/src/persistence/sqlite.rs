@@ -1,3 +1,5 @@
+mod recovery;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::TryInto;
 use std::ffi::OsString;
@@ -32,7 +34,6 @@ use diesel::{
     BelongingToDsl, BoolExpressionMethods, Connection, ExpressionMethods, GroupedBy,
     OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
 };
-use diesel_migrations::MigrationHarness;
 use itertools::Itertools;
 use libsqlite3_sys as sqlite3;
 use lsp::supported_servers::LSPServerType;
@@ -41,6 +42,7 @@ use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use persistence::model::AMBIENT_AGENT_PANE_KIND;
 use uuid::Uuid;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_errors::{report_error, report_if_error};
 use warpui::platform::FullscreenState;
@@ -133,6 +135,10 @@ pub fn initialize(
     scope: PersistenceScope,
     data_scope: PersistedDataScope,
 ) -> (Option<Box<PersistedData>>, Option<WriterHandles>) {
+    if recovery::temporary_session() {
+        log::info!("Starting a temporary session without SQLite state");
+        return (None, None);
+    }
     unsafe {
         // Set up logging before any SQLite calls.
         init_logging();
@@ -140,7 +146,11 @@ pub fn initialize(
     let database_path = database_file_path_for_scope(&scope);
     match init_db(&scope) {
         Ok(mut conn) => {
-            let mut persisted_data = read_persisted_data(&mut conn, ctx, data_scope);
+            let Some(mut persisted_data) = read_persisted_data(&mut conn, ctx, data_scope) else {
+                // A blank window must never overwrite session data we could not read.
+                log::warn!("SQLite restoration failed. Continuing without session persistence.");
+                return (None, None);
+            };
 
             let writer_handles = match start_writer(conn, database_path.clone()) {
                 Ok(writer_handles) => Some(writer_handles),
@@ -156,9 +166,7 @@ pub fn initialize(
 
             // Persist any read-time-derived conversation summaries so the
             // derivation only happens once per pre-`summary`-column row.
-            if let (Some(persisted_data), Some(writer_handles)) =
-                (persisted_data.as_mut(), writer_handles.as_ref())
-            {
+            if let Some(writer_handles) = writer_handles.as_ref() {
                 let backfills = std::mem::take(&mut persisted_data.conversation_summary_backfills);
                 if !backfills.is_empty() {
                     log::info!("Backfilling {} conversation summaries", backfills.len());
@@ -171,7 +179,7 @@ pub fn initialize(
                 }
             }
 
-            (persisted_data, writer_handles)
+            (Some(persisted_data), writer_handles)
         }
         Err(err) => {
             send_telemetry_from_app_ctx!(
@@ -179,6 +187,9 @@ pub fn initialize(
                 ctx
             );
             report_db_error("initialization", err, &database_path);
+            log::warn!(
+                "Continuing without SQLite persistence. Check disk space, database permissions and other open instances before restarting."
+            );
             (None, None)
         }
     }
@@ -203,12 +214,15 @@ fn read_persisted_data(
 /// Returns a read-only connection to the sqlite database.
 /// We want only one write connection to exist and use event processing to write any data needed.
 pub fn establish_ro_connection(database_url: &str) -> Result<SqliteConnection> {
+    if recovery::temporary_session() {
+        bail!("SQLite reads disabled in temporary session");
+    }
     establish_connection(database_url, true)
 }
 
 fn establish_connection(database_url: &str, read_only: bool) -> Result<SqliteConnection> {
     let full_database_url = if read_only {
-        &format!("file:{database_url}?mode=ro")
+        &recovery::file_uri(database_url, "ro")
     } else {
         database_url
     };
@@ -219,6 +233,12 @@ fn establish_connection(database_url: &str, read_only: bool) -> Result<SqliteCon
         PRAGMA busy_timeout = 1000;         -- sleep for up to 1s if the database is busy
     "#,
     )?;
+
+    if read_only {
+        // A reader must not switch a recovered rollback-journal database to WAL.
+        conn.batch_execute("PRAGMA query_only=ON;")?;
+        return Ok(conn);
+    }
 
     // Enable WAL mode, checkpointing whenever the log is at least 500 pages long (in theory,
     // around 2MB). In addition, SQLite will automatically checkpoint when the app closes its
@@ -244,10 +264,14 @@ fn establish_connection(database_url: &str, read_only: bool) -> Result<SqliteCon
 /// function is running.
 unsafe fn init_logging() {
     unsafe {
-        use std::ffi::{CStr, c_char, c_int, c_void};
+        use std::ffi::{c_char, c_int, c_void};
         use std::{panic, ptr};
 
-        extern "C-unwind" fn log_callback(_data: *mut c_void, err_code: c_int, msg: *const c_char) {
+        extern "C-unwind" fn log_callback(
+            _data: *mut c_void,
+            err_code: c_int,
+            _msg: *const c_char,
+        ) {
             // `err_code` is an extended error code (https://www.sqlite.org/rescode.html#primary_result_codes_versus_extended_result_codes).
             // In general, the least-significant byte of an extended error code is the primary error
             // code it belongs to. Each primary error code can also be used where an extended error
@@ -267,63 +291,14 @@ unsafe fn init_logging() {
                 _ => log::Level::Error,
             };
 
-            // Safety: the message pointer came from the SQLite library, which promises that it's a
-            // valid C string pointer.
-            let msg = unsafe { CStr::from_ptr(msg) };
-            let err_message = String::from_utf8_lossy(msg.to_bytes());
-            // Sentry shouldn't panic, but to be safe, make sure we don't unwind across the FFI
-            // boundary.
+            // SQLite may include SQL text, bound values and paths in the message.
+            // Keep the callback independent of application state and never unwind into SQLite.
             let _ = panic::catch_unwind(|| {
-                // We report SQLite errors to Sentry in a more-structured format so that they have
-                // better grouping (all are under the same Sentry issue, with details for the specific
-                // error kind). Warning and debug SQLite messages are logged - with the default
-                // sentry_log configuration, warnings are added as breadcrumbs to other events and
-                // debug messages are ignored.
-                // In local builds without crash reporting, all SQLite messages get logged locally.
-
-                #[cfg(feature = "crash_reporting")]
-                if level == log::Level::Error {
-                    use std::sync::atomic::{AtomicU64, Ordering};
-
-                    // Each bit represents a primary SQLite error code (0-63). Primary codes are
-                    // the least-significant byte of the extended code; real error codes are ≤ 28.
-                    static REPORTED_PRIMARY_CODES: AtomicU64 = AtomicU64::new(0);
-                    let primary_code = (primary_error_code as u64).min(63);
-                    let bit = 1u64 << primary_code;
-                    if REPORTED_PRIMARY_CODES.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-                        // First occurrence of this primary error code — report to Sentry.
-                        sentry::with_scope(
-                            |scope| {
-                                let mut context = std::collections::BTreeMap::new();
-                                context.insert("message".to_string(), err_message.into());
-                                context.insert("code".to_string(), err_code.into());
-                                context.insert(
-                                    "code_description".to_string(),
-                                    sqlite3::code_to_str(err_code).into(),
-                                );
-                                scope.set_context(
-                                    "sqlite",
-                                    sentry::protocol::Context::Other(context),
-                                );
-                            },
-                            || {
-                                sentry::capture_message(
-                                    "Sqlite Error",
-                                    sentry_log::convert_log_level(level),
-                                )
-                            },
-                        );
-                        // The structured Sentry event is the record; skip the redundant log line.
-                        return;
-                    }
-                }
-
                 log::log!(
                     level,
-                    "SQLite error {} ({}): {}",
+                    "SQLite error {} ({})",
                     err_code,
-                    sqlite3::code_to_str(err_code),
-                    err_message
+                    sqlite3::code_to_str(err_code)
                 );
             });
         }
@@ -369,7 +344,8 @@ pub(super) fn init_db(scope: &PersistenceScope) -> Result<SqliteConnection> {
     }
 
     if matches!(scope, PersistenceScope::App) {
-        migrate_old_sqlite_into_secure_container_if_needed(&db_path);
+        let legacy = warp_core::paths::state_dir().join(WARP_SQLITE_FILE_NAME);
+        recovery::relocate(&legacy, &db_path).context("Failed to relocate SQLite session")?;
     }
 
     let conn = setup_database(&db_path)?;
@@ -377,56 +353,6 @@ pub(super) fn init_db(scope: &PersistenceScope) -> Result<SqliteConnection> {
         ensure_owner_only_file(&db_path)?;
     }
     Ok(conn)
-}
-
-fn migrate_old_sqlite_into_secure_container_if_needed(db_path: &Path) {
-    let old_db_path = warp_core::paths::state_dir().join(WARP_SQLITE_FILE_NAME);
-    if old_db_path == db_path || !old_db_path.exists() || db_path.exists() {
-        return;
-    }
-
-    match std::fs::rename(&old_db_path, db_path) {
-        Ok(_) => {
-            safe_info!(
-                safe: ("Migrated SQLite database into application container"),
-                full: ("Migrated SQLite database from `{}` to `{}`", old_db_path.display(), db_path.display())
-            );
-
-            // Also migrate the associated WAL and SHM files.
-            let old_wal = old_db_path.with_extension("sqlite-wal");
-            let old_shm = old_db_path.with_extension("sqlite-shm");
-            let new_wal = db_path.with_extension("sqlite-wal");
-            let new_shm = db_path.with_extension("sqlite-shm");
-
-            if let Err(err) = std::fs::rename(&old_wal, &new_wal) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    report_error!(
-                        anyhow::Error::new(err)
-                            .context("Failed to migrate SQLite WAL into application container")
-                    );
-                }
-            } else {
-                log::info!("Migrated SQLite WAL into application container");
-            }
-
-            if let Err(err) = std::fs::rename(&old_shm, &new_shm) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    report_error!(
-                        anyhow::Error::new(err)
-                            .context("Failed to migrate SQLite SHM into application container")
-                    );
-                }
-            } else {
-                log::info!("Migrated SQLite shared memory file into application container");
-            }
-        }
-        Err(err) => {
-            report_error!(
-                anyhow::Error::new(err)
-                    .context("Failed to migrate SQLite database into application container")
-            );
-        }
-    }
 }
 
 /// Creates or connects to the database at `database_path` and runs any migrations.
@@ -440,8 +366,7 @@ fn setup_database(database_path: &Path) -> Result<SqliteConnection> {
         safe: ("Connecting to SQLite database"),
         full: ("Connecting to SQLite database at {db_url}")
     );
-    conn.run_pending_migrations(persistence::MIGRATIONS)
-        .map_err(|e| anyhow!(e))
+    recovery::migrate(&mut conn, database_path, persistence::MIGRATIONS)
         .context("Failed to perform migrations")?;
     Ok(conn)
 }
@@ -592,6 +517,14 @@ fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<Writer
                             paused = true;
                             log::info!("SQLite Writer is paused");
 
+                            if let Err(err) =
+                                std::fs::remove_file(recovery::snapshot_path(&database_path))
+                                && err.kind() != std::io::ErrorKind::NotFound
+                            {
+                                report_error!(
+                                    anyhow::Error::new(err).context("Error removing SQLite backup")
+                                );
+                            }
                             if let Err(err) = std::fs::remove_file(&database_path) {
                                 report_error!(
                                     anyhow::Error::new(err)
@@ -2514,6 +2447,8 @@ fn read_sqlite_data(
         });
     }
 
+    // A previous process running an MCP server is not authorization to spawn it again.
+    let restore_mcp_processes = ChannelState::channel() != Channel::Oss;
     let app_state = if data_scope.session_restoration() {
         use schema::windows::dsl::*;
 
@@ -2712,8 +2647,11 @@ fn read_sqlite_data(
 
         let restored_blocks = get_all_restored_blocks(conn)?;
 
-        // Load active MCP servers from database
-        let running_mcp_servers = load_active_mcp_servers(conn)?;
+        let running_mcp_servers = if restore_mcp_processes {
+            load_active_mcp_servers(conn)?
+        } else {
+            Vec::new()
+        };
 
         Some(AppState {
             windows: saved_windows,
@@ -2914,7 +2852,11 @@ fn read_sqlite_data(
     let project_rules = get_all_project_rules(conn)?;
     let ignored_suggestions = get_all_ignored_suggestions(conn)?;
     let mcp_server_installations = get_all_mcp_server_installations(conn)?;
-    let mcp_servers_to_restore = get_mcp_servers_to_restore(conn)?;
+    let mcp_servers_to_restore = if restore_mcp_processes {
+        get_mcp_servers_to_restore(conn)?
+    } else {
+        Vec::new()
+    };
 
     Ok(PersistedData {
         app_state,

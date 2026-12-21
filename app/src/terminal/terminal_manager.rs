@@ -26,6 +26,9 @@ pub trait TerminalManager: Any {
     /// Returns the backing terminal model.
     fn model(&self) -> Arc<FairMutex<TerminalModel>>;
 
+    /// Request local PTY shutdown before the TUI exits, without waiting for other panels.
+    fn request_pty_shutdown(&mut self) {}
+
     /// Called when the terminal pane detaches from its pane group. This is a sensitive path -
     /// do not do anything with high latency here. Note that we cannot rely on events emitted
     /// here to be processed before the window closes.

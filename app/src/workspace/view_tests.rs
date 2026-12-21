@@ -312,6 +312,7 @@ fn test_team_navigation_mode() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn test_open_new_window_for_team_reuses_existing_team_window() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
 
@@ -344,6 +345,7 @@ fn test_open_new_window_for_team_reuses_existing_team_window() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn test_open_new_window_for_team_creates_window_when_team_has_none() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
 
@@ -393,6 +395,7 @@ fn pane_group_ids(workspace: &ViewHandle<Workspace>, app: &App) -> Vec<EntityId>
 #[cfg(target_family = "wasm")]
 #[test]
 fn test_open_new_window_for_team_rebinds_current_window_without_creating() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -449,6 +452,7 @@ fn test_open_new_window_for_team_rebinds_current_window_without_creating() {
 #[cfg(target_family = "wasm")]
 #[test]
 fn test_open_new_window_for_team_same_team_is_noop() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1350,6 +1354,7 @@ fn mock_workspace_with_shared_session(app: &mut App) -> ViewHandle<Workspace> {
 
 // Creates a workspace as a viewer of a shared session.
 pub(crate) fn mock_workspace_viewing_shared_session(app: &mut App) -> ViewHandle<Workspace> {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     // Create the workspace as a session-sharing sharer.
     let global_resource_handles = GlobalResourceHandles::mock(app);
 
@@ -1493,6 +1498,7 @@ fn reopen_closed_session_menu_item(
 
 #[test]
 fn test_reward_modal_no_overlap() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
 
@@ -1513,6 +1519,7 @@ fn test_reward_modal_no_overlap() {
 
 #[test]
 fn test_reward_modal_shows_for_received_referral() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
 
@@ -2083,6 +2090,7 @@ fn setup_session_sharing_test(workspace: &ViewHandle<Workspace>, app: &mut App) 
 
 #[test]
 fn test_close_tab_confirmation_dialog() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -2261,6 +2269,7 @@ fn test_close_last_vertical_tab_activates_tab_above() {
 
 #[test]
 fn test_close_pane_confirmation_dialog() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -2316,6 +2325,7 @@ fn test_close_pane_confirmation_dialog() {
 
 #[test]
 fn test_reopen_closed_shared_tab() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -2344,6 +2354,7 @@ fn test_reopen_closed_shared_tab() {
 
 #[test]
 fn test_close_other_tabs_confirmation_dialog() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -2541,6 +2552,7 @@ fn test_selecting_rename_from_tab_group_context_menu_preserves_editor_focus() {
 
 #[test]
 fn test_close_tabs_right_confirmation_dialog() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -2583,6 +2595,7 @@ fn test_close_tabs_right_confirmation_dialog() {
 
 #[test]
 fn test_confirmation_dialog_dont_show_again() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -2640,6 +2653,7 @@ fn test_confirmation_dialog_dont_show_again() {
 
 #[test]
 fn test_close_last_tab_skip_confirmation() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
 
     App::test((), |mut app| async move {
@@ -2668,6 +2682,7 @@ fn test_close_last_tab_skip_confirmation() {
 
 #[test]
 fn test_notebook_pane_tracking() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
 
@@ -2833,6 +2848,7 @@ fn test_terminal_model_isnt_leaked() {
 
 #[test]
 fn test_open_or_toggle_warp_drive() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
 
@@ -2900,6 +2916,7 @@ fn test_open_or_toggle_warp_drive() {
 
 #[test]
 fn test_stop_sharing_session() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     use crate::terminal::shared_session::manager::Manager;
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
 
@@ -2937,6 +2954,7 @@ fn test_stop_sharing_session() {
 
 #[test]
 fn test_stop_sharing_all_sessions_in_tab() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     use crate::terminal::shared_session::manager::Manager;
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
 
@@ -3014,6 +3032,7 @@ fn test_stop_sharing_all_sessions_in_tab() {
 
 #[test]
 fn test_tab_context_menu_share_session_items() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
 
     App::test((), |mut app| async move {
@@ -3115,6 +3134,7 @@ fn test_view_only_session() {
 // This tests the end-to-end behavior to correctly switch focus among panels.
 // (The only panels that can be focused currently are WD, workspace, & the agent panel.)
 fn test_switch_focus_panels() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
@@ -3148,7 +3168,8 @@ fn test_switch_focus_panels() {
         });
         workspace.update(&mut app, |view, ctx| {
             assert!(
-                view.ai_assistant_panel.is_self_or_child_focused(ctx),
+                view.visible_ai_assistant_panel()
+                    .is_some_and(|panel| panel.is_self_or_child_focused(ctx)),
                 "Expected AI panel to be focused"
             );
         });
@@ -3171,7 +3192,8 @@ fn test_switch_focus_panels() {
         });
         workspace.update(&mut app, |view, ctx| {
             assert!(
-                view.ai_assistant_panel.is_self_or_child_focused(ctx),
+                view.visible_ai_assistant_panel()
+                    .is_some_and(|panel| panel.is_self_or_child_focused(ctx)),
                 "Expected AI panel to be focused"
             );
         });
@@ -4404,6 +4426,7 @@ fn test_standard_tab_context_menu_shows_hover_only_tab_bar() {
 
 #[test]
 fn test_open_cloud_agent_setup_guide_action_opens_management_view_and_is_idempotent() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _agent_management_guard = FeatureFlag::AgentManagementView.override_enabled(true);
 
     App::test((), |mut app| async move {
@@ -5256,6 +5279,7 @@ mod simplified_wasm_tab_bar {
     use crate::server::ids::ServerId;
 
     fn mock_workspace_from_cloud_conversation(app: &mut App) -> ViewHandle<Workspace> {
+        let _channel = crate::workspace::hosted_workspace_fixture();
         let global_resource_handles = GlobalResourceHandles::mock(app);
         let (_, workspace) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
             Workspace::new(
@@ -5560,6 +5584,149 @@ fn test_tab_group_rename_blur_does_not_commit_unfinished_name() {
                 workspace.tab_groups[&group_id].name, None,
                 "a rename interrupted by the terminal stealing focus must not be committed"
             );
+        });
+    });
+}
+
+#[test]
+fn ownterm_oss_workspace_ignores_hosted_actions_and_stale_drive_layouts() {
+    let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        let initial_windows = app.window_ids().len();
+        app.update(|ctx| ctx.set_before_open_url(|_, _| panic!("unexpected commercial URL")));
+        workspace.update(&mut app, |workspace, ctx| {
+            let initial_tabs = workspace.tab_count();
+            for action in [
+                WorkspaceAction::Panic,
+                WorkspaceAction::Crash,
+                WorkspaceAction::ShowUpgrade,
+                WorkspaceAction::CreateTeamWorkflow,
+                WorkspaceAction::OpenWarpDrive,
+                WorkspaceAction::ShowSettingsPage(SettingsSection::BillingAndUsage),
+                WorkspaceAction::OpenNewWindowForTeam {
+                    team_uid: 123.into(),
+                },
+                WorkspaceAction::OpenCloudAgentSetupGuide,
+                WorkspaceAction::OpenShareSessionModal(0),
+                WorkspaceAction::AddAmbientAgentTab,
+            ] {
+                workspace.handle_action(&action, ctx);
+            }
+            workspace.open_or_toggle_warp_drive(false, true, ctx);
+            workspace.left_panel_view.update(ctx, |panel, ctx| {
+                assert!(panel.warp_drive_view().is_none());
+                panel.restore_active_view_from_snapshot(ToolPanelView::WarpDrive, ctx);
+                panel.handle_action(&LeftPanelAction::WarpDrive, ctx);
+                assert_ne!(panel.active_view(), ToolPanelView::WarpDrive);
+            });
+            assert_eq!(workspace.tab_count(), initial_tabs);
+            assert!(!workspace.current_workspace_state.is_warp_drive_open);
+            assert!(
+                !workspace
+                    .current_workspace_state
+                    .is_agent_management_view_open
+            );
+            let items = workspace.tabs[0].menu_items(
+                0,
+                initial_tabs,
+                &workspace.tab_groups,
+                false,
+                true,
+                true,
+                ctx,
+            );
+            assert!(!items.iter().any(|item| {
+                item.is_approximately_same_item_as(
+                    &MenuItemFields::new("Share session").into_item(),
+                )
+            }));
+        });
+        assert_eq!(app.window_ids().len(), initial_windows);
+    });
+}
+
+#[test]
+fn ownterm_oss_workspace_skips_legacy_assistant_even_on_restore() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |view, ctx| {
+            assert!(view.ai_assistant_panel.is_none());
+            assert!(!view.should_show_ai_assistant_warm_welcome);
+            view.handle_action(&WorkspaceAction::ToggleAIAssistant, ctx);
+            view.toggle_ai_assistant_panel(ctx);
+            assert!(!view.current_workspace_state.is_ai_assistant_panel_open);
+            let mut stale = view.current_workspace_state;
+            stale.is_ai_assistant_panel_open = true;
+            view.previous_workspace_state = Some(stale);
+            view.restore_previous_workspace_state(ctx);
+            assert!(!view.current_workspace_state.is_ai_assistant_panel_open);
+            assert!(view.visible_ai_assistant_panel().is_none());
+        });
+        workspace.update(&mut app, |view, ctx| {
+            assert!(view.active_tab_pane_group().is_self_or_child_focused(ctx));
+            assert!(view.ai_assistant_panel.is_none());
+        });
+    });
+}
+
+#[test]
+fn ownterm_oss_workspace_skips_sleep_modal_and_late_handoff_callbacks() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |view, ctx| {
+            assert!(view.auto_handoff_sleep_modal.is_none());
+            assert!(view.hosted_modals.is_none());
+            let tab_count = view.tabs.len();
+            view.open_tab_and_focus_oz_launch_modal(ctx);
+            view.open_prompt_suggestions_unavailable_modal(ctx);
+            view.show_reward_modal(RewardKind::ReceivedReferralTheme, ctx);
+            assert_eq!(view.tabs.len(), tab_count);
+            assert!(!view.current_workspace_state.is_reward_modal_open);
+            assert!(
+                !view
+                    .current_workspace_state
+                    .is_prompt_suggestions_unavailable_modal_open
+            );
+            let enabled = *AISettings::as_ref(ctx).auto_handoff_on_sleep_enabled;
+            let shown = *AISettings::as_ref(ctx).did_show_auto_handoff_sleep_modal;
+            #[cfg(debug_assertions)]
+            for action in [
+                WorkspaceAction::OpenAutoHandoffSleepModal,
+                WorkspaceAction::ResetAutoHandoffSleepModalState,
+                WorkspaceAction::TriggerAutoHandoffToCloud,
+            ] {
+                view.handle_action(&action, ctx);
+            }
+            view.handle_auto_handoff_sleep_modal_event(&AutoHandoffSleepModalEvent::Enable, ctx);
+            view.handle_auto_handoff_sleep_modal_event(&AutoHandoffSleepModalEvent::Dismiss, ctx);
+            assert_eq!(
+                *AISettings::as_ref(ctx).auto_handoff_on_sleep_enabled,
+                enabled
+            );
+            assert_eq!(
+                *AISettings::as_ref(ctx).did_show_auto_handoff_sleep_modal,
+                shown
+            );
+            assert!(!OneTimeModalModel::as_ref(ctx).is_auto_handoff_sleep_modal_open());
+
+            #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+            {
+                assert!(!ctx.has_singleton_model::<AutoCloudHandoffController>());
+                let intent = LocalToCloudHandoffIntent::Automatic {
+                    trigger: AutoCloudHandoffTrigger::MacOsSleep,
+                    conversation_id: AIConversationId::new(),
+                };
+                Workspace::record_automatic_handoff_failed(intent, ctx);
+                Workspace::record_automatic_handoff_succeeded(intent, ctx);
+            }
+        });
+        workspace.update(&mut app, |view, ctx| {
+            assert!(view.auto_handoff_sleep_modal.is_none());
+            assert!(view.active_tab_pane_group().is_self_or_child_focused(ctx));
         });
     });
 }

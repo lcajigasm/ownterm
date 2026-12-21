@@ -505,6 +505,9 @@ impl super::TerminalView {
         match link {
             #[cfg(feature = "local_fs")]
             GridHighlightedLink::File(link) => {
+                if !self.grid_origin_is_local(&self.model.lock(), link, ctx) {
+                    return;
+                }
                 let link = link.get_inner();
                 if let Some(path) = link.absolute_path() {
                     self.open_file_path(path.clone(), link.line_and_column_num, ctx);
@@ -515,10 +518,10 @@ impl super::TerminalView {
                     .model
                     .lock()
                     .link_at_range(url, RespectObfuscatedSecrets::No);
-                ctx.open_url(&uri);
+                self.open_grid_uri(&uri, url, ctx);
             }
-            GridHighlightedLink::Hyperlink { uri, .. } => {
-                self.open_hyperlink_uri(uri, ctx);
+            GridHighlightedLink::Hyperlink { link, uri } => {
+                self.open_grid_uri(uri, link, ctx);
             }
         };
     }
@@ -569,6 +572,10 @@ impl super::TerminalView {
         from_editor: TerminalEditor,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !self.grid_origin_is_local(&self.model.lock(), &position, ctx) {
+            return;
+        }
+
         // For AltScreen we scan for relative path with the current working directory.
         // For BlockList we scan for relative path with the pwd of the hovered block.
         let pwd_to_scan_for = match position {
@@ -578,7 +585,6 @@ impl super::TerminalView {
                 .lock()
                 .block_list()
                 .block_at(inner.block_index)
-                .filter(|block| !self.is_block_considered_remote(block.session_id(), None, ctx)) // Don't scan for file links if the block is on remote sessions
                 .and_then(|block| block.pwd().map(String::from)),
         };
 
@@ -789,6 +795,11 @@ impl super::TerminalView {
         }
 
         if let Some(new_link) = link_result {
+            if let GridHighlightedLink::File(link) = &new_link
+                && !self.grid_origin_is_local(&model, link, ctx)
+            {
+                return;
+            }
             self.highlighted_link.set(new_link, &mut model);
             ctx.set_cursor_shape(Cursor::PointingHand);
             ctx.notify();

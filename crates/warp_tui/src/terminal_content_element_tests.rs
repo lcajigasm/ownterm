@@ -6,9 +6,7 @@ use warp::terminal::model::ansi::{self, Handler};
 use warp::terminal::model::session::SessionInfo;
 use warp::terminal::shell::ShellType;
 use warp::tui_export::{TermMode, TerminalModel};
-use warp_terminal::model::escape_sequences::{
-    BRACKETED_PASTE_END, BRACKETED_PASTE_START, ModeProvider,
-};
+use warp_terminal::model::escape_sequences::ModeProvider;
 use warpui::{EntityId, EntityIdMap};
 use warpui_core::elements::tui::{
     TuiConstraint, TuiElement, TuiEvent, TuiEventContext, TuiLayoutContext, TuiPaintContext,
@@ -22,7 +20,7 @@ use warpui_core::{App, AppContext};
 
 use super::{
     ForwardedPtyInput, MouseReportPolicy, TuiTerminalContentElement, forwarded_pty_input_for_event,
-    mouse_event_to_pty_bytes, normalize_paste_text, paste_bytes_from_normalized,
+    mouse_event_to_pty_bytes,
 };
 
 /// Builds retained screen bounds anchored at `(x, y)`.
@@ -199,13 +197,6 @@ fn forwarded_input_preserves_bytes_and_reports_only_echoable_text() {
             key_down("é", "é", false),
             "é".as_bytes().to_vec(),
             Some("é"),
-        ),
-        (
-            TuiEvent::Paste {
-                text: "first\nsecond\r\nthird".to_owned(),
-            },
-            b"first\rsecond\rthird".to_vec(),
-            Some("first\rsecond\rthird"),
         ),
     ];
 
@@ -457,24 +448,6 @@ fn composing_key_event_is_not_forwarded() {
 }
 
 #[test]
-fn paste_normalizes_newlines_and_optionally_adds_bracket_markers() {
-    let normalized = normalize_paste_text("first\nsecond\r\nthird\r");
-    assert_eq!(
-        paste_bytes_from_normalized(&normalized, false),
-        b"first\rsecond\rthird\r"
-    );
-
-    let normalized = normalize_paste_text("first\nsecond");
-    let bytes = paste_bytes_from_normalized(&normalized, true);
-    assert!(bytes.starts_with(BRACKETED_PASTE_START));
-    assert!(bytes.ends_with(BRACKETED_PASTE_END));
-    assert_eq!(
-        &bytes[BRACKETED_PASTE_START.len()..bytes.len() - BRACKETED_PASTE_END.len()],
-        b"first\rsecond"
-    );
-}
-
-#[test]
 fn dropped_receiver_does_not_panic() {
     App::test((), |app| async move {
         app.read(|app| {
@@ -496,4 +469,37 @@ fn dropped_receiver_does_not_panic() {
             element.after_layout(&mut layout_ctx, app);
         });
     });
+}
+
+#[cfg(not(windows))]
+#[test]
+fn key_phases_forward_only_negotiated_reports_to_pty() {
+    let _guard = warp_core::features::FeatureFlag::KittyKeyboardProtocol.override_enabled(true);
+    let mut model = TerminalModel::mock(None, None);
+    model.simulate_long_running_block("nvim --clean", "");
+    let mut repeat = key_down("a", "a", false);
+    let TuiEvent::KeyDown {
+        keystroke, details, ..
+    } = &mut repeat
+    else {
+        unreachable!();
+    };
+    details.is_repeat = true;
+    let release = TuiEvent::KeyUp {
+        keystroke: keystroke.clone(),
+        details: KeyEventDetails::default(),
+    };
+
+    let legacy = forwarded_pty_input_for_event(&repeat, &mut model).unwrap();
+    assert_eq!(legacy.bytes, b"a");
+    assert_eq!(legacy.possible_typeahead.as_deref(), Some("a"));
+    assert!(forwarded_pty_input_for_event(&release, &mut model).is_none());
+    model.process_bytes("\x1b[>10u");
+    for (event, expected) in [(&repeat, b"\x1b[97;1:2u"), (&release, b"\x1b[97;1:3u")] {
+        let input = forwarded_pty_input_for_event(event, &mut model).unwrap();
+        assert_eq!(input.bytes.as_slice(), expected);
+        assert!(input.possible_typeahead.is_none());
+    }
+    model.process_bytes("\x1b[<u");
+    assert!(forwarded_pty_input_for_event(&release, &mut model).is_none());
 }

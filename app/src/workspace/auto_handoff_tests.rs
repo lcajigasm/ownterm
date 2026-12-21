@@ -1,4 +1,25 @@
-use super::{AutoCloudHandoffEligibility, AutoCloudHandoffSkipReason};
+use super::{
+    AutoCloudHandoffController, AutoCloudHandoffEligibility, AutoCloudHandoffSkipReason,
+    AutoCloudHandoffTrigger, Channel, init_for_channel, trigger_auto_handoff_to_cloud,
+};
+use crate::ASSETS;
+use warpui::App;
+
+#[test]
+fn ownterm_oss_never_registers_cloud_handoff_or_requires_system_stats() {
+    App::test(ASSETS, |mut app| async move {
+        app.update(|ctx| {
+            init_for_channel(Channel::Oss, ctx);
+            for trigger in [
+                AutoCloudHandoffTrigger::Uri,
+                AutoCloudHandoffTrigger::MacOsSleep,
+            ] {
+                trigger_auto_handoff_to_cloud(trigger, ctx);
+                assert!(!ctx.has_singleton_model::<AutoCloudHandoffController>());
+            }
+        });
+    });
+}
 
 fn eligibility() -> AutoCloudHandoffEligibility {
     AutoCloudHandoffEligibility {

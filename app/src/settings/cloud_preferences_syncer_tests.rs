@@ -34,6 +34,24 @@ use crate::settings::cloud_preferences::{
 };
 use crate::test_util::assert_eventually;
 
+#[test]
+fn oss_local_preferences_need_no_cloud_models_or_debounce_stream() {
+    App::test(ASSETS, |mut app| async move {
+        app.update(|ctx| {
+            let handle = ctx.add_singleton_model(|ctx| {
+                CloudPreferencesSyncer::new(false, Default::default(), false, ctx)
+            });
+            let syncer = handle.as_ref(ctx);
+            assert!(syncer.has_completed_initial_load());
+            assert!(syncer.update_tx.is_none());
+            assert!(syncer.dirty_local_prefs.is_empty());
+            handle.update(ctx, |syncer, ctx| {
+                syncer.sync(ForceCloudToMatchLocal::Yes, ctx);
+            });
+        });
+    });
+}
+
 define_settings_group!(TestSettings, settings: [
     all_platforms_cloud_setting: AllPlatforms {
         type: bool,
@@ -746,7 +764,10 @@ fn test_sync_cloud_pref_to_local_on_initial_load_or_collab_update() {
         enable_settings_sync(&mut app);
 
         app.add_singleton_model(|ctx| {
-            let syncer = CloudPreferencesSyncer::new(false, std::path::PathBuf::new(), true, ctx);
+            let syncer = CloudPreferencesSyncer::new_for_test(
+                ctx,
+                Arc::new(TestClientIdProvider::new(all_client_ids)),
+            );
             // This should sync the cloud preferences at this point
             syncer.sync(ForceCloudToMatchLocal::No, ctx);
             syncer
@@ -976,7 +997,10 @@ fn test_sync_local_pref_to_cloud_doesnt_update_equal_pref() {
 
         enable_settings_sync(&mut app);
         app.add_singleton_model(|ctx| {
-            let syncer = CloudPreferencesSyncer::new(false, std::path::PathBuf::new(), true, ctx);
+            let syncer = CloudPreferencesSyncer::new_for_test(
+                ctx,
+                Arc::new(TestClientIdProvider::new(all_client_ids)),
+            );
             // This should sync the cloud preferences at this point
             syncer.sync(ForceCloudToMatchLocal::No, ctx);
             syncer
@@ -1057,7 +1081,10 @@ fn test_cloud_preferences_setting_enabling_setting_syncs_prefs() {
         // Now enable settings sync
         enable_settings_sync(&mut app);
         app.add_singleton_model(|ctx| {
-            let syncer = CloudPreferencesSyncer::new(false, std::path::PathBuf::new(), true, ctx);
+            let syncer = CloudPreferencesSyncer::new_for_test(
+                ctx,
+                Arc::new(TestClientIdProvider::new(all_client_ids)),
+            );
             // This should sync the cloud preferences at this point
             syncer.sync(ForceCloudToMatchLocal::No, ctx);
             syncer
@@ -1136,7 +1163,10 @@ fn test_cloud_pref_not_synced_when_current_value_not_syncable() {
 
         // Add the syncer and trigger sync
         app.add_singleton_model(|ctx| {
-            let syncer = CloudPreferencesSyncer::new(false, std::path::PathBuf::new(), true, ctx);
+            let syncer = CloudPreferencesSyncer::new_for_test(
+                ctx,
+                Arc::new(TestClientIdProvider::new(all_client_ids)),
+            );
             // This should sync the cloud preferences at this point
             syncer.sync(ForceCloudToMatchLocal::No, ctx);
             syncer

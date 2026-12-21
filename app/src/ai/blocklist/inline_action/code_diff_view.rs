@@ -112,7 +112,7 @@ use crate::{TelemetryEvent, cmd_or_ctrl_shift, send_telemetry_from_ctx};
 const REQUESTED_EDIT_CANCEL_LABEL: &str = "Cancel";
 const REQUESTED_EDIT_REFINE_LABEL: &str = "Refine";
 const REQUESTED_EDIT_ACCEPT_LABEL: &str = "Accept";
-const REQUESTED_EDIT_ACCEPT_AND_AUTOEXECUTE_LABEL: &str = "Auto-approve";
+const REQUESTED_EDIT_ACCEPT_AND_AUTOEXECUTE_LABEL: &str = "Auto-approve this conversation";
 const REQUESTED_EDIT_EDIT_LABEL: &str = "Edit";
 const REQUESTED_EDIT_MINIMIZE_LABEL: &str = "Done";
 const SUGGESTED_EDIT_ACCEPT_LABEL: &str = "Accept";

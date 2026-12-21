@@ -11,8 +11,8 @@
 //! hidden ranges — flows model → render state → [`TuiEditorElement`]. The
 //! view renders per-file chrome: a clickable header row
 //! (`✓ Updated name +a −r ▾`) over a read-only, gutter-ed, diff-styled core
-//! element. It never walks diff hunks, computes hidden ranges, or builds
-//! rows. Multi-file edits nest the per-file sections, indented, under one
+//! element. Pending approvals use the resolved replacements directly because
+//! removed lines arrive asynchronously. Multi-file edits nest under one
 //! collapsible summary header (`✓ Edited 3 files +a −r ▾`); single-file edits
 //! render the file section alone. Blocked edits use the in-progress `Editing`
 //! verb while awaiting approval. Failed and cancelled actions fall back to a
@@ -125,6 +125,7 @@ struct FileSection {
     /// Whether the diff has been computed and expanded (ghost rows pushed);
     /// the body and header counts render only once this is set.
     diff_ready: bool,
+    review: Vec<String>,
 }
 
 impl FileSection {
@@ -293,6 +294,7 @@ impl TuiFileEditsView {
                 event,
                 BlocklistAIActionEvent::ActionBlockedOnUserConfirmation(_)
             ) {
+                me.prepare_review(ctx);
                 me.expand_all_sections();
                 ctx.notify();
             } else if matches!(
@@ -300,6 +302,9 @@ impl TuiFileEditsView {
                 BlocklistAIActionEvent::ExecutingAction(_)
                     | BlocklistAIActionEvent::FinishedAction { .. }
             ) {
+                for section in &mut me.sections {
+                    section.review = Vec::new();
+                }
                 me.collapse_all_sections();
                 ctx.notify();
             }
@@ -397,6 +402,7 @@ impl TuiFileEditsView {
                 verb,
                 name,
                 diff_ready: false,
+                review: Vec::new(),
             });
         }
         let is_blocked = self
@@ -405,12 +411,23 @@ impl TuiFileEditsView {
             .get_action_status(&self.action_id)
             .is_some_and(|status| status.is_blocked());
         if is_blocked {
+            self.prepare_review(ctx);
             self.expand_all_sections();
         } else {
             self.collapse_all_sections();
         }
         ctx.emit(TuiFileEditsViewEvent::LayoutChanged);
         ctx.notify();
+    }
+
+    fn prepare_review(&mut self, app: &AppContext) {
+        for (section, diff) in self
+            .sections
+            .iter_mut()
+            .zip(self.storage.as_ref(app).diffs())
+        {
+            section.review = approval_lines(diff);
+        }
     }
 
     fn section_keys(&self) -> Vec<SectionKey> {
@@ -561,7 +578,12 @@ impl TuiFileEditsView {
         for (index, section) in self.sections.iter().enumerate() {
             let line_stats = section.line_stats(app);
             // Zero-change (and not-yet-computed) diffs have no body to toggle.
-            let has_body = line_stats.is_some_and(|stats| stats != (0, 0));
+            let reviewing = state == ToolCallDisplayState::Blocked;
+            let has_body = if reviewing {
+                !section.review.is_empty()
+            } else {
+                line_stats.is_some_and(|stats| stats != (0, 0))
+            };
             let label = file_edit_header_label(state, section.verb, &section.name);
             let file_section = self.render_section(
                 SectionKey::File(index),
@@ -569,7 +591,21 @@ impl TuiFileEditsView {
                 line_stats,
                 builder,
                 app,
-                has_body.then_some(|| self.render_body(section, builder, app)),
+                has_body.then_some(|| {
+                    if reviewing {
+                        TuiText::from_spans(section.review.iter().map(|line| {
+                            let style = match line.as_bytes().first() {
+                                Some(b'-') => builder.diff_removed_style(),
+                                Some(b'+') => builder.diff_added_style(),
+                                _ => builder.muted_text_style(),
+                            };
+                            (line.clone(), style)
+                        }))
+                        .finish()
+                    } else {
+                        self.render_body(section, builder, app)
+                    }
+                }),
             );
             // Blank row between files; the block composer pads after the last.
             let padding_bottom = if index == last_index { 0 } else { 1 };
@@ -632,10 +668,14 @@ fn file_edit_header_label(
     completed_verb: &str,
     subject: &str,
 ) -> String {
-    let verb = if state == ToolCallDisplayState::Blocked {
-        "Editing"
-    } else {
-        completed_verb
+    let verb = match state {
+        ToolCallDisplayState::Succeeded => completed_verb,
+        ToolCallDisplayState::Cancelled => "Cancelled edits to",
+        ToolCallDisplayState::Failed => "Failed to edit",
+        ToolCallDisplayState::Constructing
+        | ToolCallDisplayState::Pending
+        | ToolCallDisplayState::Running
+        | ToolCallDisplayState::Blocked => "Editing",
     };
     format!("{verb} {subject}")
 }
@@ -679,6 +719,44 @@ fn file_edit_header_spans(
         state.label_style(builder)
     };
     (spans, chevron_style)
+}
+
+fn approval_lines(diff: &FileDiff) -> Vec<String> {
+    let source = &diff.base.content;
+    let lines: Vec<_> = source.split_inclusive('\n').collect();
+    let mut review = Vec::new();
+    for delta in deltas_for(&diff.diff_type) {
+        let start = delta.replacement_line_range.start.saturating_sub(1);
+        let end = delta.replacement_line_range.end.saturating_sub(1);
+        let Some(removed) = lines.get(start..end) else {
+            return vec!["Invalid replacement range".into()];
+        };
+        let insertion = if matches!(diff.diff_type, DiffType::Create { .. }) {
+            delta.insertion
+        } else {
+            super::tui_diff_storage::normalized_insertion(delta.insertion, source)
+        };
+        review.push(format!("@@ line {} @@\n", start + 1));
+        review.extend(removed.iter().map(|line| format!("- {line:?}\n")));
+        review.extend(
+            insertion
+                .split_inclusive('\n')
+                .map(|line| format!("+ {line:?}\n")),
+        );
+    }
+    review
+}
+
+fn permission_path(diff: &FileDiff) -> String {
+    let path = &diff.base.file_path;
+    match &diff.diff_type {
+        DiffType::Create { .. } => format!("Create {path:?}"),
+        DiffType::Delete { .. } => format!("Delete {path:?}"),
+        DiffType::Update {
+            rename: Some(to), ..
+        } => format!("Edit {path:?} → {to:?}"),
+        DiffType::Update { rename: None, .. } => format!("Edit {path:?}"),
+    }
 }
 
 /// The header verb and display name for a diff: file names only (no
@@ -788,6 +866,22 @@ impl TuiView for TuiFileEditsView {
         .truncate()
         .finish();
 
+        let paths = self
+            .storage
+            .as_ref(app)
+            .diffs()
+            .iter()
+            .map(permission_path)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let content = TuiFlex::column()
+            .child(
+                TuiText::new(paths)
+                    .with_style(builder.primary_text_style())
+                    .finish(),
+            )
+            .child(content)
+            .finish();
         render_permission_card(
             &self.permission_prompt,
             "Is it OK if I make these file edits?",
@@ -802,7 +896,12 @@ impl TuiFileEditsView {
     fn render_diff_content(&self, app: &AppContext) -> Box<dyn TuiElement> {
         let builder = TuiUiBuilder::from_app(app);
 
-        if self.sections.is_empty() {
+        if self.sections.is_empty()
+            || matches!(
+                self.display_state(app),
+                ToolCallDisplayState::Cancelled | ToolCallDisplayState::Failed
+            )
+        {
             let label = self.fallback_label(app);
             return TuiContainer::new(
                 TuiText::from_spans(styled_tool_call_label_spans(&label, &builder)).finish(),

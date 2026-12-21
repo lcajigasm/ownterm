@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::Result;
 use warp::tui_export::{ServerId, TeamUpdateManager, UserWorkspaces};
 use warp::{TuiLoginModel, TuiLoginPhase};
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::user_preferences::GetUserPreferences as _;
 use warpui::SingletonEntity as _;
 use warpui_core::elements::MouseStateHandle;
@@ -143,6 +144,9 @@ impl RootTuiView {
     /// Returns to the authentication gate after the current user logs out.
     pub(crate) fn show_auth(&mut self, ctx: &mut ViewContext<Self>) {
         self.reset_login_copy_state();
+        if ChannelState::channel() == Channel::Oss {
+            return;
+        }
         self.state = RootTuiState::Auth;
         ctx.focus_self();
         ctx.notify();
@@ -168,6 +172,11 @@ impl RootTuiView {
         ctx: &mut ViewContext<Self>,
         copy: impl FnOnce(&str) -> Result<()>,
     ) {
+        if ChannelState::channel() == Channel::Oss {
+            self.reset_login_copy_state();
+            ctx.notify();
+            return;
+        }
         if !self.copy_login_url_when_available {
             ctx.notify();
             return;
@@ -265,6 +274,7 @@ impl TuiView for RootTuiView {
     }
     fn render(&self, ctx: &AppContext) -> Box<dyn TuiElement> {
         match self.state {
+            RootTuiState::Auth if ChannelState::channel() == Channel::Oss => terminal_starting(),
             RootTuiState::Auth => match TuiLoginModel::as_ref(ctx).phase() {
                 TuiLoginPhase::SignedOutWelcome => signed_out_welcome(
                     self.auth_animation_clock,
@@ -373,9 +383,16 @@ impl TypedActionView for RootTuiView {
     type Action = RootTuiAction;
 
     fn handle_action(&mut self, action: &RootTuiAction, ctx: &mut ViewContext<Self>) {
+        if ChannelState::channel() == Channel::Oss && !matches!(action, RootTuiAction::ExitApp) {
+            self.reset_login_copy_state();
+            ctx.notify();
+            return;
+        }
         match action {
             RootTuiAction::ExitApp => {
-                if matches!(self.state, RootTuiState::Auth) {
+                if ChannelState::channel() != Channel::Oss
+                    && matches!(self.state, RootTuiState::Auth)
+                {
                     TuiLoginModel::record_authentication_abandoned(ctx);
                 }
                 ctx.terminate_app(TerminationMode::ForceTerminate, None);

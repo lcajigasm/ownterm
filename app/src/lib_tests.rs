@@ -136,7 +136,7 @@ fn app_api_key_requires_validation() {
     };
 
     assert!(matches!(
-        app.auth_initialization(),
+        app.auth_initialization(channel::Channel::Stable),
         AuthInitialization::PendingApiKey(api_key) if api_key == "app-api-key"
     ));
 }
@@ -151,7 +151,7 @@ fn tui_api_key_requires_validation() {
     };
 
     assert!(matches!(
-        tui.auth_initialization(),
+        tui.auth_initialization(channel::Channel::Stable),
         AuthInitialization::PendingApiKey(api_key) if api_key == "tui-api-key"
     ));
 }
@@ -170,7 +170,7 @@ fn command_line_api_key_requires_validation() {
     };
 
     assert!(matches!(
-        command_line.auth_initialization(),
+        command_line.auth_initialization(channel::Channel::Stable),
         AuthInitialization::PendingApiKey(api_key) if api_key == "cli-api-key"
     ));
 }
@@ -183,7 +183,7 @@ fn startup_without_api_key_loads_persisted_auth() {
     };
 
     assert!(matches!(
-        app.auth_initialization(),
+        app.auth_initialization(channel::Channel::Stable),
         AuthInitialization::Persisted
     ));
 }
@@ -265,6 +265,49 @@ fn startup_auth_is_non_blocking_only_for_tui() {
 }
 
 #[test]
+fn ownterm_never_loads_hosted_credentials_at_startup() {
+    for api_key in [None, Some("inherited".to_owned())] {
+        let gui = LaunchMode::App {
+            args: Default::default(),
+            api_key: api_key.clone(),
+        };
+        let tui = LaunchMode::Tui {
+            entrypoint: TuiEntryPoint::Interactive {
+                mount: Box::new(|_| {}),
+                api_key,
+            },
+        };
+        for launch in [gui, tui] {
+            assert!(matches!(
+                launch.auth_initialization(channel::Channel::Oss),
+                AuthInitialization::Local
+            ));
+        }
+    }
+    let auth = AuthState::local_session();
+    assert!(!auth.is_logged_in());
+    assert!(auth.user_id().is_none());
+}
+
+#[test]
+fn ownterm_skips_updater_artifacts() {
+    let gui = LaunchMode::App {
+        args: Default::default(),
+        api_key: None,
+    };
+    let tui = LaunchMode::Tui {
+        entrypoint: TuiEntryPoint::Interactive {
+            mount: Box::new(|_| {}),
+            api_key: None,
+        },
+    };
+    assert!(!gui.manages_update_artifacts(channel::Channel::Oss));
+    assert!(!tui.manages_update_artifacts(channel::Channel::Oss));
+    assert!(gui.manages_update_artifacts(channel::Channel::Stable));
+    assert!(!tui.manages_update_artifacts(channel::Channel::Stable));
+}
+
+#[test]
 fn ownterm_app_skips_startup_authentication() {
     let app = LaunchMode::App {
         args: Default::default(),
@@ -325,4 +368,15 @@ fn launch_modes_select_expected_logging_frontend() {
         .log_frontend(),
         LogFrontend::Cli
     );
+}
+
+#[test]
+fn ownterm_keeps_local_outlines_without_hosted_embeddings() {
+    let gui = LaunchMode::App {
+        args: Default::default(),
+        api_key: None,
+    };
+    assert!(gui.supports_indexing());
+    assert!(!gui.supports_hosted_embeddings(channel::Channel::Oss));
+    assert!(gui.supports_hosted_embeddings(channel::Channel::Stable));
 }

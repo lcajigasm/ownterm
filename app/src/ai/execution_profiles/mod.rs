@@ -4,6 +4,7 @@ pub use cloud_object_models::{
     RunAgentsPermission, WriteToPtyPermission,
 };
 use markdown_parser::{FormattedTextFragment, FormattedTextInline};
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warpui::{AppContext, SingletonEntity};
 
@@ -95,15 +96,32 @@ pub fn resolve_cloud_agent_computer_use_state(
     }
 }
 
+fn interactive_profile_defaults() -> AIExecutionProfile {
+    if ChannelState::channel() == Channel::Oss {
+        AIExecutionProfile {
+            read_files: ActionPermission::AlwaysAsk,
+            execute_commands: ActionPermission::AlwaysAsk,
+            apply_code_diffs: ActionPermission::AlwaysAsk,
+            mcp_permissions: ActionPermission::AlwaysAsk,
+            ..Default::default()
+        }
+    } else {
+        AIExecutionProfile::default()
+    }
+}
+
 // Eval builds always use the hard-coded eval profile, so every caller of these helpers is
 // compiled out there (see `AIExecutionProfilesModel::new` and `migrate_settings_profiles`).
 #[cfg(not(feature = "agent_mode_evals"))]
 pub fn create_default_from_legacy_settings(app: &AppContext) -> AIExecutionProfile {
-    create_default_from_legacy_settings_with_profile(AIExecutionProfile::default(), app)
+    create_default_from_legacy_settings_with_profile(interactive_profile_defaults(), app)
 }
 
 #[cfg(not(feature = "agent_mode_evals"))]
 fn create_default_for_tui_from_legacy_settings(app: &AppContext) -> AIExecutionProfile {
+    if ChannelState::channel() == Channel::Oss {
+        return create_default_from_legacy_settings(app);
+    }
     create_default_from_legacy_settings_with_profile(
         AIExecutionProfile::default_profile_for_tui(),
         app,

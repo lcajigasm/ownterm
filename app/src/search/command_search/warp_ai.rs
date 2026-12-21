@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use itertools::Itertools;
 use ordered_float::OrderedFloat;
 use serde_json::json;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::ui::builder;
 use warpui::elements::{ConstrainedBox, Container, Text};
 use warpui::{AppContext, Element, SingletonEntity};
@@ -169,6 +170,9 @@ impl SyncDataSource for WarpAIDataSource {
         query: &Query,
         _app: &AppContext,
     ) -> Result<Vec<QueryResult<Self::Action>>, DataSourceRunErrorWrapper> {
+        if ChannelState::channel() == Channel::Oss {
+            return Ok(vec![]);
+        }
         if query.filters.is_empty() {
             Ok(vec![WarpAISearchItem::Translate.into()])
         } else {
@@ -188,6 +192,9 @@ impl AsyncDataSource for WarpAIDataSource {
         query: &Query,
         _app: &AppContext,
     ) -> BoxFuture<'static, Result<Vec<QueryResult<Self::Action>>, DataSourceRunErrorWrapper>> {
+        if ChannelState::channel() == Channel::Oss {
+            return Box::pin(async { Ok(vec![]) });
+        }
         let query_text = query.text.clone();
         let ai_execution_context = self.ai_execution_context.clone();
         let ai_client = self.ai_client.clone();

@@ -284,10 +284,19 @@ impl TuiShellCommandView {
         ])
         .truncate()
         .finish();
+        let command = self.command_editor.as_ref(app).text(app);
+        let preview = command
+            .chars()
+            .any(|c| !matches!(c, '\'' | '"' | '\\') && c.escape_debug().count() > 1)
+            .then(|| {
+                TuiText::new(format!("Escaped command: {command:?}"))
+                    .with_style(builder.primary_text_style())
+                    .finish()
+            });
         render_permission_card(
             &self.permission_prompt,
             "Is it OK if I run this command and read the output?",
-            None,
+            preview,
             Some(edit_hint),
             app,
         )

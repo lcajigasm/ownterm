@@ -2996,7 +2996,7 @@ impl AgentsWidget {
             ),
             FormattedTextFragment::hyperlink(
                 "Learn more",
-                "https://docs.warp.dev/agents/capabilities/codebase-context",
+                "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#agent-context-and-permissions",
             ),
         ];
         let description = Container::new(
@@ -3074,7 +3074,7 @@ impl AgentsWidget {
                 FormattedTextFragment::plain_text(" or "),
                 FormattedTextFragment::hyperlink(
                     "learn more about MCPs.",
-                    "https://docs.warp.dev/agents/capabilities/mcp",
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#agent-context-and-permissions",
                 ),
             ];
 

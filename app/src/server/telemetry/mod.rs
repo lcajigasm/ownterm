@@ -49,7 +49,7 @@ pub fn clear_event_queue() {
 }
 
 pub struct TelemetryApi {
-    pub(super) client: http_client::Client,
+    pub(super) client: Option<http_client::Client>,
 }
 
 impl Default for TelemetryApi {
@@ -60,6 +60,12 @@ impl Default for TelemetryApi {
 
 impl TelemetryApi {
     pub fn new() -> Self {
+        Self {
+            client: ChannelState::may_transmit_telemetry().then(Self::build_client),
+        }
+    }
+
+    fn build_client() -> http_client::Client {
         cfg_if::cfg_if! {
             if #[cfg(test)] {
                 let client = http_client::Client::new_for_test();
@@ -87,7 +93,7 @@ impl TelemetryApi {
             }
         }
 
-        Self { client }
+        client
     }
 
     // Batches up telemetry events from the global queue and sends a Message to the Rudderstack API.
@@ -95,6 +101,9 @@ impl TelemetryApi {
     pub async fn flush_events(&self, settings_snapshot: PrivacySettingsSnapshot) -> Result<usize> {
         let events = warpui::telemetry::flush_events();
         let event_count = events.len();
+        if self.client.is_none() {
+            return Ok(event_count);
+        }
 
         #[cfg(not(target_family = "wasm"))]
         if FeatureFlag::SendTelemetryToFile.is_enabled() {
@@ -122,7 +131,7 @@ impl TelemetryApi {
         path: &Path,
         settings_snapshot: PrivacySettingsSnapshot,
     ) -> Result<()> {
-        if path.exists() {
+        if self.client.is_some() && path.exists() {
             let file = File::open(path)?;
             let events: Vec<RudderBatchMessage> = serde_json::from_reader(file)?;
             if !events.is_empty() {
@@ -150,6 +159,9 @@ impl TelemetryApi {
         max_event_count: usize,
         settings_snapshot: PrivacySettingsSnapshot,
     ) -> Result<()> {
+        if self.client.is_none() {
+            return Ok(());
+        }
         self.flush_and_persist_events_at_path(
             max_event_count,
             settings_snapshot,
@@ -393,6 +405,9 @@ impl TelemetryApi {
         mut msg: RudderMessage,
         rudder_stack_destination: RudderStackDestination,
     ) -> Result<()> {
+        let Some(client) = &self.client else {
+            return Ok(());
+        };
         msg.attach_context();
 
         let path = match msg {
@@ -405,7 +420,7 @@ impl TelemetryApi {
             RudderMessage::Batch(_) => "/v1/batch",
         };
 
-        self.client
+        client
             .post(&format!("{}{}", rudder_stack_destination.root_url, path))
             .basic_auth(rudder_stack_destination.write_key, Some(""))
             .json(&msg)

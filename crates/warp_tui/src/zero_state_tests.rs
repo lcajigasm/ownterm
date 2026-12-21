@@ -748,3 +748,22 @@ fn zero_state_path_header_wraps_without_losing_content_at_narrow_terminal() {
         });
     });
 }
+
+#[test]
+fn project_trust_guidance_fits_zero_state_column() {
+    App::test((), |mut app| async move {
+        register_tui_session_view_test_singletons(&mut app);
+        let lines = app.read(|ctx| {
+            let builder = TuiUiBuilder::from_app(ctx);
+            render_element_lines(
+                super::render_project_trust(super::TuiFlex::column(), &builder).finish(),
+                ctx,
+                LEFT_COLUMN_COLS,
+                3,
+            )
+        });
+        assert!(lines[0].contains("ownterm-tui rules list"));
+        assert!(lines[1].contains("hooks are not auto-loaded"));
+        assert!(lines[2].contains("/mcp"));
+    });
+}

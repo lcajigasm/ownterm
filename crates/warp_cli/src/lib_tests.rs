@@ -2296,7 +2296,7 @@ fn artifact_upload_accepts_run_id() {
 fn artifact_help_hides_upload_but_keeps_download_visible() {
     warp_core::features::mark_initialized();
 
-    let mut command = Args::clap_command();
+    let mut command = Args::hosted_command();
     command.build();
 
     let artifact = command
@@ -4374,4 +4374,41 @@ fn report_external_reference_missing_reference_type_fails() {
         result.is_err(),
         "missing --reference-type should fail to parse"
     );
+}
+
+#[test]
+fn ownterm_cli_rejects_hosted_actions_and_authentication() {
+    for subcommand in [
+        "login",
+        "logout",
+        "whoami",
+        "agent",
+        "api-key",
+        "environment",
+        "schedule",
+        "team",
+        "share",
+        "runner",
+        "task",
+        "memory",
+        "integration",
+        "artifact",
+        "secret",
+        "federate",
+        "--api-key",
+        "--print-telemetry-events",
+    ] {
+        assert!(OwnTermArgs::try_parse_from(["ownterm", "--debug", subcommand, "test"]).is_err());
+        assert!(OwnTermArgs::try_parse_from(["ownterm", subcommand]).is_err());
+    }
+    let args: Args = OwnTermArgs::try_parse_from(["ownterm", "--debug", "completions", "bash"])
+        .unwrap()
+        .into();
+    assert!(matches!(args.command(), Some(Command::Completions { .. })));
+    assert!(args.global_options().api_key.is_none());
+    let help = OwnTermArgs::command().render_long_help().to_string();
+    assert!(help.contains("ownterm-tui"));
+    for hidden in ["Oz", "Warp", "login", "api-key", "cloud", "WARP_"] {
+        assert!(!help.contains(hidden), "{help}");
+    }
 }

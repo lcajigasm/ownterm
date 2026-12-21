@@ -279,3 +279,33 @@ fn shutdown_ends_ephemeral_reconnect_lifecycle() {
         assert_eq!(error, "Server shut down");
     });
 }
+
+#[test]
+fn ambiguous_mcp_names_do_not_select_an_arbitrary_server() {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    assert_eq!(super::unique_match(std::iter::empty::<Uuid>()), None);
+    assert_eq!(super::unique_match([first].into_iter()), Some(first));
+    assert_eq!(super::unique_match([first, second].into_iter()), None);
+    assert_eq!(super::unique_match([second, first].into_iter()), None);
+}
+
+#[test]
+fn disconnected_server_releases_waiters_and_does_not_respawn_removed_installation() {
+    App::test((), |mut app| async move {
+        let manager = app.add_model(|_| TemplatableMCPServerManager::default());
+        let uuid = Uuid::new_v4();
+        let (stale, abandoned) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        manager.update(&mut app, |m, ctx| {
+            assert!(m.register_reconnect_waiter(uuid, stale));
+            drop(abandoned);
+            m.reconnect_server(uuid, tx, ctx);
+            assert!(m.pending_reconnections.is_empty());
+            assert!(m.spawned_servers.is_empty());
+            assert!(m.active_servers.is_empty());
+        });
+        let error = rx.try_recv().unwrap().unwrap_err();
+        assert_eq!(error, "Installation not found");
+    });
+}

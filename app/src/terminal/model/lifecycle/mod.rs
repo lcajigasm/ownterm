@@ -25,6 +25,8 @@ use super::block::BlockState;
 /// metadata only when this outcome is [`StartCommandOutcome::Accepted`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartCommandOutcome {
+    /// No PTY capacity was available for the complete command.
+    RejectedInputFull,
     /// The active block was started.
     Accepted,
     /// The active block was already submitted, so the repeated start was coalesced.

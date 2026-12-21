@@ -892,6 +892,7 @@ impl TuiElement for TuiEditorElement {
                 }
                 TuiEvent::FocusGained
                 | TuiEvent::FocusLost
+                | TuiEvent::KeyUp { .. }
                 | TuiEvent::ModifierKeyChanged { .. }
                 | TuiEvent::ScrollWheel { .. }
                 | TuiEvent::LeftMouseDown { .. }

@@ -112,6 +112,23 @@ pub enum AIDocumentAction {
     AttachToActiveSession,
 }
 
+impl AIDocumentAction {
+    fn requires_warp_drive(&self) -> bool {
+        match self {
+            Self::CreateWarpDriveNotebook | Self::CopyLink(_) | Self::ShowInWarpDrive => true,
+            Self::Close
+            | Self::SelectVersion(_)
+            | Self::Export
+            | Self::CopyAsMarkdown
+            | Self::OpenVersionMenu
+            | Self::RevertToDocumentVersion
+            | Self::SendUpdatedPlan
+            | Self::CopyPlanId
+            | Self::AttachToActiveSession => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum AIDocumentEvent {
     Pane(PaneEvent),
@@ -603,6 +620,9 @@ impl AIDocumentView {
     }
 
     fn update_header_buttons(&mut self, ctx: &mut ViewContext<Self>) {
+        if !crate::workspace::has_warp_services() {
+            return;
+        }
         let server_id = AIDocumentModel::as_ref(ctx)
             .get_current_document(&self.document_id)
             .and_then(|doc| doc.sync_id)
@@ -638,23 +658,21 @@ impl AIDocumentView {
             .map(|doc| doc.user_edit_status)
             .unwrap_or(AIDocumentUserEditStatus::UpToDate);
 
-        let save_status = AIDocumentModel::as_ref(app).get_document_save_status(&self.document_id);
-
-        let is_streaming = self.is_conversation_streaming(app);
-
-        let sync_element = self.render_sync_element(save_status, app);
-
-        if is_streaming && user_edit_status.is_dirty() {
-            let update_plan_button = self.update_plan_button.clone();
-            Some(
-                Flex::row()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(ChildView::new(&update_plan_button).finish())
-                    .with_child(Container::new(sync_element).with_margin_left(4.).finish())
-                    .finish(),
-            )
+        let sync_element = crate::workspace::has_warp_services().then(|| {
+            let status = AIDocumentModel::as_ref(app).get_document_save_status(&self.document_id);
+            self.render_sync_element(status, app)
+        });
+        if user_edit_status.is_dirty() && self.is_conversation_streaming(app) {
+            let mut row = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(4.)
+                .with_child(ChildView::new(&self.update_plan_button).finish());
+            if let Some(element) = sync_element {
+                row.add_child(element);
+            }
+            Some(row.finish())
         } else {
-            Some(sync_element)
+            sync_element
         }
     }
 
@@ -798,7 +816,9 @@ impl AIDocumentView {
             .with_main_axis_alignment(MainAxisAlignment::End)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_main_axis_size(MainAxisSize::Min);
-        if let Some(sharing) = header_ctx.sharing_controls(app, None, None) {
+        if crate::workspace::has_warp_services()
+            && let Some(sharing) = header_ctx.sharing_controls(app, None, None)
+        {
             right_row.add_child(sharing);
         }
         if let Some(header_buttons) = self.render_header_buttons(app) {
@@ -1131,6 +1151,9 @@ impl TypedActionView for AIDocumentView {
     type Action = AIDocumentAction;
 
     fn handle_action(&mut self, action: &AIDocumentAction, ctx: &mut ViewContext<Self>) {
+        if action.requires_warp_drive() && !crate::workspace::has_warp_services() {
+            return;
+        }
         match action {
             AIDocumentAction::Close => {
                 self.close(ctx);
@@ -1388,3 +1411,7 @@ impl BackingView for AIDocumentView {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ai_document_view_tests.rs"]
+mod tests;

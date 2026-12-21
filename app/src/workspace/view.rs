@@ -160,7 +160,10 @@ use super::util::{
     PaneViewLocator, TabMovement, TerminalSessionFallbackBehavior, WelcomeTipsViewState,
     WorkspaceMouseStates, WorkspaceState, team_switcher_menu_items,
 };
-use super::{ActiveSession, TabBarDropTargetData, TabBarLocation, WorkspaceRegistry, util};
+use super::{
+    ActiveSession, TabBarDropTargetData, TabBarLocation, WorkspaceRegistry, has_warp_services,
+    util, workflow_requires_warp_services,
+};
 use crate::ai::active_agent_views_model::ActiveAgentViewsModel;
 #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
 use crate::ai::agent::CancellationReason;
@@ -985,6 +988,85 @@ struct ModalWithTab<V> {
     /// closes so we can clear the custom tab title.
     tab_pane_group_id: Option<EntityId>,
 }
+
+struct HostedWorkspaceModals {
+    reward_modal: ViewHandle<Modal<RewardView>>,
+    oz_launch_modal: ModalWithTab<LaunchModal<OzLaunchSlide>>,
+    openwarp_launch_modal: ViewHandle<OpenWarpLaunchModal>,
+    orchestration_launch_modal: ViewHandle<OrchestrationLaunchModal>,
+    chatgpt_plan_modal: ViewHandle<ChatGPTPlanModal>,
+    build_plan_migration_modal: ViewHandle<BuildPlanMigrationModal>,
+    cloud_agent_capacity_modal: ViewHandle<CloudAgentCapacityModal>,
+    free_ai_removal_modal: ViewHandle<FreeAiRemovalModal>,
+    prompt_suggestions_unavailable_modal: ViewHandle<FreeAiRemovalModal>,
+}
+
+impl HostedWorkspaceModals {
+    fn new(ctx: &mut ViewContext<Workspace>) -> Self {
+        let oz_launch_view = ctx.add_typed_action_view(LaunchModal::<OzLaunchSlide>::new);
+        ctx.subscribe_to_view(&oz_launch_view, |me, _, event, ctx| {
+            me.handle_oz_launch_modal_event(event, ctx);
+        });
+
+        let openwarp_launch_view = ctx.add_typed_action_view(OpenWarpLaunchModal::new);
+        ctx.subscribe_to_view(&openwarp_launch_view, |me, _, event, ctx| {
+            me.handle_openwarp_launch_modal_event(event, ctx);
+        });
+
+        let orchestration_launch_view = ctx.add_typed_action_view(OrchestrationLaunchModal::new);
+        ctx.subscribe_to_view(&orchestration_launch_view, |me, _, event, ctx| {
+            me.handle_orchestration_launch_modal_event(event, ctx);
+        });
+
+        let chatgpt_plan_view = ctx.add_typed_action_view(ChatGPTPlanModal::new);
+        ctx.subscribe_to_view(&chatgpt_plan_view, |me, _, event, ctx| {
+            me.handle_chatgpt_plan_modal_event(event, ctx);
+        });
+
+        let build_plan_migration_modal = ctx.add_typed_action_view(BuildPlanMigrationModal::new);
+        ctx.subscribe_to_view(&build_plan_migration_modal, |me, _, event, ctx| {
+            me.handle_build_plan_migration_modal_event(event, ctx);
+        });
+
+        let cloud_agent_capacity_modal =
+            ctx.add_typed_action_view(|_| CloudAgentCapacityModal::new());
+        ctx.subscribe_to_view(&cloud_agent_capacity_modal, |me, _, event, ctx| {
+            me.handle_cloud_agent_capacity_modal_event(event, ctx);
+        });
+
+        let free_ai_removal_modal = ctx.add_typed_action_view(|ctx| {
+            FreeAiRemovalModal::new(FreeAiRemovalModalVariant::Notice, ctx)
+        });
+        ctx.subscribe_to_view(&free_ai_removal_modal, |me, _, event, ctx| {
+            me.handle_free_ai_removal_modal_event(event, ctx);
+        });
+
+        let prompt_suggestions_unavailable_modal = ctx.add_typed_action_view(|ctx| {
+            FreeAiRemovalModal::new(FreeAiRemovalModalVariant::PromptSuggestions, ctx)
+        });
+        ctx.subscribe_to_view(
+            &prompt_suggestions_unavailable_modal,
+            |me, _, event, ctx| {
+                me.handle_prompt_suggestions_unavailable_modal_event(event, ctx);
+            },
+        );
+        Self {
+            reward_modal: Workspace::build_reward_modal(ctx),
+            oz_launch_modal: ModalWithTab {
+                view: oz_launch_view,
+                tab_pane_group_id: None,
+            },
+            openwarp_launch_modal: openwarp_launch_view,
+            orchestration_launch_modal: orchestration_launch_view,
+            chatgpt_plan_modal: chatgpt_plan_view,
+            build_plan_migration_modal,
+            cloud_agent_capacity_modal,
+            free_ai_removal_modal,
+            prompt_suggestions_unavailable_modal,
+        }
+    }
+}
+
 /// Context saved when the session config modal triggers `open_tab_config` and
 /// the tab config has params (worktree). The params modal opens asynchronously,
 /// so we store what we need to finish the tab replacement when it completes.
@@ -1096,7 +1178,6 @@ pub struct Workspace {
     theme_chooser_view: ViewHandle<ThemeChooser>,
     previous_theme: Option<ThemeKind>,
     background_image_animation_start_time: Instant,
-    reward_modal: ViewHandle<Modal<RewardView>>,
     reward_modal_pending: Option<RewardKind>,
     pub(crate) current_workspace_state: WorkspaceState,
     previous_workspace_state: Option<WorkspaceState>,
@@ -1126,7 +1207,7 @@ pub struct Workspace {
     reauth_banner_dismissed: bool,
     settings_file_error: Option<crate::settings::SettingsFileError>,
     settings_error_banner_dismissed: bool,
-    ai_assistant_panel: ViewHandle<AIAssistantPanelView>,
+    ai_assistant_panel: Option<ViewHandle<AIAssistantPanelView>>,
     should_show_ai_assistant_warm_welcome: bool,
     ai_assistant_close_warm_welcome_mouse_state_handle: MouseStateHandle,
     auth_override_warning_modal: ViewHandle<AuthOverrideWarningModal>,
@@ -1144,25 +1225,16 @@ pub struct Workspace {
     theme_deletion_modal: ViewHandle<ThemeDeletionModal>,
     suggested_agent_mode_workflow_modal: ViewHandle<SuggestedAgentModeWorkflowModal>,
     suggested_rule_modal: ViewHandle<SuggestedRuleModal>,
-    oz_launch_modal: ModalWithTab<LaunchModal<OzLaunchSlide>>,
-    openwarp_launch_modal: ViewHandle<OpenWarpLaunchModal>,
-    orchestration_launch_modal: ViewHandle<OrchestrationLaunchModal>,
     agent_cli_launch_modal: ViewHandle<AgentCliLaunchModal>,
     feature_intro_modal: ViewHandle<FeatureIntroModal>,
     /// Tab that first received the feature-intro popover. The popover stays
     /// pinned to this tab for the rest of its lifetime so switching tabs does
     /// not re-show it elsewhere.
     feature_intro_tab_pane_group_id: Option<EntityId>,
-    auto_handoff_sleep_modal: ViewHandle<AutoHandoffSleepModal>,
-    chatgpt_plan_modal: ViewHandle<ChatGPTPlanModal>,
+    auto_handoff_sleep_modal: Option<ViewHandle<AutoHandoffSleepModal>>,
     enable_auto_reload_modal: ViewHandle<EnableAutoReloadModal>,
-    build_plan_migration_modal: ViewHandle<BuildPlanMigrationModal>,
     codex_modal: ViewHandle<CodexModal>,
-    cloud_agent_capacity_modal: ViewHandle<CloudAgentCapacityModal>,
-    free_ai_removal_modal: ViewHandle<FreeAiRemovalModal>,
-    /// Second instance of the free-AI-removal modal, opened on demand when a
-    /// Free user activates Prompt Suggestions while out of credits.
-    prompt_suggestions_unavailable_modal: ViewHandle<FreeAiRemovalModal>,
+    hosted_modals: Option<HostedWorkspaceModals>,
     toast_stack: ViewHandle<DismissibleToastStack<WorkspaceAction>>,
     agent_toast_stack: ViewHandle<AgentToastStack>,
     update_toast_stack: ViewHandle<DismissibleToastStack<WorkspaceAction>>,
@@ -2892,6 +2964,23 @@ impl Workspace {
         workspace_setting: NewWorkspaceSource,
         ctx: &mut ViewContext<Self>,
     ) -> Self {
+        let workspace_setting = if !has_warp_services()
+            && matches!(
+                workspace_setting,
+                NewWorkspaceSource::SharedSessionAsViewer { .. }
+                    | NewWorkspaceSource::FromCloudConversationId { .. }
+                    | NewWorkspaceSource::AmbientAgent
+                    | NewWorkspaceSource::TeamSwitched { .. }
+                    | NewWorkspaceSource::NotebookById { .. }
+                    | NewWorkspaceSource::WorkflowById { .. }
+            ) {
+            NewWorkspaceSource::Empty {
+                previous_active_window: None,
+                shell: None,
+            }
+        } else {
+            workspace_setting
+        };
         let GlobalResourceHandles {
             model_event_sender,
             tips_completed,
@@ -2963,16 +3052,17 @@ impl Workspace {
             }
         });
 
-        ctx.subscribe_to_model(&referral_theme_status, |me, _, event, ctx| {
-            me.handle_referral_theme_status_event(event, ctx);
-        });
+        if has_warp_services() {
+            ctx.subscribe_to_model(&referral_theme_status, |me, _, event, ctx| {
+                me.handle_referral_theme_status_event(event, ctx);
+            });
 
-        let referrals_client = ServerApiProvider::as_ref(ctx).get_referrals_client();
-        // On startup, check if the user has earned a referral theme by referring other users
-        referral_theme_status.update(ctx, |model, ctx| {
-            model.query_referral_status(referrals_client, ctx);
-        });
-
+            let referrals_client = ServerApiProvider::as_ref(ctx).get_referrals_client();
+            // On startup, check if the user has earned a referral theme by referring other users
+            referral_theme_status.update(ctx, |model, ctx| {
+                model.query_referral_status(referrals_client, ctx);
+            });
+        }
         let bindings_notifier = KeybindingChangedNotifier::handle(ctx);
         ctx.subscribe_to_model(&bindings_notifier, |me, _, event, ctx| {
             me.handle_keybinding_changed(event, ctx);
@@ -2995,7 +3085,6 @@ impl Workspace {
             me.handle_changelog_event(event, ctx);
         });
 
-        let reward_modal = Self::build_reward_modal(ctx);
         let (welcome_tips_view, welcome_tips_view_state) =
             Self::build_welcome_tips(tips_completed.clone(), ctx);
         let (settings_pane, theme_chooser_view) =
@@ -3009,38 +3098,11 @@ impl Workspace {
             me.handle_enable_auto_reload_modal_event(event, ctx);
         });
 
-        let build_plan_migration_modal = ctx.add_typed_action_view(BuildPlanMigrationModal::new);
-        ctx.subscribe_to_view(&build_plan_migration_modal, |me, _, event, ctx| {
-            me.handle_build_plan_migration_modal_event(event, ctx);
-        });
-
+        let hosted_modals = has_warp_services().then(|| HostedWorkspaceModals::new(ctx));
         let codex_modal = ctx.add_typed_action_view(CodexModal::new);
         ctx.subscribe_to_view(&codex_modal, |me, _, event, ctx| {
             me.handle_codex_modal_event(event, ctx);
         });
-
-        let cloud_agent_capacity_modal =
-            ctx.add_typed_action_view(|_| CloudAgentCapacityModal::new());
-        ctx.subscribe_to_view(&cloud_agent_capacity_modal, |me, _, event, ctx| {
-            me.handle_cloud_agent_capacity_modal_event(event, ctx);
-        });
-
-        let free_ai_removal_modal = ctx.add_typed_action_view(|ctx| {
-            FreeAiRemovalModal::new(FreeAiRemovalModalVariant::Notice, ctx)
-        });
-        ctx.subscribe_to_view(&free_ai_removal_modal, |me, _, event, ctx| {
-            me.handle_free_ai_removal_modal_event(event, ctx);
-        });
-
-        let prompt_suggestions_unavailable_modal = ctx.add_typed_action_view(|ctx| {
-            FreeAiRemovalModal::new(FreeAiRemovalModalVariant::PromptSuggestions, ctx)
-        });
-        ctx.subscribe_to_view(
-            &prompt_suggestions_unavailable_modal,
-            |me, _, event, ctx| {
-                me.handle_prompt_suggestions_unavailable_modal_event(event, ctx);
-            },
-        );
 
         let require_login_modal = Self::build_require_login_modal(ctx);
 
@@ -3057,21 +3119,6 @@ impl Workspace {
 
         let suggested_rule_modal = Self::build_suggested_rule_modal(ctx);
 
-        let oz_launch_view = ctx.add_typed_action_view(LaunchModal::<OzLaunchSlide>::new);
-        ctx.subscribe_to_view(&oz_launch_view, |me, _, event, ctx| {
-            me.handle_oz_launch_modal_event(event, ctx);
-        });
-
-        let openwarp_launch_view = ctx.add_typed_action_view(OpenWarpLaunchModal::new);
-        ctx.subscribe_to_view(&openwarp_launch_view, |me, _, event, ctx| {
-            me.handle_openwarp_launch_modal_event(event, ctx);
-        });
-
-        let orchestration_launch_view = ctx.add_typed_action_view(OrchestrationLaunchModal::new);
-        ctx.subscribe_to_view(&orchestration_launch_view, |me, _, event, ctx| {
-            me.handle_orchestration_launch_modal_event(event, ctx);
-        });
-
         let agent_cli_launch_view = ctx.add_typed_action_view(AgentCliLaunchModal::new);
         ctx.subscribe_to_view(&agent_cli_launch_view, |me, _, event, ctx| {
             me.handle_agent_cli_launch_modal_event(event, ctx);
@@ -3082,14 +3129,12 @@ impl Workspace {
             me.handle_feature_intro_modal_event(event, ctx);
         });
 
-        let auto_handoff_sleep_view = ctx.add_typed_action_view(AutoHandoffSleepModal::new);
-        ctx.subscribe_to_view(&auto_handoff_sleep_view, |me, _, event, ctx| {
-            me.handle_auto_handoff_sleep_modal_event(event, ctx);
-        });
-
-        let chatgpt_plan_view = ctx.add_typed_action_view(ChatGPTPlanModal::new);
-        ctx.subscribe_to_view(&chatgpt_plan_view, |me, _, event, ctx| {
-            me.handle_chatgpt_plan_modal_event(event, ctx);
+        let auto_handoff_sleep_modal = has_warp_services().then(|| {
+            let modal = ctx.add_typed_action_view(AutoHandoffSleepModal::new);
+            ctx.subscribe_to_view(&modal, |me, _, event, ctx| {
+                me.handle_auto_handoff_sleep_modal_event(event, ctx);
+            });
+            modal
         });
 
         let launch_config_save_modal = Self::build_launch_config_save_modal(ctx);
@@ -3200,8 +3245,9 @@ impl Workspace {
             None
         };
 
-        let ai_assistant_panel =
-            Self::build_ai_assistant_panel_view(ctx, server_api.clone(), ai_client.clone());
+        let ai_assistant_panel = has_warp_services().then(|| {
+            Self::build_ai_assistant_panel_view(ctx, server_api.clone(), ai_client.clone())
+        });
 
         ctx.observe(&tips_completed, Workspace::on_tips_model_changed);
 
@@ -3236,7 +3282,8 @@ impl Workspace {
 
         // Show the Warp AI warm welcome iff the user hasn't dismissed it nor interacted with Warp AI before.
         // Also, avoid showing it in integration tests to prevent interaction with other tests.
-        let mut should_show_ai_assistant_warm_welcome: bool = !FeatureFlag::AgentMode.is_enabled()
+        let mut should_show_ai_assistant_warm_welcome: bool = has_warp_services()
+            && !FeatureFlag::AgentMode.is_enabled()
             && AISettings::as_ref(ctx).is_any_ai_enabled(ctx)
             && !matches!(ChannelState::channel(), Channel::Integration)
             && ctx
@@ -3416,8 +3463,10 @@ impl Workspace {
                         me.focus_orchestration_launch_modal(ctx);
                     } else if model_ref.is_agent_cli_launch_modal_open() {
                         me.focus_agent_cli_launch_modal(ctx);
-                    } else if model_ref.is_auto_handoff_sleep_modal_open() {
-                        me.focus_auto_handoff_sleep_modal(ctx);
+                    } else if let Some(modal) = &me.auto_handoff_sleep_modal
+                        && model_ref.is_auto_handoff_sleep_modal_open()
+                    {
+                        ctx.focus(modal);
                     } else if model_ref.is_chatgpt_plan_modal_open() {
                         me.focus_chatgpt_plan_modal(ctx);
                     } else if model_ref.is_free_ai_removal_modal_open() {
@@ -3485,7 +3534,6 @@ impl Workspace {
             background_image_animation_start_time: Instant::now(),
             settings_pane,
             theme_chooser_view,
-            reward_modal,
             reward_modal_pending: None,
             current_workspace_state: Default::default(),
             previous_workspace_state: None,
@@ -3516,7 +3564,6 @@ impl Workspace {
             auth_override_warning_modal,
             suggested_agent_mode_workflow_modal,
             suggested_rule_modal,
-            build_plan_migration_modal,
             require_login_modal,
             workflow_modal,
             theme_creator_modal,
@@ -3563,25 +3610,16 @@ impl Workspace {
             #[cfg(target_family = "wasm")]
             transcript_details_panel,
             tab_fixed_width: None,
-            oz_launch_modal: ModalWithTab {
-                view: oz_launch_view,
-                tab_pane_group_id: None,
-            },
-            openwarp_launch_modal: openwarp_launch_view,
-            orchestration_launch_modal: orchestration_launch_view,
             agent_cli_launch_modal: agent_cli_launch_view,
             feature_intro_modal: feature_intro_view,
             feature_intro_tab_pane_group_id: None,
-            auto_handoff_sleep_modal: auto_handoff_sleep_view,
-            chatgpt_plan_modal: chatgpt_plan_view,
+            auto_handoff_sleep_modal,
             enable_auto_reload_modal,
             agent_management_view,
             notification_mailbox_view,
             notification_toast_stack,
+            hosted_modals,
             codex_modal,
-            cloud_agent_capacity_modal,
-            free_ai_removal_modal,
-            prompt_suggestions_unavailable_modal,
             lightbox_view: None,
             hoa_onboarding_flow: None,
             hoa_vtabs_callout_pinned_position: None,
@@ -4522,6 +4560,9 @@ impl Workspace {
         is_ambient_agent: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let new_pane_group = ctx.add_typed_action_view(|ctx| {
             PaneGroup::new_for_shared_session_viewer(
                 session_id,
@@ -4551,6 +4592,9 @@ impl Workspace {
         server_token: ServerConversationToken,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let history = BlocklistAIHistoryModel::as_ref(ctx);
         let Some(conversation_id) = history.find_conversation_id_by_server_token(&server_token)
         else {
@@ -4600,6 +4644,9 @@ impl Workspace {
         ambient_agent_task_id: Option<AmbientAgentTaskId>,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         // Create the tab immediately with a loading state
         let new_pane_group = ctx.add_typed_action_view(|ctx| {
             PaneGroup::new_for_conversation_transcript_viewer_loading(
@@ -4686,6 +4733,9 @@ impl Workspace {
     }
 
     fn open_share_session_modal(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         // Focus on the clicked tab
         if index >= self.tab_count() {
             return;
@@ -4967,7 +5017,16 @@ impl Workspace {
         });
     }
 
+    fn visible_ai_assistant_panel(&self) -> Option<&ViewHandle<AIAssistantPanelView>> {
+        self.ai_assistant_panel
+            .as_ref()
+            .filter(|_| self.current_workspace_state.is_ai_assistant_panel_open)
+    }
+
     fn toggle_ai_assistant_panel(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(panel) = self.ai_assistant_panel.clone() else {
+            return;
+        };
         // Now that the user has interacted with the panel, we can close
         // the dialogue and mark it as dismissed.
         if self.should_show_ai_assistant_warm_welcome {
@@ -4988,10 +5047,10 @@ impl Workspace {
         // focusing the Warp AI panel _behind_ the floating modal. Instead, we opt for the normal
         // toggle behavior which will close the current modal view and then toggle Warp AI.
         if self.current_workspace_state.is_ai_assistant_panel_open
-            && !self.ai_assistant_panel.is_self_or_child_focused(ctx)
+            && !panel.is_self_or_child_focused(ctx)
             && !self.current_workspace_state.is_any_modal_open(ctx)
         {
-            ctx.focus(&self.ai_assistant_panel);
+            ctx.focus(&panel);
             return;
         }
 
@@ -5005,7 +5064,7 @@ impl Workspace {
         if self.current_workspace_state.is_ai_assistant_panel_open {
             // Close the resource center panel if we open the AI Assistant panel.
             self.current_workspace_state.is_resource_center_open = false;
-            ctx.focus(&self.ai_assistant_panel);
+            ctx.focus(&panel);
         } else {
             self.focus_active_tab(ctx);
         }
@@ -5029,11 +5088,16 @@ impl Workspace {
         &self,
         app: &AppContext,
     ) -> impl Future<Output = ()> + use<> {
-        self.left_panel_view
+        let ready = self
+            .left_panel_view
             .as_ref(app)
             .warp_drive_view()
-            .as_ref(app)
-            .has_warp_drive_initialized_sections(app)
+            .map(|drive| drive.as_ref(app).has_warp_drive_initialized_sections(app));
+        async move {
+            if let Some(ready) = ready {
+                ready.await;
+            }
+        }
     }
 
     /// Check if Warp Drive view is focused within.
@@ -5056,7 +5120,9 @@ impl Workspace {
             return FocusRegion::RightPanel;
         }
 
-        if self.ai_assistant_panel.is_self_or_child_focused(app)
+        if self
+            .visible_ai_assistant_panel()
+            .is_some_and(|panel| panel.is_self_or_child_focused(app))
             || self.resource_center_view.is_self_or_child_focused(app)
         {
             return FocusRegion::RightPanel;
@@ -5108,8 +5174,8 @@ impl Workspace {
             ctx.focus(&self.right_panel_view);
             return;
         }
-        if self.current_workspace_state.is_ai_assistant_panel_open {
-            ctx.focus(&self.ai_assistant_panel);
+        if let Some(panel) = self.visible_ai_assistant_panel() {
+            ctx.focus(panel);
         } else if self.current_workspace_state.is_resource_center_open {
             ctx.focus(&self.resource_center_view);
         }
@@ -5247,14 +5313,16 @@ impl Workspace {
                 self.reset_focused_index_in_warp_drive(true, ctx);
             } else if self.is_theme_chooser_open() {
                 ctx.focus(&self.theme_chooser_view);
-            } else if self.current_workspace_state.is_ai_assistant_panel_open {
-                ctx.focus(&self.ai_assistant_panel);
+            } else if let Some(panel) = self.visible_ai_assistant_panel() {
+                ctx.focus(panel);
             } else if self.current_workspace_state.is_resource_center_open {
                 ctx.focus(&self.resource_center_view);
             }
         }
         // Starts from a right panel: AI panel, resource center (keyboard shortcuts page only)
-        else if self.ai_assistant_panel.is_self_or_child_focused(ctx)
+        else if self
+            .visible_ai_assistant_panel()
+            .is_some_and(|panel| panel.is_self_or_child_focused(ctx))
             || self.resource_center_view.is_self_or_child_focused(ctx)
         {
             self.focus_active_tab(ctx);
@@ -5263,8 +5331,8 @@ impl Workspace {
         else if self.is_warp_drive_view_focused(ctx) {
             if self.current_workspace_state.is_right_panel_open() {
                 self.set_selected_object(None, ctx);
-                if self.current_workspace_state.is_ai_assistant_panel_open {
-                    ctx.focus(&self.ai_assistant_panel);
+                if let Some(panel) = self.visible_ai_assistant_panel() {
+                    ctx.focus(panel);
                 } else if self.current_workspace_state.is_resource_center_open {
                     ctx.focus(&self.resource_center_view);
                 }
@@ -5275,8 +5343,8 @@ impl Workspace {
         // Starts from a left panel: theme chooser
         else if self.theme_chooser_view.is_self_or_child_focused(ctx) {
             if self.current_workspace_state.is_right_panel_open() {
-                if self.current_workspace_state.is_ai_assistant_panel_open {
-                    ctx.focus(&self.ai_assistant_panel);
+                if let Some(panel) = self.visible_ai_assistant_panel() {
+                    ctx.focus(panel);
                 } else if self.current_workspace_state.is_resource_center_open {
                     ctx.focus(&self.resource_center_view);
                 }
@@ -5294,8 +5362,8 @@ impl Workspace {
     fn focus_right_panel(&mut self, ctx: &mut ViewContext<Self>) {
         // Starts from terminal
         if self.active_tab_pane_group().is_self_or_child_focused(ctx) {
-            if self.current_workspace_state.is_ai_assistant_panel_open {
-                ctx.focus(&self.ai_assistant_panel);
+            if let Some(panel) = self.visible_ai_assistant_panel() {
+                ctx.focus(panel);
             } else if self.current_workspace_state.is_resource_center_open {
                 ctx.focus(&self.resource_center_view);
             } else if self.current_workspace_state.is_warp_drive_open {
@@ -5311,7 +5379,9 @@ impl Workspace {
             self.focus_active_tab(ctx);
         }
         // Starts from a right panel: AI panel, resource center (keyboard shortcuts page only)
-        else if self.ai_assistant_panel.is_self_or_child_focused(ctx)
+        else if self
+            .visible_ai_assistant_panel()
+            .is_some_and(|panel| panel.is_self_or_child_focused(ctx))
             || self.resource_center_view.is_self_or_child_focused(ctx)
         {
             if self.current_workspace_state.is_left_panel_open() {
@@ -6318,6 +6388,9 @@ impl Workspace {
     }
 
     fn show_team_switcher_dropdown(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let window_id = self.window_id;
         let user_workspaces = UserWorkspaces::as_ref(ctx);
         let Some(workspace) = user_workspaces.current_workspace() else {
@@ -6361,6 +6434,9 @@ impl Workspace {
         appearance: &Appearance,
         ctx: &AppContext,
     ) -> Option<Box<dyn Element>> {
+        if !has_warp_services() {
+            return None;
+        }
         let user_workspaces = UserWorkspaces::as_ref(ctx);
         let current_team = user_workspaces.team_for_window(self.window_id);
         let has_joinable_teams = user_workspaces
@@ -6870,13 +6946,16 @@ impl Workspace {
         if !ContextFlag::ShowRewardModal.is_enabled() {
             return;
         }
-        self.reward_modal.update(ctx, |modal, modal_ctx| {
+        let Some(modals) = &self.hosted_modals else {
+            return;
+        };
+        modals.reward_modal.update(ctx, |modal, modal_ctx| {
             modal.body().update(modal_ctx, |view, view_ctx| {
                 view.update_reward_kind(kind, view_ctx);
             });
         });
 
-        ctx.focus(&self.reward_modal);
+        ctx.focus(&modals.reward_modal);
         self.reward_modal_pending = None;
         self.current_workspace_state.is_reward_modal_open = true;
         ctx.notify();
@@ -6891,6 +6970,10 @@ impl Workspace {
     }
 
     fn view_latest_changelog(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            ctx.open_url("https://github.com/lcajigasm/ownterm/releases");
+            return;
+        }
         self.update_toast_stack.update(ctx, |stack, ctx| {
             stack.clear_toasts(ctx);
         });
@@ -6915,8 +6998,14 @@ impl Workspace {
 
     #[cfg(not(target_family = "wasm"))]
     fn view_logs(&mut self, ctx: &mut ViewContext<Self>) {
+        let redactor = crate::ai::credential_redaction::CredentialRedactor::for_app(ctx);
         ctx.spawn(
-            async { tokio::task::spawn_blocking(warp_logging::create_log_bundle_zip).await },
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    warp_logging::create_log_bundle_zip(|text| redactor.sanitize(text))
+                })
+                .await
+            },
             |me, result, ctx| match result {
                 Ok(Ok(path)) => {
                     ctx.open_file_path_in_explorer(&path);
@@ -6947,6 +7036,9 @@ impl Workspace {
     }
 
     fn export_all_warp_drive_objects(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let window_id = ctx.window_id();
         let cloud_model = CloudModel::as_ref(ctx);
         let exportable_objects = cloud_model.get_all_exportable_object_ids();
@@ -7041,7 +7133,8 @@ impl Workspace {
         }
 
         // 3. Cloud Agent (if flags enabled)
-        if is_any_ai_enabled
+        if has_warp_services()
+            && is_any_ai_enabled
             && FeatureFlag::AgentView.is_enabled()
             && FeatureFlag::CloudMode.is_enabled()
         {
@@ -7293,9 +7386,8 @@ impl Workspace {
                     open_in_active_window: false,
                 },
             ),
-            NewSessionMenuItem::OpenLaunchConfigDocs => {
-                ctx.open_url("https://docs.warp.dev/terminal/sessions/launch-configurations")
-            }
+            NewSessionMenuItem::OpenLaunchConfigDocs => ctx
+                .open_url("https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#sessions"),
             #[cfg(feature = "local_fs")]
             NewSessionMenuItem::CreateNewTabConfig => {
                 self.create_and_open_new_tab_config(ctx);
@@ -8236,7 +8328,8 @@ impl Workspace {
         }
 
         let mut menu_items = vec![];
-        if FeatureFlag::Autoupdate.is_enabled()
+        if has_warp_services()
+            && FeatureFlag::Autoupdate.is_enabled()
             && ChannelState::show_autoupdate_menu_items()
             && let Some(version) = ChannelState::app_version()
         {
@@ -8511,6 +8604,9 @@ impl Workspace {
     /// Opens the Warp Drive object identified by `uid` in a new pane
     /// if it has a pane representation.
     fn open_warp_drive_object_in_new_pane(&mut self, uid: &ObjectUid, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let Some(object) = CloudModel::as_ref(ctx).get_by_uid(uid) else {
             return;
         };
@@ -8561,6 +8657,9 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
         default_to_new_pane: bool,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let notebook_manager = NotebookManager::handle(ctx);
         let mut notebook_already_open = false;
         if let Some((window_id, locator)) = notebook_manager.as_ref(ctx).find_pane(source) {
@@ -8643,6 +8742,9 @@ impl Workspace {
         settings: &OpenWarpDriveObjectSettings,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         // If running workflows is supported, do so. Otherwise, or if the workflow isn't in memory,
         // fall back to the workflow pane.
         // We don't want to run the workflow if the invitee email is set, as we want to open the share dialog instead with the
@@ -8686,6 +8788,9 @@ impl Workspace {
         mode: WorkflowViewMode,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let workflow_manager = WorkflowManager::handle(ctx);
 
         if let Some((window_id, locator)) = workflow_manager.as_ref(ctx).find_pane(source) {
@@ -8723,6 +8828,9 @@ impl Workspace {
         reload: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let env_var_collection_manager = EnvVarCollectionManager::handle(ctx);
 
         if let Some((window_id, locator)) = env_var_collection_manager.as_ref(ctx).find_pane(source)
@@ -8781,6 +8889,9 @@ impl Workspace {
         cloud_object: CloudObjectTypeAndId,
         ctx: &mut ViewContext<Self>,
     ) -> Option<Box<dyn AnyPaneContent>> {
+        if !has_warp_services() {
+            return None;
+        }
         let window_id = ctx.window_id();
         let object_settings = Default::default();
         match cloud_object {
@@ -9259,6 +9370,9 @@ impl Workspace {
         mode: EnvironmentsPage,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let direction = direction.unwrap_or(Direction::Right);
         let environments_page_view = self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
             let pane = EnvironmentManagementPane::new(ctx);
@@ -9377,7 +9491,7 @@ impl Workspace {
             let message = format!("Installed the Oz CLI globally. You can now run '{command_name}' from any terminal outside of Warp.");
             let toast = DismissibleToast::success(message).with_link(
                 ToastLink::new("Learn more".to_string())
-                    .with_href("https://docs.warp.dev/reference/cli".to_string()),
+                    .with_href("https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#headless-tui".to_string()),
             );
             view.handle_cli_command_result(result, toast, "Failed to install Oz command", ctx);
         });
@@ -9512,6 +9626,9 @@ impl Workspace {
         explicit_user_action: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         // Closing all left panels will also close warp drive so we need to retrieve
         // whether warp drive was open first, and toggle based on the initial value.
         let was_warp_drive_open = self.current_workspace_state.is_warp_drive_open;
@@ -9558,6 +9675,9 @@ impl Workspace {
     }
 
     fn open_resource_center_main_page(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         // Set current page to Main
         self.resource_center_view
             .update(ctx, |resource_center_view, ctx| {
@@ -9569,6 +9689,9 @@ impl Workspace {
     }
 
     pub fn toggle_resource_center(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         // Close AI Assistant panel when resource center is opened
         if !self.current_workspace_state.is_resource_center_open {
             self.current_workspace_state.is_ai_assistant_panel_open = false;
@@ -10043,7 +10166,8 @@ impl Workspace {
         let appearance = Appearance::as_ref(app);
 
         // Render the subtle autoupdate UI if autoupdate is ready and there is no incoming prominent update version.
-        if FeatureFlag::Autoupdate.is_enabled()
+        if has_warp_services()
+            && FeatureFlag::Autoupdate.is_enabled()
             && FeatureFlag::AutoupdateUIRevamp.is_enabled()
             && ChannelState::show_autoupdate_menu_items()
         {
@@ -11536,6 +11660,7 @@ impl Workspace {
             WorkflowModalEvent::ViewInWarpDrive(id) => {
                 self.view_in_and_focus_warp_drive(*id, ctx);
             }
+            WorkflowModalEvent::AiAssistUpgradeError(..) if !has_warp_services() => {}
             WorkflowModalEvent::AiAssistUpgradeError(team_uid, user_id) => {
                 let upgrade_link = team_uid
                     .map(UserWorkspaces::upgrade_link_for_team)
@@ -11821,6 +11946,9 @@ impl Workspace {
         event: &AuthManagerEvent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         match event {
             AuthManagerEvent::AttemptedLoginGatedFeature { auth_view_variant } => {
                 self.open_require_login_modal(*auth_view_variant, ctx)
@@ -12789,7 +12917,7 @@ impl Workspace {
 
     pub fn open_autoupdate_failure_link(&mut self, ctx: &mut ViewContext<Self>) {
         ctx.open_url(
-            "https://docs.warp.dev/support-and-community/troubleshooting-and-support/updating-warp",
+            "https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#install-or-update",
         );
     }
 
@@ -12932,6 +13060,9 @@ impl Workspace {
     }
 
     fn add_ambient_agent_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         if !FeatureFlag::AgentView.is_enabled() || !FeatureFlag::CloudMode.is_enabled() {
             return;
         }
@@ -13279,6 +13410,9 @@ impl Workspace {
         settings: &OpenWarpDriveObjectSettings,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         // TODO: We should validate that this notebook exists and fallback if it doesn't
         let panes_layout = PanesLayout::Snapshot(Box::new(PaneNodeSnapshot::Leaf(LeafSnapshot {
             is_focused: true,
@@ -13297,6 +13431,9 @@ impl Workspace {
         settings: &OpenWarpDriveObjectSettings,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let panes_layout = PanesLayout::Snapshot(Box::new(PaneNodeSnapshot::Leaf(LeafSnapshot {
             is_focused: true,
             custom_vertical_tabs_title: None,
@@ -14043,8 +14180,8 @@ impl Workspace {
         // `ephemeral_message_model.current_message().is_none()` gate.
         let has_initial_query = summarize_after_fork || initial_prompt.is_some();
 
-        let cloud_storage_enabled =
-            PrivacySettings::as_ref(ctx).is_cloud_conversation_storage_enabled;
+        let cloud_storage_enabled = has_warp_services()
+            && PrivacySettings::as_ref(ctx).is_cloud_conversation_storage_enabled;
 
         // Load the conversation data asynchronously
         let future = history_model
@@ -15027,6 +15164,9 @@ impl Workspace {
         source: PaletteSource,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() && mode == PaletteMode::WarpDrive {
+            return;
+        }
         self.close_all_overlays(ctx);
 
         // Set the shared session viewer state before opening the palette
@@ -15225,6 +15365,9 @@ impl Workspace {
     /// This function is used when we set a selected object, which is an object open in an active pane.
     /// We do not want to focus Warp Drive, instead we want to focus the editor of the open object.
     fn view_in_warp_drive(&mut self, item_id: WarpDriveItemId, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         self.open_left_panel(ctx);
         self.left_panel_view.update(ctx, |left_panel, ctx| {
             left_panel.handle_action(&LeftPanelAction::WarpDrive, ctx);
@@ -15248,6 +15391,9 @@ impl Workspace {
         item_id: WarpDriveItemId,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         self.view_in_warp_drive(item_id, ctx);
 
         self.update_warp_drive_view(ctx, |warp_drive, ctx| {
@@ -15263,9 +15409,9 @@ impl Workspace {
         F: FnOnce(&mut DrivePanel, &mut ViewContext<DrivePanel>),
     {
         self.left_panel_view.update(ctx, |left_panel, ctx| {
-            left_panel.warp_drive_view().update(ctx, |warp_drive, ctx| {
-                update_fn(warp_drive, ctx);
-            });
+            if let Some(drive) = left_panel.warp_drive_view() {
+                drive.update(ctx, update_fn);
+            }
         });
     }
 
@@ -15277,6 +15423,9 @@ impl Workspace {
         source: SharingDialogSource,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         self.view_in_warp_drive(WarpDriveItemId::Object(object_id), ctx);
         self.update_warp_drive_view(ctx, |warp_drive, ctx| {
             warp_drive.reset_and_open_to_main_index(ctx);
@@ -15305,6 +15454,9 @@ impl Workspace {
     }
 
     fn handle_changelog_event(&mut self, event: &ChangelogEvent, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         // For certain contexts, like shared sessions, we do not want to force open the side panel
         // or display the reward modal.
         if !ContextFlag::ForceSidePanelOpen.is_enabled() {
@@ -15407,6 +15559,9 @@ impl Workspace {
     }
 
     fn manual_check_for_update(&self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         AutoupdateState::handle(ctx).update(ctx, |autoupdate_state, ctx| {
             autoupdate_state.manually_check_for_update(ctx);
         });
@@ -15627,6 +15782,9 @@ impl Workspace {
     }
 
     fn show_handoff_environment_creation_modal(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         // Capture the initiating source view now, before async creation begins.
         // If we waited until the Created callback, the user may have switched panes.
         #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
@@ -15707,6 +15865,9 @@ impl Workspace {
     /// auth secret. Persists the new secret on success and dismisses the
     /// modal; cards adopt it via `HarnessAvailabilityEvent::AuthSecretCreated`.
     fn show_create_auth_secret_modal(&mut self, harness: Harness, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let body = ctx.add_typed_action_view(|ctx| {
             AuthSecretFtuxView::new(harness, ctx)
                 .with_skip_hidden()
@@ -15761,6 +15922,9 @@ impl Workspace {
     }
 
     fn show_cloud_mode_v2_environment_creation_modal(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let Some(source_view) = self
             .active_tab_pane_group()
             .as_ref(ctx)
@@ -15929,6 +16093,9 @@ impl Workspace {
         entry_point: HandoffEntryPoint,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let Some(source_view) = self
             .active_tab_pane_group()
             .as_ref(ctx)
@@ -15962,6 +16129,9 @@ impl Workspace {
         intent: LocalToCloudHandoffIntent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         if let Some(conversation_id) = intent.expected_conversation_id() {
             let window_id = ctx.window_id();
             AutoCloudHandoffController::handle(ctx).update(ctx, |controller, ctx| {
@@ -15975,6 +16145,9 @@ impl Workspace {
         intent: LocalToCloudHandoffIntent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         if let Some(conversation_id) = intent.expected_conversation_id() {
             AutoCloudHandoffController::handle(ctx).update(ctx, |controller, _| {
                 controller.record_handoff_failed(conversation_id);
@@ -15991,6 +16164,9 @@ impl Workspace {
         intent: LocalToCloudHandoffIntent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         if !AISettings::as_ref(ctx).is_cloud_handoff_enabled(ctx) {
             Self::record_automatic_handoff_failed(intent, ctx);
             return;
@@ -17946,6 +18122,9 @@ impl Workspace {
     }
 
     fn handle_warp_drive_event(&mut self, event: &DrivePanelEvent, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         match event {
             DrivePanelEvent::RunWorkflow(workflow) => {
                 self.run_cloud_workflow_in_active_input(
@@ -18079,6 +18258,9 @@ impl Workspace {
         fallback_behavior: TerminalSessionFallbackBehavior,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let owner = workflow.clone().permissions.owner.into();
         self.run_workflow_in_active_input(
             &WorkflowType::Cloud(Box::new(workflow.clone())),
@@ -18258,11 +18440,15 @@ impl Workspace {
         fallback_behavior: TerminalSessionFallbackBehavior,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() && workflow_requires_warp_services(workflow, workflow_source) {
+            return;
+        }
         // View-only sessions should not be able to run workflows
         if self.is_readonly_shared_session_active(ctx) {
             return;
         }
-        if self.auth_state.is_anonymous_or_logged_out()
+        if has_warp_services()
+            && self.auth_state.is_anonymous_or_logged_out()
             && workflow.as_workflow().is_agent_mode_workflow()
         {
             AuthManager::handle(ctx).update(ctx, |auth_manager, ctx| {
@@ -18383,6 +18569,9 @@ impl Workspace {
             }
             ItemSelected { query, payload } => {
                 use CommandSearchItemAction::*;
+                if !has_warp_services() && payload.requires_warp_services() {
+                    return;
+                }
                 match payload.as_ref() {
                     AcceptHistory(AcceptedHistoryItem {
                         command,
@@ -18396,7 +18585,13 @@ impl Workspace {
                             input.focus_input_box(ctx);
                         });
 
-                        if let Some(linked_workflow_data) = linked_workflow_data {
+                        if let Some(linked_workflow_data) = linked_workflow_data
+                            && (has_warp_services()
+                                || matches!(
+                                    linked_workflow_data,
+                                    crate::terminal::history::LinkedWorkflowData::Command(_)
+                                ))
+                        {
                             active_input_handle.update(ctx, |input, ctx| {
                                 if let Some((workflow_type, workflow_source)) =
                                     linked_workflow_data.linked_workflow(ctx)
@@ -18793,6 +18988,8 @@ impl Workspace {
     fn restore_previous_workspace_state(&mut self, ctx: &mut ViewContext<Self>) {
         if let Some(previous_state) = self.previous_workspace_state.take() {
             self.current_workspace_state = previous_state;
+            self.current_workspace_state.is_ai_assistant_panel_open &=
+                self.ai_assistant_panel.is_some();
 
             // Assumption: at most one of the states will be active.
             // If none are, then we focus the terminal view instead.
@@ -18802,8 +18999,8 @@ impl Workspace {
                 self.focus_theme_chooser(ctx);
             } else if self.current_workspace_state.is_resource_center_open {
                 ctx.focus(&self.resource_center_view);
-            } else if self.current_workspace_state.is_ai_assistant_panel_open {
-                ctx.focus(&self.ai_assistant_panel);
+            } else if let Some(panel) = self.visible_ai_assistant_panel() {
+                ctx.focus(panel);
             } else if self
                 .current_workspace_state
                 .is_close_session_confirmation_dialog_open
@@ -19008,6 +19205,9 @@ impl Workspace {
         self.open_settings_pane(section, Some(search_query), ctx);
     }
     fn browse_teams(&mut self, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let show_join_modal = UserWorkspaces::as_ref(ctx)
             .team_for_window(self.window_id)
             .is_some();
@@ -19026,6 +19226,9 @@ impl Workspace {
         email_invite: Option<&String>,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         self.show_settings_with_section(Some(SettingsSection::Teams), ctx);
 
         self.settings_pane.update(ctx, |view, ctx| {
@@ -19253,6 +19456,9 @@ impl Workspace {
         event: &ReferralThemeEvent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         // A referral theme was activated, so we need to show the reward modal
         // If the changelog modal is currently shown or pending, then we delay showing the
         // reward modal until after that is completed / closed.
@@ -19474,6 +19680,9 @@ impl Workspace {
         event: &AutoHandoffSleepModalEvent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if self.auto_handoff_sleep_modal.is_none() {
+            return;
+        }
         match event {
             AutoHandoffSleepModalEvent::Enable => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
@@ -19520,7 +19729,8 @@ impl Workspace {
                 });
 
                 // Clear the "Introducing Oz" custom tab name so normal tab naming rules apply.
-                if let Some(pane_group_id) = self.oz_launch_modal.tab_pane_group_id.take()
+                if let Some(modals) = &mut self.hosted_modals
+                    && let Some(pane_group_id) = modals.oz_launch_modal.tab_pane_group_id.take()
                     && let Some(tab) = self
                         .tabs
                         .iter()
@@ -19533,6 +19743,7 @@ impl Workspace {
 
                 self.focus_active_tab(ctx);
             }
+            LaunchModalEvent::ToggleCheckbox if !has_warp_services() => {}
             LaunchModalEvent::ToggleCheckbox => {
                 PrivacySettings::handle(ctx).update(ctx, |settings, ctx| {
                     let current_value = settings.is_cloud_conversation_storage_enabled;
@@ -19603,7 +19814,10 @@ impl Workspace {
     pub fn open_prompt_suggestions_unavailable_modal(&mut self, ctx: &mut ViewContext<Self>) {
         // Same free-AI-removal messaging as the startup notice, so it's equally
         // out of place on WASM (e.g. an executor-role shared-session viewer).
-        if cfg!(target_family = "wasm") {
+        let Some(modals) = &self.hosted_modals else {
+            return;
+        };
+        if !has_warp_services() || cfg!(target_family = "wasm") {
             return;
         }
 
@@ -19615,7 +19829,7 @@ impl Workspace {
             },
             ctx
         );
-        ctx.focus(&self.prompt_suggestions_unavailable_modal);
+        ctx.focus(&modals.prompt_suggestions_unavailable_modal);
         ctx.notify();
     }
 
@@ -19846,28 +20060,44 @@ impl Workspace {
         variant: CloudAgentCapacityModalVariant,
         ctx: &mut ViewContext<Self>,
     ) {
+        let Some(modals) = &self.hosted_modals else {
+            return;
+        };
+        if !has_warp_services() {
+            return;
+        }
         if !FeatureFlag::CloudMode.is_enabled() {
             return;
         }
-        self.cloud_agent_capacity_modal.update(ctx, |modal, ctx| {
+        modals.cloud_agent_capacity_modal.update(ctx, |modal, ctx| {
             modal.set_variant(variant);
             ctx.notify();
         });
         self.current_workspace_state
             .is_cloud_agent_capacity_modal_open = true;
-        ctx.focus(&self.cloud_agent_capacity_modal);
+        ctx.focus(&modals.cloud_agent_capacity_modal);
         ctx.notify();
         send_telemetry_from_ctx!(TelemetryEvent::CloudAgentCapacityModalOpened, ctx);
     }
 
     fn ask_ai_assistant(&mut self, ask_type: &AskAIType, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            if AISettings::as_ref(ctx).is_any_ai_enabled(ctx)
+                && let Some(terminal) = self.active_session_view(ctx)
+            {
+                terminal.update(ctx, |view, ctx| view.ask_blocklist_ai(ask_type, ctx));
+            }
+            return;
+        }
         if !self.current_workspace_state.is_ai_assistant_panel_open {
             self.toggle_ai_assistant_panel(ctx);
         }
 
-        ctx.focus(&self.ai_assistant_panel);
-
-        self.ai_assistant_panel.update(ctx, |ai_assistant, ctx| {
+        let Some(panel) = self.visible_ai_assistant_panel() else {
+            return;
+        };
+        ctx.focus(panel);
+        panel.update(ctx, |ai_assistant, ctx| {
             ai_assistant.ask_ai(ask_type, ctx);
         });
 
@@ -20028,6 +20258,9 @@ impl Workspace {
         initial_folder_id: Option<SyncId>,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         // We only check whether a user can open a workflow modal for new workflows in the
         // team space. We don't do this check if opening a pre-existing workflow, or
         // creating a new workflow in the personal space, e.g.:
@@ -20075,12 +20308,18 @@ impl Workspace {
         settings: &OpenWarpDriveObjectSettings,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !has_warp_services() {
+            return;
+        }
         let source = WorkflowOpenSource::Existing(workflow_id);
         self.open_workflow_in_pane(&source, settings, WorkflowViewMode::Edit, ctx)
     }
 
     /// Opens the workflow using a mocked [`Workflow`] object as the base
     fn open_workflow_with_temporary(&mut self, workflow: Workflow, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let Some(owner) = UserWorkspaces::as_ref(ctx).personal_drive(ctx) else {
             log::warn!("Unable to open temporary workflow - unset personal drive");
             return;
@@ -20100,6 +20339,9 @@ impl Workspace {
 
     /// Opens the workflow for create with a prepopulated command specified
     fn open_workflow_with_command(&mut self, command: String, ctx: &mut ViewContext<Self>) {
+        if !has_warp_services() {
+            return;
+        }
         let Some(owner) = UserWorkspaces::as_ref(ctx).personal_drive(ctx) else {
             log::warn!("Unable to open workflow with command - unset personal drive");
             return;
@@ -20851,7 +21093,7 @@ impl Workspace {
                         .left_panel_views
                         .first()
                         .copied()
-                        .unwrap_or(ToolPanelView::WarpDrive)
+                        .unwrap_or(ToolPanelView::ProjectExplorer)
                     {
                         ToolPanelView::ProjectExplorer => "Project explorer",
                         ToolPanelView::GlobalSearch { .. } => "Global search",
@@ -20905,7 +21147,7 @@ impl Workspace {
                 .left_panel_views
                 .first()
                 .copied()
-                .unwrap_or(ToolPanelView::WarpDrive)
+                .unwrap_or(ToolPanelView::ProjectExplorer)
             {
                 ToolPanelView::ProjectExplorer => "Project explorer",
                 ToolPanelView::GlobalSearch { .. } => "Global search",
@@ -21685,7 +21927,8 @@ impl Workspace {
         }
 
         // Legacy AI assistant button (non-agent-mode only)
-        if is_online
+        if has_warp_services()
+            && is_online
             && !FeatureFlag::AgentMode.is_enabled()
             && !is_web_anonymous_user
             && !self.current_workspace_state.is_ai_assistant_panel_open
@@ -21715,7 +21958,10 @@ impl Workspace {
             );
         } else {
             let resource_center_closed = !self.current_workspace_state.is_resource_center_open;
-            if resource_center_closed && ContextFlag::WarpEssentials.is_enabled() {
+            if has_warp_services()
+                && resource_center_closed
+                && ContextFlag::WarpEssentials.is_enabled()
+            {
                 target.add_child(
                     Container::new(self.render_resource_center_button(appearance, ctx))
                         .with_margin_left(TAB_BAR_PADDING_LEFT)
@@ -22507,7 +22753,7 @@ impl Workspace {
             AISettings::as_ref(app)
                 .is_any_ai_enabled(app)
                 .then(|| WorkspaceBannerButtonDetails {
-                    text: "Fix with Warp Agent".to_owned(),
+                    text: "Fix with agent".to_owned(),
                     action: WorkspaceAction::FixSettingsWithOz {
                         error_description: error.to_string(),
                     },
@@ -22541,7 +22787,7 @@ impl Workspace {
     }
 
     fn render_reauth_banner_element(&self) -> Option<WorkspaceBannerFields> {
-        if self.reauth_banner_dismissed || !self.auth_state.needs_reauth() {
+        if !has_warp_services() || self.reauth_banner_dismissed || !self.auth_state.needs_reauth() {
             return None;
         }
 
@@ -22562,7 +22808,7 @@ impl Workspace {
     }
 
     fn render_autoupdate_banner_element(&self, app: &AppContext) -> Option<WorkspaceBannerFields> {
-        if FeatureFlag::Autoupdate.is_enabled() {
+        if has_warp_services() && FeatureFlag::Autoupdate.is_enabled() {
             match autoupdate::get_update_state(app) {
                 AutoupdateStage::UnableToUpdateToNewVersion { new_version }
                     if !self.autoupdate_unable_to_update_banner_dismissed =>
@@ -23098,26 +23344,18 @@ impl Workspace {
 
         // Resource center and AI assistant are workspace-level panels, not configurable.
         #[cfg(not(target_family = "wasm"))]
-        if self.current_workspace_state.is_right_panel_open() {
-            let right_panel_content = if self.current_workspace_state.is_resource_center_open {
-                Some(self.render_panel(app, self.render_resource_center(), &PanelPosition::Right))
-            } else if self.current_workspace_state.is_ai_assistant_panel_open {
-                Some(self.render_panel(
-                    app,
-                    ChildView::new(&self.ai_assistant_panel).finish(),
-                    &PanelPosition::Right,
-                ))
-            } else {
-                log::warn!(
-                    "is_right_panel_open() returned true, but neither the resource center nor AI \
-                    assistant are open"
-                );
-                None
-            };
-
-            if let Some(right_panel_content) = right_panel_content {
-                panels_view = panels_view.with_child(right_panel_content);
-            }
+        if self.current_workspace_state.is_resource_center_open {
+            panels_view = panels_view.with_child(self.render_panel(
+                app,
+                self.render_resource_center(),
+                &PanelPosition::Right,
+            ));
+        } else if let Some(panel) = self.visible_ai_assistant_panel() {
+            panels_view = panels_view.with_child(self.render_panel(
+                app,
+                ChildView::new(panel).finish(),
+                &PanelPosition::Right,
+            ));
         }
 
         panels_view.finish()
@@ -23451,7 +23689,8 @@ impl Workspace {
         if *safe_mode_settings.safe_mode_enabled.value() {
             context.set.insert(flags::SAFE_MODE_FLAG);
         }
-        if !privacy_settings.is_telemetry_force_enabled()
+        if has_warp_services()
+            && !privacy_settings.is_telemetry_force_enabled()
             && matches!(
                 UserWorkspaces::as_ref(app).get_cloud_conversation_storage_enablement_setting(),
                 AdminEnablementSetting::RespectUserSetting
@@ -23461,7 +23700,7 @@ impl Workspace {
                 .set
                 .insert(flags::CLOUD_CONVERSATION_STORAGE_EDITABLE_FLAG);
         }
-        if privacy_settings.is_cloud_conversation_storage_enabled {
+        if has_warp_services() && privacy_settings.is_cloud_conversation_storage_enabled {
             context.set.insert(flags::CLOUD_CONVERSATION_STORAGE_FLAG);
         }
 
@@ -23696,7 +23935,9 @@ impl Workspace {
                 .insert(flags::INCLUDE_AGENT_COMMANDS_IN_HISTORY_FLAG);
         }
 
-        if *ai_settings.auto_approve_bypasses_command_denylist.value() {
+        if ChannelState::channel() != Channel::Oss
+            && *ai_settings.auto_approve_bypasses_command_denylist.value()
+        {
             context
                 .set
                 .insert(flags::AUTO_APPROVE_BYPASSES_COMMAND_DENYLIST_FLAG);
@@ -23997,11 +24238,15 @@ impl Workspace {
     }
 
     fn focus_openwarp_launch_modal(&mut self, ctx: &mut ViewContext<Self>) {
-        ctx.focus(&self.openwarp_launch_modal);
+        if let Some(modals) = &self.hosted_modals {
+            ctx.focus(&modals.openwarp_launch_modal);
+        }
     }
 
     fn focus_orchestration_launch_modal(&mut self, ctx: &mut ViewContext<Self>) {
-        ctx.focus(&self.orchestration_launch_modal);
+        if let Some(modals) = &self.hosted_modals {
+            ctx.focus(&modals.orchestration_launch_modal);
+        }
     }
 
     fn focus_agent_cli_launch_modal(&mut self, ctx: &mut ViewContext<Self>) {
@@ -24041,16 +24286,16 @@ impl Workspace {
             .is_some_and(|tab| tab.pane_group.id() == pinned_tab)
     }
 
-    fn focus_auto_handoff_sleep_modal(&mut self, ctx: &mut ViewContext<Self>) {
-        ctx.focus(&self.auto_handoff_sleep_modal);
-    }
-
     fn focus_chatgpt_plan_modal(&mut self, ctx: &mut ViewContext<Self>) {
-        ctx.focus(&self.chatgpt_plan_modal);
+        if let Some(modals) = &self.hosted_modals {
+            ctx.focus(&modals.chatgpt_plan_modal);
+        }
     }
 
     fn open_tab_and_focus_oz_launch_modal(&mut self, ctx: &mut ViewContext<Self>) {
-        // Create a new tab with one terminal session titled "Introducing Oz"
+        if self.hosted_modals.is_none() {
+            return;
+        }
         self.add_tab_with_pane_layout(
             PanesLayout::SingleTerminal(Box::new(NewTerminalOptions {
                 shell: None,
@@ -24062,19 +24307,26 @@ impl Workspace {
             Some("Introducing Oz".to_string()),
             ctx,
         );
-        self.oz_launch_modal.tab_pane_group_id = self
+        let Some(modals) = &mut self.hosted_modals else {
+            return;
+        };
+        modals.oz_launch_modal.tab_pane_group_id = self
             .tabs
             .get(self.active_tab_index)
             .map(|tab| tab.pane_group.id());
-        ctx.focus(&self.oz_launch_modal.view);
+        ctx.focus(&modals.oz_launch_modal.view);
     }
 
     fn focus_build_plan_migration_modal(&mut self, ctx: &mut ViewContext<Self>) {
-        ctx.focus(&self.build_plan_migration_modal);
+        if let Some(modals) = &self.hosted_modals {
+            ctx.focus(&modals.build_plan_migration_modal);
+        }
     }
 
     fn focus_free_ai_removal_modal(&mut self, ctx: &mut ViewContext<Self>) {
-        ctx.focus(&self.free_ai_removal_modal);
+        if let Some(modals) = &self.hosted_modals {
+            ctx.focus(&modals.free_ai_removal_modal);
+        }
     }
 
     fn open_left_panel_view(&mut self, action: &LeftPanelAction, ctx: &mut ViewContext<Self>) {
@@ -24127,9 +24379,7 @@ impl Workspace {
             });
         }
         // Warp Drive needs an account, which OwnTerm does not have.
-        if *WarpDriveSettings::as_ref(ctx).enable_warp_drive
-            && ChannelState::channel() != Channel::Oss
-        {
+        if has_warp_services() && *WarpDriveSettings::as_ref(ctx).enable_warp_drive {
             views.push(ToolPanelView::WarpDrive);
         }
         views
@@ -24207,6 +24457,9 @@ impl TypedActionView for Workspace {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         use WorkspaceAction::*;
+        if !has_warp_services() && action.requires_warp_services() {
+            return;
+        }
         let window_id = ctx.window_id();
 
         if self.auth_state.is_anonymous_or_logged_out() && action.blocked_for_anonymous_user() {
@@ -24410,6 +24663,9 @@ impl TypedActionView for Workspace {
                             });
                             self.add_terminal_tab(false, ctx);
                         }
+                    }
+                    DefaultSessionMode::CloudAgent if !has_warp_services() => {
+                        self.add_terminal_tab(false, ctx);
                     }
                     DefaultSessionMode::CloudAgent => {
                         self.add_ambient_agent_tab(ctx);
@@ -24977,7 +25233,7 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenWarpDrive => {
-                if WarpDriveSettings::is_warp_drive_enabled(ctx) {
+                if has_warp_services() && WarpDriveSettings::is_warp_drive_enabled(ctx) {
                     self.open_left_panel_view(&LeftPanelAction::WarpDrive, ctx);
                 }
             }
@@ -25689,7 +25945,7 @@ impl TypedActionView for Workspace {
             #[cfg(all(enable_crash_recovery, target_os = "linux"))]
             DismissWaylandCrashRecoveryBannerAndOpenLink => {
                 self.dismiss_workspace_banner(ctx, &WorkspaceBanner::WaylandCrashRecovery);
-                ctx.open_url("https://docs.warp.dev/terminal/more-features/linux#native-wayland");
+                ctx.open_url("https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services");
             }
             FixInAgentMode { query } => {
                 self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
@@ -26407,7 +26663,7 @@ impl TypedActionView for Workspace {
                                 ctx.open_file_path_in_explorer(Path::new(&output_path));
 
                                 #[cfg(feature = "crash_reporting")]
-                                if ChannelState::channel().is_dogfood() {
+                                if has_warp_services() && ChannelState::channel().is_dogfood() {
                                     // For dogfood process samples, we raise a sentry warning with the sample attatched.
                                     // We do this so that our performance bot can then read through the performance logs
                                     // in sentry and write up a report of findings/possible optimizations.
@@ -26479,7 +26735,7 @@ impl TypedActionView for Workspace {
                 }
             }
             ToggleWarpDrive => {
-                if WarpDriveSettings::is_warp_drive_enabled(ctx) {
+                if has_warp_services() && WarpDriveSettings::is_warp_drive_enabled(ctx) {
                     let is_showing =
                         self.left_panel_view.as_ref(ctx).active_view() == ToolPanelView::WarpDrive;
                     self.toggle_left_panel_view(&LeftPanelAction::WarpDrive, is_showing, ctx);
@@ -26862,7 +27118,7 @@ impl View for Workspace {
             context.set.insert("Workspace_ActiveOrSelectedTabsInGroup");
         }
 
-        if WarpDriveSettings::is_warp_drive_enabled(app) {
+        if has_warp_services() && WarpDriveSettings::is_warp_drive_enabled(app) {
             context.set.insert(flags::ENABLE_WARP_DRIVE);
         }
 
@@ -27651,8 +27907,10 @@ impl View for Workspace {
             stack.add_child(ChildView::new(&self.shared_objects_creation_denied_modal).finish());
         }
 
-        if self.current_workspace_state.is_reward_modal_open {
-            stack.add_child(Clipped::new(ChildView::new(&self.reward_modal).finish()).finish());
+        if self.current_workspace_state.is_reward_modal_open
+            && let Some(modals) = &self.hosted_modals
+        {
+            stack.add_child(Clipped::new(ChildView::new(&modals.reward_modal).finish()).finish());
         }
 
         if self.launch_config_save_modal.is_open() {
@@ -27739,39 +27997,58 @@ impl View for Workspace {
         let one_time_modal_model = OneTimeModalModel::as_ref(app);
         let should_show_modal = one_time_modal_model.target_window_id() == Some(self.window_id);
 
-        if should_show_modal && one_time_modal_model.is_oz_launch_modal_open() {
-            stack.add_child(ChildView::new(&self.oz_launch_modal.view).finish());
+        if should_show_modal
+            && one_time_modal_model.is_oz_launch_modal_open()
+            && let Some(modals) = &self.hosted_modals
+        {
+            stack.add_child(ChildView::new(&modals.oz_launch_modal.view).finish());
         }
 
-        if should_show_modal && one_time_modal_model.is_openwarp_launch_modal_open() {
-            stack.add_child(ChildView::new(&self.openwarp_launch_modal).finish());
+        if should_show_modal
+            && one_time_modal_model.is_openwarp_launch_modal_open()
+            && let Some(modals) = &self.hosted_modals
+        {
+            stack.add_child(ChildView::new(&modals.openwarp_launch_modal).finish());
         }
 
-        if should_show_modal && one_time_modal_model.is_orchestration_launch_modal_open() {
-            stack.add_child(ChildView::new(&self.orchestration_launch_modal).finish());
+        if should_show_modal
+            && one_time_modal_model.is_orchestration_launch_modal_open()
+            && let Some(modals) = &self.hosted_modals
+        {
+            stack.add_child(ChildView::new(&modals.orchestration_launch_modal).finish());
         }
 
         if should_show_modal && one_time_modal_model.is_agent_cli_launch_modal_open() {
             stack.add_child(ChildView::new(&self.agent_cli_launch_modal).finish());
         }
 
-        if should_show_modal && one_time_modal_model.is_auto_handoff_sleep_modal_open() {
-            stack.add_child(ChildView::new(&self.auto_handoff_sleep_modal).finish());
+        if should_show_modal
+            && let Some(modal) = &self.auto_handoff_sleep_modal
+            && one_time_modal_model.is_auto_handoff_sleep_modal_open()
+        {
+            stack.add_child(ChildView::new(modal).finish());
         }
 
-        if should_show_modal && one_time_modal_model.is_chatgpt_plan_modal_open() {
-            stack.add_child(ChildView::new(&self.chatgpt_plan_modal).finish());
+        if should_show_modal
+            && one_time_modal_model.is_chatgpt_plan_modal_open()
+            && let Some(modals) = &self.hosted_modals
+        {
+            stack.add_child(ChildView::new(&modals.chatgpt_plan_modal).finish());
         }
 
-        if should_show_modal && one_time_modal_model.is_free_ai_removal_modal_open() {
-            stack.add_child(ChildView::new(&self.free_ai_removal_modal).finish());
+        if should_show_modal
+            && one_time_modal_model.is_free_ai_removal_modal_open()
+            && let Some(modals) = &self.hosted_modals
+        {
+            stack.add_child(ChildView::new(&modals.free_ai_removal_modal).finish());
         }
 
         if self
             .current_workspace_state
             .is_prompt_suggestions_unavailable_modal_open
+            && let Some(modals) = &self.hosted_modals
         {
-            stack.add_child(ChildView::new(&self.prompt_suggestions_unavailable_modal).finish());
+            stack.add_child(ChildView::new(&modals.prompt_suggestions_unavailable_modal).finish());
         }
 
         if let Some(hoa_flow) = &self.hoa_onboarding_flow {
@@ -27897,20 +28174,25 @@ impl View for Workspace {
             stack.add_child(ChildView::new(&self.enable_auto_reload_modal).finish());
         }
 
-        if should_show_modal && one_time_modal_model.is_build_plan_migration_modal_open() {
-            stack.add_child(ChildView::new(&self.build_plan_migration_modal).finish());
+        if should_show_modal
+            && one_time_modal_model.is_build_plan_migration_modal_open()
+            && let Some(modals) = &self.hosted_modals
+        {
+            stack.add_child(ChildView::new(&modals.build_plan_migration_modal).finish());
         }
 
         if self.current_workspace_state.is_codex_modal_open {
             stack.add_child(ChildView::new(&self.codex_modal).finish());
         }
 
-        if FeatureFlag::CloudMode.is_enabled()
+        if has_warp_services()
+            && FeatureFlag::CloudMode.is_enabled()
             && self
                 .current_workspace_state
                 .is_cloud_agent_capacity_modal_open
+            && let Some(modals) = &self.hosted_modals
         {
-            stack.add_child(ChildView::new(&self.cloud_agent_capacity_modal).finish());
+            stack.add_child(ChildView::new(&modals.cloud_agent_capacity_modal).finish());
         }
 
         if let Some(lightbox_view) = &self.lightbox_view {

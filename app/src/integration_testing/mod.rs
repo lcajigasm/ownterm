@@ -20,6 +20,9 @@ pub mod goto_line;
 pub mod input;
 pub mod keybindings;
 pub mod launch_configs;
+#[cfg(target_os = "macos")]
+pub mod lifecycle;
+pub mod menus;
 pub mod navigation_palette;
 pub mod notebook;
 pub mod orchestration_navigation;

@@ -39,7 +39,7 @@ use session_sharing_protocol::common::ParticipantId;
 use task::TaskId;
 pub use telemetry::AIIdentifiers;
 use uuid::Uuid;
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_editor::render::model::LineCount;
 use warp_multi_agent_api::{AgentEvent, AgentType, diff_hunk as diff_hunk_api};
@@ -929,6 +929,11 @@ impl From<&Arc<AIApiError>> for RenderableAIError {
         // state rather than ERROR state.
         let is_user_error = !value.is_recoverable();
         match value.as_ref() {
+            AIApiError::Other(error) if ChannelState::channel() == Channel::Oss => {
+                let mut detail = error.root_cause().to_string();
+                redaction::redact_secrets(&mut detail);
+                Self::other(detail, is_user_error)
+            }
             AIApiError::QuotaLimit {
                 user_display_message,
             } => Self::QuotaLimit {

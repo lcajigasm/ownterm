@@ -8,6 +8,7 @@ use warp::tui_export::{
     UserTakeOverReason, register_tui_session_view_test_singletons,
 };
 use warpui_core::App;
+use warpui_core::r#async::Timer;
 
 use super::{
     BlockedActionPresentation, blocked_action_presentation, cancel_blocked_action,
@@ -94,13 +95,12 @@ fn allow_executes_the_exact_displayed_action() {
         let conversation_id = AIConversationId::new();
         let first = test_action("first");
         let displayed = test_action("displayed");
-        let executing_ids = Rc::new(RefCell::new(Vec::new()));
-        let executing_ids_for_event = executing_ids.clone();
+        let (executing, received) = async_channel::unbounded();
 
         app.update(|ctx| {
             ctx.subscribe_to_model(&action_model, move |_, event, _| {
                 if let BlocklistAIActionEvent::ExecutingAction(action_id) = event {
-                    executing_ids_for_event.borrow_mut().push(action_id.clone());
+                    executing.try_send(action_id.clone()).unwrap();
                 }
             });
             action_model.update(ctx, |action_model, ctx| {
@@ -110,7 +110,26 @@ fn allow_executes_the_exact_displayed_action() {
             });
         });
 
-        assert_eq!(executing_ids.borrow().first(), Some(&displayed.id));
+        // Approval checks file identities asynchronously before dispatch.
+        let result = futures::future::select(
+            Box::pin(received.recv()),
+            Box::pin(Timer::after(Duration::from_secs(3))),
+        )
+        .await;
+        let futures::future::Either::Left((Ok(executed), _)) = result else {
+            panic!("displayed action did not start");
+        };
+        assert_eq!(executed, displayed.id);
+        assert!(received.is_empty());
+        action_model.read(&app, |model, _| {
+            assert_eq!(
+                model
+                    .get_pending_actions_for_conversation(&conversation_id)
+                    .map(|action| action.id.clone())
+                    .collect::<Vec<_>>(),
+                vec![AIAgentActionId::from("first".to_owned())]
+            );
+        });
     });
 }
 

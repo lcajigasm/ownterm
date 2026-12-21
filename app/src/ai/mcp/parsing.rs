@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use handlebars::{get_arguments, render_template};
-#[cfg(feature = "local_fs")]
 use serde::Deserialize;
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
 
 use crate::ai::mcp::templatable::{JsonTemplate, TemplatableMCPServer, TemplateVariable};
 use crate::ai::mcp::templatable_installation::{
@@ -10,6 +11,70 @@ use crate::ai::mcp::templatable_installation::{
 };
 #[cfg(feature = "local_fs")]
 use crate::ai::mcp::{JSONMCPServer, JSONTransportType};
+
+// Parsing directly to Value silently replaces earlier keys, including escaped aliases.
+struct UniqueFields(Value);
+
+impl<'de> Deserialize<'de> for UniqueFields {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ConfigVisitor;
+
+        impl<'de> Visitor<'de> for ConfigVisitor {
+            type Value = Value;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("JSON with unique object keys")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if fields.contains_key(&key) {
+                        return Err(A::Error::custom(
+                            "duplicate MCP server name or configuration key",
+                        ));
+                    }
+                    fields.insert(key, map.next_value::<UniqueFields>()?.0);
+                }
+                Ok(Value::Object(fields))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = sequence.next_element::<UniqueFields>()? {
+                    values.push(value.0);
+                }
+                Ok(Value::Array(values))
+            }
+
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+                Ok(value.into())
+            }
+        }
+
+        deserializer.deserialize_any(ConfigVisitor).map(Self)
+    }
+}
 
 /// Normalize MCP JSON input to ensure it has a server name wrapper.
 ///
@@ -27,7 +92,7 @@ pub(crate) fn normalize_mcp_json(json_str: &str) -> serde_json::Result<String> {
         format!("{{{json}}}")
     };
 
-    let value: serde_json::Value = serde_json::from_str(&json_for_parsing)?;
+    let UniqueFields(value) = serde_json::from_str(&json_for_parsing)?;
 
     // Check if this is a single server definition (has command or url at top level)
     let is_single_server = value.get("command").is_some() || value.get("url").is_some();
@@ -246,7 +311,7 @@ impl ParsedTemplatableMCPServerResult {
             format!("{{{json}}}")
         };
 
-        let config: serde_json::Value = serde_json::from_str(&json)?;
+        let UniqueFields(config) = serde_json::from_str(&json)?;
         let template_jsons = TemplatableMCPServer::find_template_map_strict(&config);
 
         Ok(template_jsons
@@ -267,7 +332,7 @@ impl ParsedTemplatableMCPServerResult {
             format!("{{{json}}}")
         };
 
-        let config: serde_json::Value = serde_json::from_str(&json)?;
+        let UniqueFields(config) = serde_json::from_str(&json)?;
         let template_jsons = TemplatableMCPServer::find_template_map(config)?;
 
         Ok(template_jsons
@@ -371,6 +436,53 @@ impl ParsedTemplatableMCPServerResult {
             templatable_mcp_server,
             templatable_mcp_server_installation,
             variable_values,
+        }
+    }
+}
+
+#[cfg(feature = "local_fs")]
+pub(crate) fn installation_preview(
+    installation: &TemplatableMCPServerInstallation,
+) -> Option<String> {
+    transport_preview(&resolve_json(installation))
+}
+
+#[cfg(feature = "local_fs")]
+fn transport_preview(json: &str) -> Option<String> {
+    use crate::ai::mcp::{MCPServer, MCPServerExt, TransportType};
+
+    let servers = MCPServer::from_user_json(json).ok()?;
+    let [server] = servers.as_slice() else {
+        return None;
+    };
+    match &server.transport_type {
+        TransportType::CLIServer(cli) => {
+            let command = &cli.command;
+            if command.is_empty() || command.len() > 512 || command.trim() != command {
+                return None;
+            }
+            let cwd = if cli.cwd_parameter.is_some() {
+                ", custom working directory"
+            } else {
+                ""
+            };
+            Some(format!(
+                "Run {:?} ({} args, {} env vars{cwd})",
+                command,
+                cli.args.len(),
+                cli.static_env_vars.len()
+            ))
+        }
+        TransportType::ServerSentEvents(http) => {
+            let url = url::Url::parse(&http.url).ok()?;
+            if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+                return None;
+            }
+            Some(format!(
+                "Connect to {} ({} headers)",
+                url.origin().ascii_serialization(),
+                http.headers.len()
+            ))
         }
     }
 }

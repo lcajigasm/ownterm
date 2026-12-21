@@ -533,7 +533,8 @@ impl AvailableShells {
     ///    If it exists, then we return it. This covers all `KnownLocal` or `WSL` cases.
     /// 2. If we don't find it in the list, and the ShellLaunchData is `WSL`, that means
     ///    the wsl distro is no longer valid, so we return None.
-    /// 3. If we have `Executable`` data that has not matched the list, we convert it to
+    /// 3. OSS falls back to the configured shell for unknown executables.
+    ///    Other channels convert unmatched executable data to
     ///    a custom shell. This covers the case of either a Custom shell or a KnownLocal
     ///    that for whatever reason is no longer valid. An invalid Custom or KnownLocal
     ///    will still be validated before launching a shell (and fall back to default),
@@ -569,6 +570,10 @@ impl AvailableShells {
             })
             .cloned()
             .or_else(|| {
+                // A saved layout is not authorization to run an arbitrary binary.
+                if warp_core::channel::ChannelState::channel() == warp_core::channel::Channel::Oss {
+                    return None;
+                }
                 if let ShellLaunchData::Executable {
                     executable_path,
                     shell_type,

@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use warp_core::channel::{Channel, ChannelState};
 
 use ai::hooks::PromptProvenance;
 use ai::skills::{ParsedSkill, SkillPathOrigin, SkillReference};
@@ -79,6 +80,7 @@ use crate::global_resource_handles::GlobalResourceHandlesProvider;
 use crate::network::NetworkStatus;
 use crate::notebooks::editor::model::FileLinkResolutionContext;
 use crate::persistence::ModelEvent;
+use crate::search::slash_command_menu::static_commands::commands::COMMAND_REGISTRY;
 use crate::send_telemetry_from_ctx;
 use crate::server::server_api::AIApiError;
 #[cfg(not(target_family = "wasm"))]
@@ -103,6 +105,7 @@ const AGENT_SHELL_INTERRUPT_GRACE_PERIOD: Duration = Duration::from_millis(750);
 
 #[derive(Debug, Clone)]
 pub struct SessionContext {
+    pub(crate) terminal_session_id: Option<u64>,
     session_type: Option<SessionType>,
     shell: Option<ShellLaunchData>,
     current_working_directory: Option<String>,
@@ -111,6 +114,7 @@ pub struct SessionContext {
 impl SessionContext {
     pub fn from_session(session: &ActiveSession, app: &AppContext) -> Self {
         SessionContext {
+            terminal_session_id: session.session_id(app).map(u64::from),
             session_type: session.session_type(app),
             shell: session.shell_launch_data(app),
             current_working_directory: session.current_working_directory().cloned(),
@@ -159,6 +163,7 @@ impl SessionContext {
     #[cfg(test)]
     pub fn new_for_test() -> Self {
         SessionContext {
+            terminal_session_id: None,
             session_type: None,
             shell: None,
             current_working_directory: None,
@@ -168,6 +173,7 @@ impl SessionContext {
     #[cfg(test)]
     pub fn new_with_session_type_for_test(session_type: Option<SessionType>) -> Self {
         SessionContext {
+            terminal_session_id: None,
             session_type,
             shell: None,
             current_working_directory: None,
@@ -712,8 +718,7 @@ impl BlocklistAIController {
                     conversation_id, ..
                 } => {
                     // The queue changed; see whether its next request row needs a nudge.
-                    let next_row =
-                        QueuedQueryModel::as_ref(ctx).next_row_for_request(*conversation_id);
+                    let next_row = Self::available_request_row(*conversation_id, ctx);
                     match next_row {
                         Some(RequestRow::InjectedFollowup(_)) => {
                             me.maybe_interrupt_command_for_injection(*conversation_id, ctx);
@@ -2090,13 +2095,28 @@ impl BlocklistAIController {
             .push((suggestion, trigger));
     }
 
+    // Restored and injected rows can bypass the editor. Reject them before a queued prompt
+    // can interrupt a running tool or consume attachments, without skipping ahead in the queue.
+    fn available_request_row(
+        conversation_id: AIConversationId,
+        ctx: &AppContext,
+    ) -> Option<RequestRow<'_>> {
+        QueuedQueryModel::as_ref(ctx)
+            .next_row_for_request(conversation_id)
+            .filter(|request| {
+                COMMAND_REGISTRY
+                    .unavailable_prompt_command(request.row().text())
+                    .is_none()
+            })
+    }
+
     fn has_ready_primary_injected_followup(
         &self,
         conversation_id: AIConversationId,
         ctx: &AppContext,
     ) -> bool {
         matches!(
-            QueuedQueryModel::as_ref(ctx).next_row_for_request(conversation_id),
+            Self::available_request_row(conversation_id, ctx),
             Some(RequestRow::InjectedFollowup(_))
         )
     }
@@ -2238,7 +2258,7 @@ impl BlocklistAIController {
         ctx: &mut ModelContext<Self>,
     ) -> Option<AIAgentInput> {
         self.maybe_interrupt_command_for_injection(conversation_id, ctx);
-        let request_row = QueuedQueryModel::as_ref(ctx).next_row_for_request(conversation_id)?;
+        let request_row = Self::available_request_row(conversation_id, ctx)?;
         // A prompt an agent hook asked for starts a turn of its own, through `send_query`, so
         // it runs the prompt hooks and gets a turn id; it is never folded into a running turn.
         if request_row.row().origin() == QueuedQueryOrigin::HookFollowUp {
@@ -2351,6 +2371,10 @@ impl BlocklistAIController {
         block_id: &BlockId,
         ctx: &mut ModelContext<Self>,
     ) {
+        // A queued follow-up does not authorize an extra model call with a shell snapshot.
+        if ChannelState::channel() == Channel::Oss {
+            return;
+        }
         if self
             .commands_interrupted_for_injection
             .get(&conversation_id)
@@ -3770,6 +3794,18 @@ impl BlocklistAIController {
 
         if self.cancel_via_external_harness(conversation_id, ctx) {
             return CancellationRoute::ExternalHarness;
+        }
+
+        // The shell process can outlive its tool action after the first command snapshot.
+        if reason == CancellationReason::ManuallyCancelled
+            && ChannelState::channel() == Channel::Oss
+        {
+            self.action_model
+                .as_ref(ctx)
+                .shell_command_executor(ctx)
+                .update(ctx, |executor, ctx| {
+                    executor.interrupt_for_manual_stop(conversation_id, ctx);
+                });
         }
 
         if !self

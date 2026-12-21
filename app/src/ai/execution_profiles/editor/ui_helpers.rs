@@ -618,11 +618,13 @@ pub fn render_permissions_section(
         );
     }
 
-    column.add_child(
-        Container::new(render_plan_auto_sync_toggle(appearance, view, profile_data))
-            .with_margin_top(16.)
-            .finish(),
-    );
+    if crate::workspace::has_warp_services() {
+        column.add_child(
+            Container::new(render_plan_auto_sync_toggle(appearance, view, profile_data))
+                .with_margin_top(16.)
+                .finish(),
+        );
+    }
 
     Container::new(column.finish())
         .with_margin_bottom(24.)

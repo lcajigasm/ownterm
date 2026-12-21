@@ -25,6 +25,7 @@ pub mod history_model;
 pub mod inline_action;
 mod input_mode_policy;
 mod input_model;
+mod permission_paths;
 mod permissions;
 mod persistence;
 pub mod prompt;
@@ -42,6 +43,7 @@ pub(crate) mod view_util;
 // Consumed by `tui_export` for the `warp_tui` frontend.
 #[cfg_attr(not(feature = "tui"), allow(unused_imports))]
 pub use action_model::AIActionStatus;
+pub(crate) use action_model::TOOL_APPROVAL_TTL;
 pub(crate) use action_model::recording_controller::{RecordingController, video_recording_enabled};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use action_model::recording_finalize::{

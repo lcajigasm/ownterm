@@ -268,7 +268,7 @@ fn resolve_tab_config_shell(name: &str, ctx: &AppContext) -> Option<AvailableShe
     AvailableShell::try_from(name).ok()
 }
 const WARP_SHELL_COMPATIBILITY_DOCS: &str =
-    "https://docs.warp.dev/getting-started/supported-shells";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#shells-and-ssh";
 // Default minimum width for a newly created Agent Mode pane so that it is legible. Called "default"
 // because this value may be too large for small windows. In that case, we fall back to 50% of the
 // window width.
@@ -2619,6 +2619,9 @@ impl PaneGroup {
         open_source: SharedSessionActionSource,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !crate::workspace::has_warp_services() {
+            return;
+        }
         let Some(terminal_view) = self.terminal_view_from_pane_id(terminal_pane_id, ctx) else {
             log::warn!("Tried to open share session modal for non-existent terminal pane");
             return;
@@ -2657,6 +2660,9 @@ impl PaneGroup {
         terminal_pane_id: TerminalPaneId,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !crate::workspace::has_warp_services() {
+            return;
+        }
         self.share_session_modal.update(ctx, |modal, ctx| {
             modal.open_denied(terminal_pane_id, ctx);
         });

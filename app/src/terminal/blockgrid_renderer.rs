@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::ops::{Neg, RangeInclusive};
+use std::sync::LazyLock;
 
 use pathfinder_color::ColorU;
 use warpui::fonts::{FamilyId, Properties, Weight};
@@ -10,7 +10,7 @@ use warpui::{AppContext, Element, EntityId, PaintContext};
 use super::model::SecretHandle;
 use super::model::ansi::{CursorShape, CursorStyle};
 use super::model::grid::RespectDisplayedOutput;
-use super::model::image_map::StoredImageMetadata;
+use super::model::image_store::TerminalImageStore;
 use crate::settings::EnforceMinimumContrast;
 use crate::terminal::grid_renderer::{CellGlyphCache, render_cursor, render_grid};
 use crate::terminal::model::ObfuscateSecrets;
@@ -60,7 +60,7 @@ pub trait BlockGridRenderer {
         properties: Properties,
         block_grid_params: &BlockGridParams,
         visible_cursor_shape: Option<CursorShape>,
-        image_metadata: &HashMap<u32, StoredImageMetadata>,
+        image_metadata: &TerminalImageStore,
         ctx: &mut PaintContext,
         app: &AppContext,
     );
@@ -103,7 +103,7 @@ impl BlockGridRenderer for BlockGrid {
         properties: Properties,
         block_grid_params: &BlockGridParams,
         visible_cursor_shape: Option<CursorShape>,
-        image_metadata: &HashMap<u32, StoredImageMetadata>,
+        image_metadata: &TerminalImageStore,
         ctx: &mut PaintContext,
         app: &AppContext,
     ) {
@@ -174,6 +174,7 @@ impl BlockGridRenderer for BlockGrid {
         ctx: &mut PaintContext,
         app: &AppContext,
     ) {
+        static EMPTY: LazyLock<TerminalImageStore> = LazyLock::new(TerminalImageStore::default);
         let mut glyphs = CellGlyphCache::default();
         self.draw(
             grid_origin,
@@ -188,7 +189,7 @@ impl BlockGridRenderer for BlockGrid {
             Properties::default(),
             block_grid_params,
             None,
-            &HashMap::new(),
+            &EMPTY,
             ctx,
             app,
         )

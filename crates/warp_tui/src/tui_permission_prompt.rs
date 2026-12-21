@@ -2,8 +2,9 @@
 
 use warp::tui_export::{
     AIAgentActionId, BlocklistAIActionEvent, BlocklistAIActionModel, OptionFooter, OptionRow,
-    OptionSnapshot, OptionSourceStatus,
+    OptionSnapshot, OptionSourceStatus, SessionId,
 };
+use warp_core::channel::{Channel, ChannelState};
 use warpui_core::elements::CrossAxisAlignment;
 use warpui_core::elements::tui::{
     Modifier, TuiChildView, TuiContainer, TuiElement, TuiFlex, TuiParentElement, TuiText,
@@ -83,9 +84,58 @@ pub(crate) enum TuiPermissionPromptEvent {
     LayoutChanged,
 }
 
+#[derive(PartialEq)]
+struct PermissionTarget {
+    session_id: Option<SessionId>,
+    host: String,
+    directory: Option<String>,
+}
+
+impl PermissionTarget {
+    fn capture(model: &ModelHandle<BlocklistAIActionModel>, app: &AppContext) -> Self {
+        let active = model.as_ref(app).active_session(app);
+        let active = active.as_ref(app);
+        let host = active
+            .session(app)
+            .map(|session| {
+                let kind = if session.is_local() {
+                    "local"
+                } else {
+                    "remote"
+                };
+                format!("{kind} {:?}@{:?}", session.user(), session.hostname())
+            })
+            .unwrap_or_else(|| "unknown".to_owned());
+        Self {
+            session_id: active.session_id(app),
+            host,
+            directory: active.current_working_directory().cloned(),
+        }
+    }
+
+    fn label(&self) -> String {
+        let directory = self
+            .directory
+            .as_ref()
+            .map(|cwd| format!("{cwd:?}"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let lifetime = if ChannelState::channel() == Channel::Oss {
+            let minutes = warp::tui_export::TOOL_APPROVAL_TTL.as_secs() / 60;
+            format!("  ·  Request expires after {minutes} min")
+        } else {
+            String::new()
+        };
+        format!(
+            "Session: {}  ·  Allow once{lifetime}\nDirectory: {directory}",
+            self.host
+        )
+    }
+}
+
 /// Reusable selector for one blocked tool action.
 pub(crate) struct TuiPermissionPrompt {
     action_model: ModelHandle<BlocklistAIActionModel>,
+    target: PermissionTarget,
     action_id: AIAgentActionId,
     selector: ViewHandle<TuiOptionSelector>,
     body_editor: Option<ViewHandle<TuiEditorView>>,
@@ -148,6 +198,12 @@ impl TuiPermissionPrompt {
             if matches!(
                 event,
                 BlocklistAIActionEvent::ActionBlockedOnUserConfirmation(_)
+            ) {
+                prompt.target = PermissionTarget::capture(&prompt.action_model, ctx);
+            }
+            if matches!(
+                event,
+                BlocklistAIActionEvent::ActionBlockedOnUserConfirmation(_)
                     | BlocklistAIActionEvent::ExecutingAction(_)
                     | BlocklistAIActionEvent::FinishedAction { .. }
             ) {
@@ -157,6 +213,7 @@ impl TuiPermissionPrompt {
         });
 
         Self {
+            target: PermissionTarget::capture(&action_model, ctx),
             action_model,
             action_id,
             selector,
@@ -213,7 +270,13 @@ impl TuiPermissionPrompt {
     ) {
         match event {
             TuiOptionSelectorEvent::Confirmed { id } if id == YES_ID => {
-                ctx.emit(TuiPermissionPromptEvent::AcceptRequested);
+                if self.is_active(ctx) {
+                    if self.target == PermissionTarget::capture(&self.action_model, ctx) {
+                        ctx.emit(TuiPermissionPromptEvent::AcceptRequested);
+                    } else {
+                        ctx.emit(TuiPermissionPromptEvent::RejectRequested);
+                    }
+                }
             }
             TuiOptionSelectorEvent::Confirmed { id } if id == NO_ID => {
                 ctx.emit(TuiPermissionPromptEvent::RejectRequested);
@@ -291,15 +354,26 @@ pub(crate) fn render_permission_card(
         .with_padding_x(1)
         .finish();
     let mut body_content = TuiFlex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    let target = &prompt.as_ref(app).target;
+    body_content.add_child(
+        TuiText::new(target.label())
+            .with_style(builder.primary_text_style())
+            .finish(),
+    );
+    if *target != PermissionTarget::capture(&prompt.as_ref(app).action_model, app) {
+        body_content.add_child(
+            TuiText::new("Session or directory changed. Approval expired.")
+                .with_style(builder.attention_glyph_style())
+                .finish(),
+        );
+    }
     if let Some(body) = body {
         body_content.add_child(body);
-        body_content.add_child(TuiText::new(" ").finish());
     }
     body_content.add_child(TuiChildView::new(prompt).finish());
     let body = TuiContainer::new(body_content.finish())
         .with_background(builder.permission_surface_background())
         .with_padding_x(3)
-        .with_padding_y(1)
         .finish();
     TuiFlex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)

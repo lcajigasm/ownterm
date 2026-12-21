@@ -130,7 +130,8 @@ impl Requests {
             ai_execution_context: None,
         };
 
-        if cached_request_limit_info.is_none()
+        if crate::workspace::has_warp_services()
+            && cached_request_limit_info.is_none()
             && AuthStateProvider::as_ref(ctx).get().is_logged_in()
         {
             let ai_client = requests.ai_client.clone();
@@ -173,6 +174,9 @@ impl Requests {
         team_uid: Option<ServerId>,
         ctx: &mut ModelContext<Self>,
     ) {
+        if !crate::workspace::has_warp_services() {
+            return;
+        }
         let server_api = self.server_api.clone();
         let raw_request = request.trim();
         let request_for_api = raw_request.to_string();

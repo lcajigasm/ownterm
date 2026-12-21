@@ -197,6 +197,7 @@ fn should_autoexecute_duplicate_launched_agent_denial() {
 
 #[test]
 fn execute_denies_duplicate_launched_agent() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::App);
         state.executor.update(&mut app, |executor, _ctx| {
@@ -752,6 +753,7 @@ fn should_not_autoexecute_approved_remote_non_warp_plan_without_default_auth_sec
 
 #[test]
 fn execute_denies_disapproved_plan_config() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::App);
         persist_plan_config(
@@ -786,6 +788,7 @@ fn execute_denies_disapproved_plan_config() {
 
 #[test]
 fn execute_denies_never_allow_profile_setting() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::App);
         set_run_agents_permission(&mut app, RunAgentsPermission::NeverAllow);
@@ -818,6 +821,7 @@ fn execute_denies_never_allow_profile_setting() {
 
 #[test]
 fn autonomous_mode_autoexecutes_and_does_not_deny_missing_api_key() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::Sdk);
         set_run_agents_permission(&mut app, RunAgentsPermission::NeverAllow);
@@ -851,6 +855,7 @@ fn autonomous_mode_autoexecutes_and_does_not_deny_missing_api_key() {
 
 #[test]
 fn execute_publishes_every_parent_owned_plan_before_dispatch() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::Sdk);
         BlocklistAIHistoryModel::handle(&app).update(&mut app, |model, ctx| {
@@ -932,6 +937,7 @@ fn execute_publishes_every_parent_owned_plan_before_dispatch() {
 /// `cancel_execution` cleared the pending marker that `is_pending` guards on.
 #[test]
 fn cancel_during_plan_publication_does_not_dispatch_children() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::Sdk);
         BlocklistAIHistoryModel::handle(&app).update(&mut app, |model, ctx| {
@@ -1055,6 +1061,7 @@ fn should_autoexecute_for_child_conversation_without_plan_or_profile() {
 
 #[test]
 fn child_run_agents_executes_when_multi_level_orchestration_enabled() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _flag = FeatureFlag::MultiLevelOrchestration.override_enabled(true);
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::App);
@@ -1099,6 +1106,7 @@ fn child_run_agents_executes_when_multi_level_orchestration_enabled() {
 
 #[test]
 fn execute_denies_child_run_agents_when_multi_level_orchestration_disabled() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _flag = FeatureFlag::MultiLevelOrchestration.override_enabled(false);
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::App);
@@ -1154,6 +1162,7 @@ fn execute_denies_child_run_agents_when_multi_level_orchestration_disabled() {
 
 #[test]
 fn execute_denies_remote_non_warp_harness_without_default_auth_secret() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let state = initialize_run_agents_test(&mut app, ExecutionMode::App);
         let action = remote_run_agents_action("codex");
@@ -1265,5 +1274,33 @@ fn populate_default_auth_secret_for_autoexecute_uses_persisted_secret() {
             request.harness_auth_secret_name.as_deref(),
             Some("default-anthropic-key")
         );
+    });
+}
+
+#[test]
+fn ownterm_denies_managed_children_before_hooks_or_dispatch() {
+    App::test((), |mut app| async move {
+        let state = initialize_run_agents_test(&mut app, ExecutionMode::App);
+        let requests = subscribe_to_start_agent_requests(&mut app, &state.start_agent_executor);
+        for harness in ["oz", "claude", "codex"] {
+            let action = remote_run_agents_action(harness);
+            let execution = state.executor.update(&mut app, |executor, ctx| {
+                executor
+                    .execute(
+                        ExecuteActionInput {
+                            action: &action,
+                            conversation_id: state.conversation_id,
+                        },
+                        ctx,
+                    )
+                    .into()
+            });
+            assert!(matches!(execution,
+                AnyActionExecution::Sync(AIAgentActionResultType::RunAgents(
+                    RunAgentsResult::Denied { reason }
+                )) if reason == StartAgentRequest::HOSTED_ONLY
+            ));
+        }
+        requests.read(&app, |requests, _| assert!(requests.0.is_empty()));
     });
 }

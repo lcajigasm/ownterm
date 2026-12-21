@@ -21,7 +21,7 @@ use warp::tui_export::{
     LLMPreferences, LLMPreferencesEvent, OptionRow, OptionSnapshot, OptionSourceStatus,
     PendingCloudLaunch, PendingHandoff, ServerApiProvider, SnapshotUploadTarget, TerminalModel,
     UserWorkspaces, UserWorkspacesEvent, execute_handoff, handoff_dispatch_error,
-    oz_model_snapshot, prepare_handoff, suggest_handoff_environment,
+    oz_model_snapshot, prepare_handoff, slash_commands, suggest_handoff_environment,
 };
 use warpui::{AppContext, Entity, EntityId, ModelContext, ModelHandle, SingletonEntity as _};
 
@@ -119,7 +119,9 @@ impl TuiHandoffModel {
         argument: Option<String>,
         ctx: &mut AppContext,
     ) -> Result<ModelHandle<Self>, TuiHandoffPreparationFailure> {
-        if !AISettings::as_ref(ctx).is_cloud_handoff_enabled(ctx) {
+        if !slash_commands::MOVE_TO_CLOUD.available_on_current_channel()
+            || !AISettings::as_ref(ctx).is_cloud_handoff_enabled(ctx)
+        {
             return Err(TuiHandoffPreparationFailure {
                 replacement_input: None,
                 message: "Cloud handoff is unavailable.".to_owned(),

@@ -122,14 +122,16 @@ pub fn get_secret_obfuscation_mode(app: &AppContext) -> ObfuscateSecrets {
 pub fn get_effective_secret_display_mode(
     safe_mode_settings: &SafeModeSettings,
 ) -> SecretDisplayMode {
-    // Check if user has migrated to new setting (non-default value or explicit setting)
-    let current_mode = *safe_mode_settings.secret_display_mode.value();
-    let legacy_hide_secrets = *safe_mode_settings.hide_secrets_in_block_list.value();
-
-    // If the new setting is at default and legacy setting is non-default, migrate
-    if current_mode == SecretDisplayMode::default() && legacy_hide_secrets {
-        SecretDisplayMode::from_legacy_hide_secrets(legacy_hide_secrets)
+    let mode = &safe_mode_settings.secret_display_mode;
+    if mode.is_value_explicitly_set() {
+        *mode.value()
     } else {
-        current_mode
+        SecretDisplayMode::from_legacy_hide_secrets(
+            *safe_mode_settings.hide_secrets_in_block_list.value(),
+        )
     }
 }
+
+#[cfg(test)]
+#[path = "safe_mode_settings_tests.rs"]
+mod tests;

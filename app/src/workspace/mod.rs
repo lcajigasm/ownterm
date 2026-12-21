@@ -24,6 +24,7 @@ mod toast_stack;
 pub mod util;
 pub mod view;
 
+pub(crate) use action::workflow_requires_warp_services;
 pub use action::{
     AutoCloudHandoffTrigger, CommandSearchOptions, InitContent, RestoreConversationLayout,
     TabContextMenuAnchor, VerticalTabsPaneContextMenuTarget, WorkspaceAction,
@@ -88,16 +89,18 @@ pub fn init(app: &mut AppContext) {
     crate::tab_configs::remove_confirmation_dialog::init(app);
     hoa_onboarding::init(app);
     tab_configs::session_config_modal::init(app);
-    view::launch_modal::oz_launch::init(app);
-    view::openwarp_launch_modal::init(app);
-    view::orchestration_launch_modal::init(app);
+    if has_warp_services() {
+        view::launch_modal::oz_launch::init(app);
+        view::openwarp_launch_modal::init(app);
+        view::orchestration_launch_modal::init(app);
+        view::auto_handoff_sleep_modal::init(app);
+        view::chatgpt_plan_modal::init(app);
+        view::free_ai_removal_modal::init(app);
+        view::cloud_agent_capacity_modal::init(app);
+    }
     view::agent_cli_launch_modal::init(app);
     view::feature_intro_modal::init(app);
-    view::auto_handoff_sleep_modal::init(app);
-    view::chatgpt_plan_modal::init(app);
-    view::cloud_agent_capacity_modal::init(app);
     view::codex_modal::init(app);
-    view::free_ai_removal_modal::init(app);
     view::global_search::view::GlobalSearchView::init(app);
     view::right_panel::RightPanelView::init(app);
     header_toolbar_editor::init(app);
@@ -138,24 +141,28 @@ pub fn init(app: &mut AppContext) {
     ]);
 
     if ChannelState::enable_debug_features() {
-        let crash_description = if cfg!(target_os = "macos") {
-            "Crash the app (for testing sentry-cocoa)"
-        } else {
-            "Crash the app (for testing sentry-native)"
-        };
-        app.register_editable_bindings([
-            EditableBinding::new("workspace:crash", crash_description, WorkspaceAction::Crash)
+        if has_warp_services() {
+            let crash_description = if cfg!(target_os = "macos") {
+                "Crash the app (for testing sentry-cocoa)"
+            } else {
+                "Crash the app (for testing sentry-native)"
+            };
+            app.register_editable_bindings([
+                EditableBinding::new("workspace:crash", crash_description, WorkspaceAction::Crash)
+                    .with_context_predicate(id!("Workspace")),
+                EditableBinding::new(
+                    "workspace:panic",
+                    "Trigger a panic (for testing sentry-rust)",
+                    WorkspaceAction::Panic,
+                )
                 .with_context_predicate(id!("Workspace")),
+            ]);
+        }
+        app.register_editable_bindings([
             EditableBinding::new(
                 "workspace:log_review_comment_send_status_for_active_tab",
                 "[Debug] Log review comment send status for active tab",
                 WorkspaceAction::LogReviewCommentSendStatusForActiveTab,
-            )
-            .with_context_predicate(id!("Workspace")),
-            EditableBinding::new(
-                "workspace:panic",
-                "Trigger a panic (for testing sentry-rust)",
-                WorkspaceAction::Panic,
             )
             .with_context_predicate(id!("Workspace")),
             EditableBinding::new(
@@ -179,12 +186,14 @@ pub fn init(app: &mut AppContext) {
                     "[Debug] Open Build Plan Migration Modal",
                     WorkspaceAction::OpenBuildPlanMigrationModal,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:reset_build_plan_migration_modal_state",
                     "[Debug] Reset Build Plan Migration Modal State",
                     WorkspaceAction::ResetBuildPlanMigrationModalState,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:debug_reset_aws_bedrock_login_banner_dismissed",
@@ -197,36 +206,42 @@ pub fn init(app: &mut AppContext) {
                     "[Debug] Open Oz Launch Modal",
                     WorkspaceAction::OpenOzLaunchModal,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:reset_oz_launch_modal_state",
                     "[Debug] Reset Oz Launch Modal State",
                     WorkspaceAction::ResetOzLaunchModalState,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:open_openwarp_launch_modal",
                     "[Debug] Open OpenWarp Launch Modal",
                     WorkspaceAction::OpenOpenWarpLaunchModal,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:reset_openwarp_launch_modal_state",
                     "[Debug] Reset OpenWarp Launch Modal State",
                     WorkspaceAction::ResetOpenWarpLaunchModalState,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:open_orchestration_launch_modal",
                     "[Debug] Open Orchestration Launch Modal",
                     WorkspaceAction::OpenOrchestrationLaunchModal,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:reset_orchestration_launch_modal_state",
                     "[Debug] Reset Orchestration Launch Modal State",
                     WorkspaceAction::ResetOrchestrationLaunchModalState,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:open_agent_cli_launch_modal",
@@ -257,42 +272,49 @@ pub fn init(app: &mut AppContext) {
                     "[Debug] Open Auto-Handoff Sleep Modal",
                     WorkspaceAction::OpenAutoHandoffSleepModal,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:reset_auto_handoff_sleep_modal_state",
                     "[Debug] Reset Auto-Handoff Sleep Modal State",
                     WorkspaceAction::ResetAutoHandoffSleepModalState,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:open_chatgpt_plan_modal",
                     "[Debug] Open ChatGPT Plan Modal",
                     WorkspaceAction::OpenChatGPTPlanModal,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:reset_chatgpt_plan_modal_state",
                     "[Debug] Reset ChatGPT Plan Modal State",
                     WorkspaceAction::ResetChatGPTPlanModalState,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:trigger_auto_handoff_to_cloud",
                     "[Debug] Trigger Auto-Handoff to Cloud",
                     WorkspaceAction::TriggerAutoHandoffToCloud,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:open_free_ai_removal_modal",
                     "[Debug] Open Free AI Removal Modal",
                     WorkspaceAction::OpenFreeAiRemovalModal,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:reset_free_ai_removal_modal_state",
                     "[Debug] Reset Free AI Removal Modal State",
                     WorkspaceAction::ResetFreeAiRemovalModalState,
                 )
+                .with_enabled(has_warp_services)
                 .with_context_predicate(id!("Workspace")),
                 EditableBinding::new(
                     "workspace:install_opencode_warp_plugin",
@@ -660,6 +682,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Team Notebook"),
             WorkspaceAction::CreateTeamNotebook,
         )
+        .with_enabled(has_warp_services)
         .with_custom_action(CustomAction::NewTeamNotebook)
         .with_context_predicate(
             id!("Workspace")
@@ -674,6 +697,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Personal Notebook"),
             WorkspaceAction::CreatePersonalNotebook,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::Notebooks.as_str())
         .with_custom_action(CustomAction::NewPersonalNotebook)
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE)),
@@ -683,6 +707,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Team Workflow"),
             WorkspaceAction::CreateTeamWorkflow,
         )
+        .with_enabled(has_warp_services)
         .with_custom_action(CustomAction::NewTeamWorkflow)
         .with_context_predicate(
             id!("Workspace")
@@ -697,6 +722,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Personal Workflow"),
             WorkspaceAction::CreatePersonalWorkflow,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::Workflow.as_str())
         .with_custom_action(CustomAction::NewPersonalWorkflow)
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE)),
@@ -706,6 +732,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Team Folder"),
             WorkspaceAction::CreateTeamFolder,
         )
+        .with_enabled(has_warp_services)
         .with_context_predicate(
             id!("Workspace")
                 & id!(flags::ENABLE_WARP_DRIVE)
@@ -719,6 +746,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Personal Folder"),
             WorkspaceAction::CreatePersonalFolder,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::Folders.as_str())
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE) & id!("IsOnline")),
         EditableBinding::new(
@@ -759,7 +787,9 @@ pub fn init(app: &mut AppContext) {
             id!("Workspace") & id!(flags::IS_ANY_AI_ENABLED) & !id!("Workspace_PaneDragging"),
         )
         .with_enabled(|| {
-            FeatureFlag::AgentView.is_enabled() && FeatureFlag::CloudMode.is_enabled()
+            has_warp_services()
+                && FeatureFlag::AgentView.is_enabled()
+                && FeatureFlag::CloudMode.is_enabled()
         }),
         EditableBinding::new(
             "workspace:toggle_left_panel",
@@ -828,6 +858,7 @@ pub fn init(app: &mut AppContext) {
             BindingDescription::new("Left Panel: Warp Drive"),
             WorkspaceAction::ToggleWarpDrive,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::Navigation.as_str())
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE))
         .with_mac_key_binding("ctrl-4")
@@ -855,6 +886,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "Warp Drive"),
             WorkspaceAction::ToggleWarpDrive,
         )
+        .with_enabled(has_warp_services)
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE)),
         EditableBinding::new(
             TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
@@ -1204,10 +1236,11 @@ pub fn init(app: &mut AppContext) {
             },
         )
         .with_context_predicate(id!("Workspace"))
+        .with_enabled(has_warp_services)
         .with_custom_action(CustomAction::SearchDrive),
     ]);
 
-    if FeatureFlag::Autoupdate.is_enabled() {
+    if has_warp_services() && FeatureFlag::Autoupdate.is_enabled() {
         app.register_editable_bindings([
             EditableBinding::new(
                 "workspace:update_and_relaunch",
@@ -1238,7 +1271,7 @@ pub fn init(app: &mut AppContext) {
     .with_group(bindings::BindingGroup::Settings.as_str())
     .with_context_predicate(id!("Workspace") & !id!("IsAnonymousUser"))]);
 
-    if !FeatureFlag::AvatarInTabBar.is_enabled() {
+    if has_warp_services() && !FeatureFlag::AvatarInTabBar.is_enabled() {
         app.register_editable_bindings([EditableBinding::new(
             "workspace:toggle_resource_center",
             "Toggle resource center",
@@ -1255,6 +1288,7 @@ pub fn init(app: &mut AppContext) {
             "Export all Warp Drive objects",
             WorkspaceAction::ExportAllWarpDriveObjects,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::Settings.as_str())
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE))]);
     }
@@ -1268,6 +1302,7 @@ pub fn init(app: &mut AppContext) {
                 "Install Oz CLI globally for use outside of Warp",
                 WorkspaceAction::InstallOz,
             )
+            .with_enabled(has_warp_services)
             .with_group(bindings::BindingGroup::Settings.as_str())
             .with_context_predicate(id!("Workspace")),
             EditableBinding::new(
@@ -1275,6 +1310,7 @@ pub fn init(app: &mut AppContext) {
                 "Undo global Oz CLI installation (oz will still work within Warp)",
                 WorkspaceAction::UninstallOz,
             )
+            .with_enabled(has_warp_services)
             .with_group(bindings::BindingGroup::Settings.as_str())
             .with_context_predicate(id!("Workspace")),
         ]);
@@ -1298,7 +1334,7 @@ pub fn init(app: &mut AppContext) {
         }
     }
 
-    if FeatureFlag::Changelog.is_enabled() {
+    if has_warp_services() && FeatureFlag::Changelog.is_enabled() {
         app.register_editable_bindings([
             // Always show the "View latest changelog" action in the command palette,
             // but without a keybinding when the update toast is not visible.
@@ -1346,7 +1382,7 @@ pub fn init(app: &mut AppContext) {
             "Toggle OwnTerm AI",
             WorkspaceAction::ToggleAIAssistant,
         )
-        .with_enabled(|| !FeatureFlag::AgentMode.is_enabled())
+        .with_enabled(|| has_warp_services() && !FeatureFlag::AgentMode.is_enabled())
         .with_context_predicate(id!("Workspace") & id!(flags::IS_ANY_AI_ENABLED))
         .with_group(bindings::BindingGroup::WarpAi.as_str())
         // We use the same custom action as AM so that we don't have
@@ -1364,6 +1400,7 @@ pub fn init(app: &mut AppContext) {
                 ),
             WorkspaceAction::CreateTeamEnvVarCollection,
         )
+        .with_enabled(has_warp_services)
         .with_custom_action(CustomAction::NewTeamEnvVars)
         .with_context_predicate(
             id!("Workspace")
@@ -1381,6 +1418,7 @@ pub fn init(app: &mut AppContext) {
                 ),
             WorkspaceAction::CreatePersonalEnvVarCollection,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::EnvVarCollection.as_str())
         .with_custom_action(CustomAction::NewPersonalEnvVars)
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE)),
@@ -1390,6 +1428,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Personal Prompt"),
             WorkspaceAction::CreatePersonalAIPrompt,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::WarpAi.as_str())
         .with_custom_action(CustomAction::NewPersonalAIPrompt)
         .with_context_predicate(
@@ -1401,6 +1440,7 @@ pub fn init(app: &mut AppContext) {
                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "New Team Prompt"),
             WorkspaceAction::CreateTeamAIPrompt,
         )
+        .with_enabled(has_warp_services)
         .with_group(bindings::BindingGroup::WarpAi.as_str())
         .with_custom_action(CustomAction::NewTeamAIPrompt)
         .with_context_predicate(
@@ -1435,12 +1475,14 @@ pub fn init(app: &mut AppContext) {
             "Import To Personal Drive",
             WorkspaceAction::ImportToPersonalDrive,
         )
+        .with_enabled(has_warp_services)
         .with_context_predicate(id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE)),
         EditableBinding::new(
             "workspace:import_to_team_drive",
             "Import To Team Drive",
             WorkspaceAction::ImportToTeamDrive,
         )
+        .with_enabled(has_warp_services)
         .with_context_predicate(
             id!("Workspace") & id!(flags::ENABLE_WARP_DRIVE) & id!("WarpDrive_BelongsToTeam"),
         ),
@@ -1689,8 +1731,29 @@ fn add_open_setting_pages_as_editable_binding(app: &mut AppContext) {
     ]);
 }
 
-/// Whether this build talks to Warp's account, billing, and community services.
-fn has_warp_services() -> bool {
+#[cfg(test)]
+thread_local! {
+    static WORKSPACE_TEST_CHANNEL: std::cell::Cell<Option<Channel>> = const { std::cell::Cell::new(None) };
+}
+
+/// Hosted UI fixtures must not change the process-wide channel or enable network clients.
+#[cfg(test)]
+pub(crate) fn hosted_workspace_fixture() -> impl Drop {
+    struct Guard(Option<Channel>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            WORKSPACE_TEST_CHANNEL.set(self.0);
+        }
+    }
+
+    Guard(WORKSPACE_TEST_CHANNEL.replace(Some(Channel::Integration)))
+}
+
+pub(crate) fn has_warp_services() -> bool {
+    #[cfg(test)]
+    if let Some(channel) = WORKSPACE_TEST_CHANNEL.get() {
+        return channel != Channel::Oss;
+    }
     ChannelState::channel() != Channel::Oss
 }
 

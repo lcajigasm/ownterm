@@ -417,7 +417,7 @@ fn active_exporter_distinguishes_invalid_credentials_from_policy_disable() {
         return;
     }
 
-    let _initialization = crate::tracing::init().unwrap();
+    let _initialization = crate::tracing::native::init().unwrap();
     warpui::App::test((), |mut app| async move {
         let original = crate::tracing::native::child_process_snapshot()
             .unwrap()

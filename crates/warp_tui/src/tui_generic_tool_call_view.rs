@@ -246,7 +246,20 @@ impl TuiGenericToolCallView {
             AIAgentActionType::ReadFiles(request) => request
                 .locations
                 .iter()
-                .map(|location| format!("  - {}", location.name))
+                .map(|location| {
+                    let path = &location.name;
+                    if location.lines.is_empty() {
+                        format!("  - {path:?} (whole file)")
+                    } else {
+                        let lines = location
+                            .lines
+                            .iter()
+                            .map(|range| format!("{}-{}", range.start, range.end))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("  - {path:?} (lines {lines})")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
             AIAgentActionType::UploadArtifact(request) => match &request.description {
@@ -258,38 +271,53 @@ impl TuiGenericToolCallView {
                 None => request.query.clone(),
             },
             AIAgentActionType::Grep { queries, path } => {
-                format!("{}\n  in {path}", queries.join("\n"))
+                format!("Queries: {queries:?}\nDirectory: {path:?}")
             }
             AIAgentActionType::FileGlob { patterns, path } => {
                 let path = path.as_deref().unwrap_or(".");
-                format!("{}\n  in {path}", patterns.join("\n"))
+                format!("Patterns: {patterns:?}\nDirectory: {path:?}")
             }
             AIAgentActionType::FileGlobV2 {
                 patterns,
                 search_dir,
             } => {
                 let path = search_dir.as_deref().unwrap_or(".");
-                format!("{}\n  in {path}", patterns.join("\n"))
+                format!("Patterns: {patterns:?}\nDirectory: {path:?}")
             }
-            AIAgentActionType::CallMCPTool { name, input, .. } => {
+            AIAgentActionType::CallMCPTool {
+                name,
+                input,
+                server_id,
+            } => {
                 let input =
                     serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
                 let header = match server_name {
-                    Some(server) => format!("{name} on {server}"),
-                    None => name.clone(),
+                    Some(server) => format!("{} on {}", name.escape_debug(), server.escape_debug()),
+                    None => name.escape_debug().to_string(),
                 };
-                if input == "{}" || input == "null" {
-                    header
-                } else {
-                    format!("{header}\n{input}")
-                }
+                let server = server_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "unspecified".to_owned());
+                format!("{header}\n{input}\nMCP server ID: {server}")
             }
-            AIAgentActionType::ReadMCPResource { name, uri, .. } => {
-                uri.clone().unwrap_or_else(|| name.clone())
+            AIAgentActionType::ReadMCPResource {
+                name,
+                uri,
+                server_id,
+            } => {
+                let server = server_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "unspecified".to_owned());
+                let resource = uri.as_ref().unwrap_or(name);
+                format!("Resource: {resource:?}\nMCP server ID: {server}")
             }
             AIAgentActionType::RequestComputerUse(request) => request.task_summary.clone(),
-            AIAgentActionType::WriteToLongRunningShellCommand { input, .. } => {
-                String::from_utf8_lossy(input).into_owned()
+            AIAgentActionType::WriteToLongRunningShellCommand {
+                block_id,
+                mode,
+                input,
+            } => {
+                format!("Block: {block_id:?} · Mode: {mode:?}\nInput: {input:?}")
             }
             AIAgentActionType::SuggestNewConversation { .. } => {
                 "Continue the agent's next step in a fresh conversation.".to_owned()
@@ -321,7 +349,9 @@ impl TuiGenericToolCallView {
             .expect("blocked generic actions should own a permission prompt");
         render_permission_card(
             prompt,
-            self.permission_question(server_name.as_deref()),
+            self.permission_question(server_name.as_deref())
+                .escape_debug()
+                .to_string(),
             Some(
                 TuiText::new(self.details(server_name.as_deref()))
                     .with_style(builder.primary_text_style())

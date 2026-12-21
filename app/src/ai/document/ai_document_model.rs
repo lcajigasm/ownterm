@@ -200,12 +200,14 @@ pub struct AIDocumentModel {
 
 impl AIDocumentModel {
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
-        ctx.subscribe_to_model(&UpdateManager::handle(ctx), |me, _, event, ctx| {
-            me.handle_update_manager_event(event, ctx);
-        });
-        ctx.subscribe_to_model(&CloudModel::handle(ctx), |me, _, event, ctx| {
-            me.handle_cloud_model_event(event, ctx);
-        });
+        if crate::workspace::has_warp_services() {
+            ctx.subscribe_to_model(&UpdateManager::handle(ctx), |me, _, event, ctx| {
+                me.handle_update_manager_event(event, ctx);
+            });
+            ctx.subscribe_to_model(&CloudModel::handle(ctx), |me, _, event, ctx| {
+                me.handle_cloud_model_event(event, ctx);
+            });
+        }
 
         // Subscribe to history events so we can hydrate the orchestration
         // config from OrchestrationConfigSnapshot messages that arrive
@@ -256,6 +258,9 @@ impl AIDocumentModel {
     /// Returns true if the create document request was sent successfully (or if there was already a notebook entry).
     /// Actually creating the notebook is done asynchronously in the background.
     pub fn sync_to_warp_drive(&mut self, id: AIDocumentId, ctx: &mut ModelContext<Self>) -> bool {
+        if !crate::workspace::has_warp_services() {
+            return false;
+        }
         if self.reconcile_document_server_backing(&id, ctx) {
             return true;
         }
@@ -312,6 +317,9 @@ impl AIDocumentModel {
         conversation_id: AIConversationId,
         ctx: &mut ModelContext<Self>,
     ) -> Vec<AIDocumentId> {
+        if !crate::workspace::has_warp_services() {
+            return Vec::new();
+        }
         self.reconcile_all_document_server_backing(ctx);
         let document_ids = self
             .documents
@@ -353,6 +361,9 @@ impl AIDocumentModel {
         document_id: &AIDocumentId,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        if !crate::workspace::has_warp_services() {
+            return false;
+        }
         let server_sync_id = CloudModel::as_ref(ctx)
             .get_all_active_notebooks()
             .find(|notebook| {
@@ -585,6 +596,9 @@ impl AIDocumentModel {
         conversation_id: AIConversationId,
         ctx: &mut ModelContext<Self>,
     ) -> Result<(), String> {
+        if !crate::workspace::has_warp_services() {
+            return Err("This plan is unavailable locally.".into());
+        }
         let notebook = CloudModel::as_ref(ctx)
             .get_all_active_notebooks()
             .find(|notebook| notebook.model().ai_document_id.as_ref() == Some(&ai_document_id))
@@ -928,6 +942,9 @@ impl AIDocumentModel {
         id: &AIDocumentId,
         ctx: &AppContext,
     ) -> Option<String> {
+        if !crate::workspace::has_warp_services() {
+            return None;
+        }
         let document = self.documents.get(id)?;
         if !self.get_document_save_status(id).is_saved() {
             return None;
@@ -1271,6 +1288,9 @@ impl AIDocumentModel {
         id: &AIDocumentId,
         ctx: &mut ModelContext<Self>,
     ) {
+        if !crate::workspace::has_warp_services() {
+            return;
+        }
         let Some(doc) = self.documents.get(id) else {
             return;
         };

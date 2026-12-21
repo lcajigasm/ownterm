@@ -54,3 +54,28 @@ fn test_render_view() {
         });
     });
 }
+
+#[test]
+fn ownterm_oss_command_search_rejects_upgrade_and_stale_server_results() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (_, view) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
+            CommandSearchView::new(ServerApiProvider::as_ref(ctx).get_ai_client(), ctx)
+        });
+        app.update(|ctx| ctx.set_before_open_url(|_, _| panic!("unexpected upgrade URL")));
+        view.update(&mut app, |view, ctx| {
+            for action in [
+                CommandSearchAction::OpenUpgradeLink("https://example.org/".into()),
+                CommandSearchAction::AttemptLoginGatedUpgrade,
+                CommandSearchAction::ResultClicked {
+                    result_index: usize::MAX,
+                    result_action: Box::new(CommandSearchItemAction::TranslateUsingWarpAI),
+                },
+            ] {
+                assert!(action.requires_warp_services());
+                view.handle_action(&action, ctx);
+            }
+            view.handle_result_selected(usize::MAX, CommandSearchItemAction::OpenWarpAI, ctx);
+        });
+    });
+}

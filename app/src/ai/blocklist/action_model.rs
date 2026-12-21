@@ -12,6 +12,7 @@
 //! example, the input should be hidden if there is a pending AI requested command that requires
 //! action from the user.
 
+mod approval;
 mod execute;
 mod preprocess;
 pub(crate) mod recording_controller;
@@ -223,7 +224,26 @@ fn can_start_action_with_current_phase(
     }
 }
 
+pub(crate) const TOOL_APPROVAL_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+struct PendingApproval {
+    original: Arc<approval::Approval>,
+    checking: bool,
+    blocked: bool,
+}
+
+impl PendingApproval {
+    fn new(original: approval::Approval) -> Self {
+        Self {
+            original: Arc::new(original),
+            checking: false,
+            blocked: false,
+        }
+    }
+}
+
 pub struct BlocklistAIActionModel {
+    approvals: HashMap<(AIConversationId, AIAgentActionId), PendingApproval>,
     executor: ModelHandle<BlocklistAIActionExecutor>,
 
     pending_preprocessed_actions: HashMap<AIConversationId, PendingPreprocessedActions>,
@@ -320,6 +340,7 @@ impl BlocklistAIActionModel {
         });
 
         Self {
+            approvals: Default::default(),
             pending_actions: Default::default(),
             finished_action_results: Default::default(),
             executor,
@@ -370,6 +391,10 @@ impl BlocklistAIActionModel {
     /// Returns true if the action model is operating in view-only mode (used for shared-session viewers).
     pub fn is_view_only(&self) -> bool {
         self.is_view_only
+    }
+
+    pub fn active_session(&self, app: &AppContext) -> ModelHandle<ActiveSession> {
+        self.executor.as_ref(app).active_session().clone()
     }
 
     pub fn shell_command_executor(&self, app: &AppContext) -> ModelHandle<ShellCommandExecutor> {
@@ -954,6 +979,85 @@ impl BlocklistAIActionModel {
             .get(&conversation_id)
             .and_then(|queue| queue.iter().position(|action| &action.id == action_id))?;
 
+        let key = (conversation_id, action_id.clone());
+        let action = &self.pending_actions.get(&conversation_id)?[idx];
+        if approval::protected(&action.action) {
+            if is_user_initiated {
+                let Some(entry) = self.approvals.get_mut(&key) else {
+                    self.cancel_all_pending_actions(
+                        conversation_id,
+                        Some(CancellationReason::ManuallyCancelled),
+                        ctx,
+                    );
+                    return None;
+                };
+                if entry.checking {
+                    return None;
+                }
+                entry.checking = true;
+                let approval = entry.original.clone();
+                let _ = ctx.spawn(
+                    async move {
+                        let unchanged = approval.unchanged();
+                        (approval, unchanged)
+                    },
+                    move |model, (approval, unchanged), ctx| {
+                        let Some(entry) = model.approvals.get_mut(&key) else {
+                            return;
+                        };
+                        if !Arc::ptr_eq(&entry.original, &approval) {
+                            return;
+                        }
+                        entry.checking = false;
+                        if model.running_actions.contains_key(&conversation_id) {
+                            return;
+                        }
+                        let Some(idx) = model
+                            .pending_actions
+                            .get(&conversation_id)
+                            .and_then(|queue| queue.iter().position(|action| action.id == key.1))
+                        else {
+                            return;
+                        };
+                        let action = &model.pending_actions[&conversation_id][idx];
+                        let session = model.active_session(ctx);
+                        let scope = approval::Scope::capture(action, session.as_ref(ctx), ctx);
+                        if !unchanged || !approval.current(&scope) {
+                            model.cancel_all_pending_actions(
+                                conversation_id,
+                                Some(CancellationReason::ManuallyCancelled),
+                                ctx,
+                            );
+                            return;
+                        }
+                        if matches!(
+                            model.start_checked_action(idx, conversation_id, true, ctx),
+                            Some(StartedAction::Sync)
+                        ) {
+                            model.try_to_execute_available_actions(conversation_id, ctx);
+                        }
+                    },
+                );
+                return None;
+            }
+            if self
+                .approvals
+                .get(&key)
+                .is_some_and(|entry| entry.blocked || entry.checking)
+            {
+                return None;
+            }
+        }
+        self.start_checked_action(idx, conversation_id, is_user_initiated, ctx)
+    }
+
+    fn start_checked_action(
+        &mut self,
+        idx: usize,
+        conversation_id: AIConversationId,
+        is_user_initiated: bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> Option<StartedAction> {
         let action = self
             .pending_actions
             .get_mut(&conversation_id)?
@@ -980,9 +1084,21 @@ impl BlocklistAIActionModel {
                 if !is_wait_for_events {
                     self.update_conversation_in_progress_status(conversation_id, ctx);
                 }
+                // A synchronous hook denial still arrives via FinishedAction. Let that event
+                // decide whether the rest of the batch can start.
+                if self.approvals.contains_key(&(conversation_id, action_id)) {
+                    return None;
+                }
                 Some(StartedAction::Sync)
             }
             TryExecuteResult::NotExecuted { reason, action } => {
+                if reason == NotExecutedReason::NeedsConfirmation
+                    && let Some(entry) = self
+                        .approvals
+                        .get_mut(&(conversation_id, action.id.clone()))
+                {
+                    entry.blocked = true;
+                }
                 self.pending_actions
                     .entry(conversation_id)
                     .or_default()
@@ -1034,9 +1150,43 @@ impl BlocklistAIActionModel {
             .or_default()
             .insert_preprocess_action_batch(action_ids);
 
-        ctx.spawn(join_all(preprocess_future), move |me, _, ctx| {
-            me.handle_preprocess_actions_results(conversation_id, preprocess_id, actions, ctx);
-        });
+        let session = self.active_session(ctx);
+        let scopes = actions
+            .iter()
+            .filter(|action| !self.is_view_only && approval::protected(&action.action))
+            .map(|action| {
+                (
+                    action.id.clone(),
+                    approval::Scope::capture(action, session.as_ref(ctx), ctx),
+                )
+            })
+            .collect_vec();
+        ctx.spawn(
+            async move {
+                let approvals = scopes
+                    .into_iter()
+                    .map(|(id, scope)| (id, scope.prepare()))
+                    .collect_vec();
+                join_all(preprocess_future).await;
+                approvals
+            },
+            move |me, approvals, ctx| {
+                // A cancelled batch can finish after a new turn reuses a tool-call ID.
+                if !me
+                    .pending_preprocessed_actions
+                    .get(&conversation_id)
+                    .is_some_and(|pending| pending.contains_batch(&preprocess_id))
+                {
+                    return;
+                }
+                for (id, approval) in approvals {
+                    me.approvals
+                        .entry((conversation_id, id))
+                        .or_insert_with(|| PendingApproval::new(approval));
+                }
+                me.handle_preprocess_actions_results(conversation_id, preprocess_id, actions, ctx);
+            },
+        );
     }
 
     /// Installs a front-of-queue confirmation action without preprocessing.
@@ -1048,6 +1198,17 @@ impl BlocklistAIActionModel {
         ctx: &mut ModelContext<Self>,
     ) {
         let action_id = action.id.clone();
+        if approval::protected(&action.action) {
+            let session = self.active_session(ctx);
+            let approval = approval::Scope::capture(&action, session.as_ref(ctx), ctx).prepare();
+            self.approvals.insert(
+                (conversation_id, action_id.clone()),
+                PendingApproval {
+                    blocked: true,
+                    ..PendingApproval::new(approval)
+                },
+            );
+        }
         self.pending_actions
             .entry(conversation_id)
             .or_default()
@@ -1164,7 +1325,14 @@ impl BlocklistAIActionModel {
                 .find_position(|action| action.id == *action_id)
                 && let Some(action) = pending_actions_for_conversation.remove(idx)
             {
-                self.cancel_pending_action(conversation_id, action, Some(reason), ctx);
+                if matches!(reason, CancellationReason::ManuallyCancelled)
+                    && approval::protected(&action.action)
+                {
+                    pending_actions_for_conversation.push_front(action);
+                    self.cancel_all_pending_actions(conversation_id, Some(reason), ctx);
+                } else {
+                    self.cancel_pending_action(conversation_id, action, Some(reason), ctx);
+                }
             }
         }
     }
@@ -1233,6 +1401,10 @@ impl BlocklistAIActionModel {
             }
         }
 
+        if warp_core::channel::ChannelState::channel() == warp_core::channel::Channel::Oss {
+            self.pending_preprocessed_actions.remove(&conversation_id);
+            self.approvals.retain(|(id, _), _| *id != conversation_id);
+        }
         pre_tool::cancel_all_for_conversation(conversation_id, ctx);
 
         let Some(actions_to_cancel) = self.pending_actions.get_mut(&conversation_id) else {
@@ -1369,7 +1541,18 @@ impl BlocklistAIActionModel {
         command: String,
         ctx: &mut ModelContext<Self>,
     ) {
-        // Search through all pending conversations to find the action and conversation ID
+        // Provider tool IDs can collide across conversations. A click without a conversation
+        // identifier must never be applied to an arbitrary matching command.
+        if self
+            .pending_actions
+            .values()
+            .flatten()
+            .filter(|action| action.id == *action_id)
+            .nth(1)
+            .is_some()
+        {
+            return;
+        }
         let mut found = None;
         for (conversation_id, pending_actions_for_conversation) in self.pending_actions.iter_mut() {
             if let Some(action) = pending_actions_for_conversation
@@ -1381,6 +1564,16 @@ impl BlocklistAIActionModel {
                 } = &mut action.action
             {
                 let command_changed = *original_command != command;
+                if command_changed
+                    && let Some(entry) = self
+                        .approvals
+                        .get_mut(&(*conversation_id, action_id.clone()))
+                {
+                    let Some(approval) = Arc::get_mut(&mut entry.original) else {
+                        return;
+                    };
+                    approval.edit_command(&command);
+                }
                 *original_command = command;
                 found = Some((*conversation_id, command_changed));
                 break;
@@ -1419,6 +1612,18 @@ impl BlocklistAIActionModel {
         }
 
         let action_id = action_result.id.clone();
+        let protected = self
+            .approvals
+            .remove(&(conversation_id, action_id.clone()))
+            .is_some();
+        let stop_batch = protected
+            && matches!(
+                &action_result.result,
+                AIAgentActionResultType::DeniedByHook { .. }
+                    | AIAgentActionResultType::RequestCommandOutput(
+                        RequestCommandOutputResult::Denylisted { .. }
+                    )
+            );
 
         // Every terminal outcome (success, failure, cancellation — from any
         // path) funnels through here, so this is the one place executor-held
@@ -1457,6 +1662,13 @@ impl BlocklistAIActionModel {
             conversation_id,
             cancellation_reason,
         });
+        if stop_batch {
+            self.cancel_all_pending_actions(
+                conversation_id,
+                Some(CancellationReason::ManuallyCancelled),
+                ctx,
+            );
+        }
         if self
             .running_actions
             .get(&conversation_id)

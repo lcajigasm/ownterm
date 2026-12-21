@@ -3,6 +3,22 @@ use virtual_fs::VirtualFS;
 
 use super::*;
 
+#[test]
+fn oss_does_not_create_telemetry_client_or_replay_legacy_queue() {
+    assert!(!ChannelState::may_transmit_telemetry());
+    let api = TelemetryApi::new();
+    assert!(api.client.is_none());
+    VirtualFS::test("oss_telemetry_legacy_queue", |dirs, _sandbox| {
+        let path = dirs.root().join("rudder_telemetry_events.json");
+        std::fs::write(&path, "malformed fixture").unwrap();
+        warpui::r#async::block_on(
+            api.flush_persisted_events_to_rudder(&path, PrivacySettingsSnapshot::mock()),
+        )
+        .expect("an inactive collector must not read or parse old data");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "malformed fixture");
+    });
+}
+
 // Tests that events with UGC are not persisted to desk.
 #[test]
 fn test_persist_events_doesnt_include_ugc_events() {

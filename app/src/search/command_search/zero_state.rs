@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use lazy_static::lazy_static;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_core::ui::theme::color::internal_colors;
 use warpui::elements::{
@@ -282,15 +283,17 @@ impl TypedActionView for CommandSearchZeroStateView {
 fn valid_query_filters(app: &AppContext) -> Vec<QueryFilter> {
     let mut filters = vec![QueryFilter::History];
 
+    let drive_enabled =
+        ChannelState::channel() != Channel::Oss && WarpDriveSettings::is_warp_drive_enabled(app);
     if FeatureFlag::AgentMode.is_enabled() && AISettings::as_ref(app).is_any_ai_enabled(app) {
-        if FeatureFlag::AgentModeWorkflows.is_enabled() {
+        if drive_enabled && FeatureFlag::AgentModeWorkflows.is_enabled() {
             filters.push(QueryFilter::AgentModeWorkflows);
         }
         filters.push(QueryFilter::PromptHistory);
     }
 
     filters.push(QueryFilter::Workflows);
-    if WarpDriveSettings::is_warp_drive_enabled(app) {
+    if drive_enabled {
         filters.push(QueryFilter::EnvironmentVariables);
     }
 

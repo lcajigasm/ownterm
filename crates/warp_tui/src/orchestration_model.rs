@@ -498,6 +498,20 @@ impl TuiOrchestrationModel {
         working_directory: Option<PathBuf>,
         ctx: &mut ModelContext<Self>,
     ) {
+        if warp_core::channel::ChannelState::channel() == warp_core::channel::Channel::Oss {
+            self.fail_child_request(&request, StartAgentRequest::HOSTED_ONLY.into(), ctx);
+            return;
+        }
+        self.dispatch_hosted_agent(parent_session_id, request, working_directory, ctx);
+    }
+
+    fn dispatch_hosted_agent(
+        &mut self,
+        parent_session_id: TuiSessionId,
+        request: StartAgentRequest,
+        working_directory: Option<PathBuf>,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let team_context = self.team_context_for_session(parent_session_id, ctx);
         if !request.request_team_scope.matches_scope(&team_context) {
             self.fail_child_request(

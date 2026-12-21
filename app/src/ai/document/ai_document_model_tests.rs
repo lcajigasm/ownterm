@@ -97,6 +97,7 @@ fn test_create_document() {
 }
 #[test]
 fn cloud_model_sync_event_reconciles_stale_document_client_id() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app_for_ai_document_tests(&mut app);
         let model_handle = app.add_model(|_| AIDocumentModel::new_for_test());
@@ -139,6 +140,7 @@ fn cloud_model_sync_event_reconciles_stale_document_client_id() {
 
 #[test]
 fn publish_refreshes_pending_saving_document_content() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app_for_ai_document_tests(&mut app);
         let model_handle = app.add_model(|_ctx| AIDocumentModel::new_for_test());
@@ -848,6 +850,51 @@ fn test_plan_markdown_content_preserves_copyable_structure() {
                 .expect("plan should expose its markdown content");
 
             assert_eq!(content, expected_markdown);
+        });
+    });
+}
+
+#[test]
+fn ownterm_plan_stays_local_even_with_stale_drive_metadata() {
+    App::test((), |mut app| async move {
+        initialize_app_for_ai_document_tests(&mut app);
+        let model_handle = app.add_model(|_| AIDocumentModel::new_for_test());
+        let conversation_id = AIConversationId::new();
+        let id = model_handle.update(&mut app, |model, ctx| {
+            model.create_document(
+                "Plan",
+                "# Local\n\nKeep this draft.",
+                conversation_id,
+                None,
+                ctx,
+            )
+        });
+        let sync_id = add_server_backed_plan_notebook(&mut app, id);
+        model_handle.update(&mut app, |model, ctx| {
+            assert!(!model.reconcile_document_server_backing(&id, ctx));
+            assert!(!model.sync_to_warp_drive(id, ctx));
+            assert!(
+                model
+                    .hydrate_saved_plan_from_warp_drive(id, conversation_id, ctx)
+                    .is_err()
+            );
+            assert!(model.documents[&id].sync_id.is_none());
+            model.documents.get_mut(&id).unwrap().sync_id = Some(sync_id);
+            assert!(
+                model
+                    .get_document_warp_drive_object_link(&id, ctx)
+                    .is_none()
+            );
+            assert!(
+                model
+                    .publish_documents_for_conversation(conversation_id, ctx)
+                    .is_empty()
+            );
+            model.maybe_update_cloud_notebook_data(&id, ctx);
+            assert_eq!(
+                model.get_document_content(&id, ctx).as_deref(),
+                Some("# Local\n\nKeep this draft.")
+            );
         });
     });
 }

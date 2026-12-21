@@ -308,7 +308,7 @@ fn heredocs_preserve_blank_lines_and_comment_contents() {
 fn rejects_malformed_and_reserved_entries_without_losing_valid_entries() {
     let values = parse(
         "1BAD=value\nBAD-KEY=value\n=empty\nno assignment\nNULL=a\0b\n\
-         WARP_API_KEY=blocked\nOZ_RUN_ID=blocked\nWARP_METADATA_NAME=forged\n\
+         OWNTERM_API_KEY=blocked\nOWNTERM_XAI_API_KEY=blocked\nWARP_API_KEY=blocked\nOZ_RUN_ID=blocked\nWARP_METADATA_NAME=forged\n\
          WARP_OTHER<<END\ninert\nEND\nGOOD=value\nUNFINISHED<<END\nunterminated\n",
         &HashMap::new(),
     );

@@ -485,6 +485,9 @@ impl TabData {
         ctx: &AppContext,
     ) -> Vec<MenuItem<WorkspaceAction>> {
         let mut menu_items = vec![];
+        if !crate::workspace::has_warp_services() {
+            return menu_items;
+        }
 
         if FeatureFlag::CreatingSharedSessions.is_enabled()
             && ContextFlag::CreateSharedSession.is_enabled()
@@ -1212,7 +1215,10 @@ impl<'a> TabComponent<'a> {
             Indicator::AmbientAgent
         } else if active_pane_has_unsaved_code_changes {
             Indicator::UnsavedChanges
-        } else if FeatureFlag::CreatingSharedSessions.is_enabled() && is_being_shared {
+        } else if crate::workspace::has_warp_services()
+            && FeatureFlag::CreatingSharedSessions.is_enabled()
+            && is_being_shared
+        {
             Indicator::Shared
         } else if !should_show_indicators {
             Indicator::None

@@ -177,7 +177,6 @@ regex-automata.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rust-embed.workspace = true
-sentry-log = { workspace = true, optional = true }
 inventory = "0.3"
 schemars = "1"
 secret_redaction.workspace = true
@@ -286,6 +285,8 @@ objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
     "NSImage",
+    "NSMenu",
+    "NSMenuItem",
     "NSResponder",
     "NSRunningApplication",
     "NSWorkspace",
@@ -495,7 +496,6 @@ cocoa_sentry = ["crash_reporting"]
 context_line_review_comments = []
 crash_reporting = [
     "dep:sentry",
-    "dep:sentry-log",
     "dep:minidumper",
     "dep:crash-handler",
     "warp_logging/crash_reporting",
@@ -780,11 +780,8 @@ scheduled_ambient_agents = []
 allow_ignoring_input_suggestions = []
 inline_slash_commands = ["agent_view"]
 
-# Enable this feature to track heap usage and automatically produce a heap
-# profile report when app memory usage exceeds a 10GB threshold.
-#
-# Enabled on WarpDev by default.
-heap_usage_tracking = ["jemalloc_pprof", "crash_reporting"]
+# Enables on-demand, local heap profile export.
+heap_usage_tracking = ["jemalloc_pprof"]
 image_as_context = []
 in_band_generators_ssh = []
 jemalloc = ["dep:tikv-jemallocator", "ai/jemalloc"]

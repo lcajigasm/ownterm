@@ -57,6 +57,7 @@ use warp_core::settings::Setting;
 use warp_editor::model::CoreEditorModel;
 use warp_errors::report_error;
 use warp_terminal::event::ExitReason;
+use warp_terminal::model::escape_sequences::encode_pty_paste;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::SingletonEntity;
 #[cfg(feature = "voice_input")]
@@ -309,6 +310,7 @@ fn render_mcp_install_footer(
 pub(crate) enum TuiTerminalSessionEvent {
     ExecuteCommand(Box<ExecuteCommandEvent>),
     InterruptPty,
+    InterruptAgent(Box<ShellCommandExecutorEvent>),
     WriteAgentInput {
         bytes: Cow<'static, [u8]>,
         mode: AIAgentPtyWriteMode,
@@ -329,6 +331,7 @@ impl PtyIntentEvent for TuiTerminalSessionEvent {
         match self {
             Self::ExecuteCommand(event) => Some(PtyIntent::ExecuteCommand((**event).clone())),
             Self::InterruptPty => Some(PtyIntent::Interrupt),
+            Self::InterruptAgent(event) => Some(PtyIntent::InterruptAgent(event.clone())),
             Self::WriteAgentInput { bytes, mode } => Some(PtyIntent::WriteAgentInput {
                 bytes: bytes.clone(),
                 mode: *mode,
@@ -629,11 +632,14 @@ pub(crate) enum TuiTerminalSessionAction {
     /// same menu `/team` surfaces).
     ToggleTeamMenu,
     /// Toggle per-conversation auto approve.
-    ToggleAutoApprove { show_feedback: bool },
+    ToggleAutoApprove {
+        show_feedback: bool,
+    },
     /// Open a URL from an interactive statusline item.
     OpenUrl(String),
     /// Raw user bytes to forward to the foreground PTY process.
     ForwardUserPtyBytes(Vec<u8>),
+    PasteToPty(String),
     /// Ctrl-d while the prompt is focused: exit the TUI immediately when the
     /// prompt is empty, else delete the next character.
     Eof,
@@ -667,7 +673,10 @@ pub(crate) enum TuiTerminalSessionAction {
     ToggleVoiceInputFromStatusline,
     /// Route a configured hold-to-talk modifier transition to the input view.
     #[cfg(feature = "voice_input")]
-    VoiceHoldKeyChanged { key: KeyCode, state: KeyState },
+    VoiceHoldKeyChanged {
+        key: KeyCode,
+        state: KeyState,
+    },
     /// A drag selection started inside the shared read-only menu.
     ReadOnlyMenuSelectionStarted,
     /// A non-empty read-only menu selection completed.
@@ -3935,6 +3944,18 @@ impl TuiTerminalSessionView {
         ) {
             return;
         }
+        if !self.is_shell_mode(ctx)
+            && let Some(name) = COMMAND_REGISTRY.unavailable_prompt_command(&text)
+            && !matches!(
+                self.slash_commands_source
+                    .as_ref(ctx)
+                    .parse_input(&text, ctx),
+                ParsedSlashCommandInput::SkillCommand(_)
+            )
+        {
+            self.show_transient_hint(format!("{name} is unavailable in OwnTerm."), ctx);
+            return;
+        }
         if self.send_terminal_use_prompt(&text, ctx) {
             self.input_view
                 .update(ctx, |input, ctx| input.lock_for_agent_control(ctx));
@@ -4184,7 +4205,9 @@ impl TuiTerminalSessionView {
 
         #[cfg(feature = "voice_input")]
         {
-            if voice_command_argument(input).is_some_and(|argument| !argument.trim().is_empty()) {
+            if slash_commands::VOICE.available_on_current_channel()
+                && voice_command_argument(input).is_some_and(|argument| !argument.trim().is_empty())
+            {
                 self.show_transient_hint(VOICE_USAGE_HINT.to_owned(), ctx);
                 self.input_view.update(ctx, |input, ctx| input.clear(ctx));
                 return;
@@ -4359,6 +4382,17 @@ impl TuiTerminalSessionView {
         self.team_menu.update(ctx, |menu, ctx| menu.dismiss(ctx));
     }
     fn handle_accepted_mcp_action(&mut self, action: TuiMcpAction, ctx: &mut ViewContext<Self>) {
+        match self
+            .mcp_menu
+            .update(ctx, |menu, ctx| menu.allow_action(action, ctx))
+        {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(message) => {
+                self.show_error_hint(message.to_owned(), ctx);
+                return;
+            }
+        }
         match action {
             TuiMcpAction::Enable(id) => {
                 let request = TuiMcpManager::handle(ctx)
@@ -4443,6 +4477,9 @@ impl TuiTerminalSessionView {
     }
 
     fn select_tui_slash_command(&mut self, command: &StaticCommand, ctx: &mut ViewContext<Self>) {
+        if !command.available_on_current_channel() {
+            return;
+        }
         if command.kind == SlashCommandKind::MoveToCloud {
             self.input_view.update(ctx, |input, ctx| {
                 input.set_text("/handoff ", ctx);
@@ -4594,7 +4631,7 @@ impl TuiTerminalSessionView {
         argument: Option<&String>,
         ctx: &mut ViewContext<Self>,
     ) {
-        if !command.supports_tui() {
+        if !command.available_on_current_channel() || !command.supports_tui() {
             log::debug!(
                 "TUI slash command selection is not supported yet: {}",
                 command.name
@@ -4718,10 +4755,13 @@ impl TuiTerminalSessionView {
             }
             SlashCommandKind::ViewLogs => {
                 self.input_view.update(ctx, |input, ctx| input.clear(ctx));
+                let redactor = warp::tui_export::CredentialRedactor::for_app(ctx);
                 ctx.spawn(
                     async move {
-                        tokio::task::spawn_blocking(|| {
-                            let path = warp_logging::create_log_bundle_zip()?;
+                        tokio::task::spawn_blocking(move || {
+                            let path = warp_logging::create_log_bundle_zip(|text| {
+                                redactor.sanitize(text)
+                            })?;
                             reveal_path_in_file_manager(&path);
                             Ok::<_, anyhow::Error>(path)
                         })
@@ -4782,7 +4822,9 @@ impl TuiTerminalSessionView {
                 {
                     let markdown =
                         conversation.export_to_markdown(Some(self.ai_action_model.as_ref(ctx)));
-                    match copy_to_clipboard(&markdown) {
+                    match copy_to_clipboard(
+                        &warp::tui_export::CredentialRedactor::for_app(ctx).sanitize(&markdown),
+                    ) {
                         Ok(()) => {
                             self.show_success_hint(
                                 "Conversation copied to clipboard".to_owned(),
@@ -4822,6 +4864,7 @@ impl TuiTerminalSessionView {
                     argument.map(String::as_str),
                     title.as_deref(),
                     &markdown,
+                    &warp::tui_export::CredentialRedactor::for_app(ctx),
                 ) {
                     Ok(export) => {
                         self.show_success_hint(export_file_success_message(&export), ctx);
@@ -5158,22 +5201,13 @@ impl TuiTerminalSessionView {
             ShellCommandExecutorEvent::CancelExecution => {
                 ctx.emit(TuiTerminalSessionEvent::InterruptPty);
             }
-            ShellCommandExecutorEvent::InterruptForInjectedFollowup {
-                conversation_id,
-                block_id,
-            } => {
-                let should_interrupt = {
-                    let model = model.lock();
-                    let block = model.block_list().active_block();
-                    block.id() == block_id
-                        && block.ai_conversation_id() == Some(*conversation_id)
-                        && block.is_executing()
-                        && !block
-                            .long_running_control_state()
-                            .is_some_and(|state| state.is_user_in_control())
-                };
+            ShellCommandExecutorEvent::InterruptForInjectedFollowup { .. } => {
+                let active_session = self.active_session.as_ref(ctx).session_id(ctx);
+                let should_interrupt = event.should_interrupt(&model.lock(), active_session);
                 if should_interrupt {
-                    ctx.emit(TuiTerminalSessionEvent::InterruptPty);
+                    ctx.emit(TuiTerminalSessionEvent::InterruptAgent(Box::new(
+                        event.clone(),
+                    )));
                 }
             }
             ShellCommandExecutorEvent::TransferControlToUser {
@@ -5262,11 +5296,12 @@ impl TuiView for TuiTerminalSessionView {
                 .insert(SESSION_CAN_ACCEPT_BLOCKED_TERMINAL_USE_ACTION_FLAG);
         }
 
-        if self
-            .transcript
-            .as_ref(ctx)
-            .latest_agent_block_is_out_of_credits(ctx)
-            || usage_menu_is_open(self.suggestions_mode.as_ref(ctx).mode())
+        if ChannelState::channel() != Channel::Oss
+            && (self
+                .transcript
+                .as_ref(ctx)
+                .latest_agent_block_is_out_of_credits(ctx)
+                || usage_menu_is_open(self.suggestions_mode.as_ref(ctx).mode()))
         {
             context.set.insert(SESSION_CAN_OPEN_UPGRADE_URL_FLAG);
         }
@@ -5659,7 +5694,11 @@ impl TypedActionView for TuiTerminalSessionView {
     fn handle_action(&mut self, action: &TuiTerminalSessionAction, ctx: &mut ViewContext<Self>) {
         match action {
             TuiTerminalSessionAction::Interrupt => self.handle_interrupt(ctx),
-            TuiTerminalSessionAction::OpenUpgradeUrl => ctx.open_url(&upgrade_url(ctx)),
+            TuiTerminalSessionAction::OpenUpgradeUrl => {
+                if ChannelState::channel() != Channel::Oss {
+                    ctx.open_url(&upgrade_url(ctx));
+                }
+            }
             TuiTerminalSessionAction::Eof => self.handle_eof(ctx),
             TuiTerminalSessionAction::CancelRestore => {
                 self.cancel_conversation_restore(ctx);
@@ -5685,7 +5724,11 @@ impl TypedActionView for TuiTerminalSessionView {
             }
             TuiTerminalSessionAction::ToggleTodoMenu => self.toggle_todo_menu(ctx),
             TuiTerminalSessionAction::ToggleModelMenu => self.toggle_model_menu(ctx),
-            TuiTerminalSessionAction::ToggleTeamMenu => self.toggle_team_menu(ctx),
+            TuiTerminalSessionAction::ToggleTeamMenu => {
+                if ChannelState::channel() != Channel::Oss {
+                    self.toggle_team_menu(ctx);
+                }
+            }
             TuiTerminalSessionAction::ToggleAutoApprove { show_feedback } => {
                 self.toggle_auto_approve(*show_feedback, ctx)
             }
@@ -5704,6 +5747,38 @@ impl TypedActionView for TuiTerminalSessionView {
             TuiTerminalSessionAction::NavigateOrchestrationTabs(action) => {
                 let key = action.target(self.orchestration_tab_bar.as_ref(ctx), ctx);
                 self.switch_to_orchestration_tab(key, true, ctx);
+            }
+            TuiTerminalSessionAction::PasteToPty(text) => {
+                if !self
+                    .session_state(ctx)
+                    .is_ok_and(|state| state.input_target().pty_owns_input())
+                {
+                    return;
+                }
+                let bracketed = {
+                    let mut model = self.terminal_model.lock();
+                    if model
+                        .block_list()
+                        .active_block()
+                        .is_agent_in_control_or_tagged_in()
+                    {
+                        return;
+                    }
+                    model.needs_bracketed_paste()
+                };
+                match encode_pty_paste(text, bracketed) {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        let echo = if bracketed {
+                            Cow::Owned(text.replace("\r\n", "\r").replace('\n', "\r"))
+                        } else {
+                            Cow::Borrowed(text.trim_end_matches(['\r', '\n']))
+                        };
+                        self.terminal_model.lock().push_user_input(&echo);
+                        ctx.emit(TuiTerminalSessionEvent::WriteUserInput(Cow::Owned(bytes)));
+                    }
+                    Ok(_) => {}
+                    Err(reason) => self.show_error_hint(reason.into(), ctx),
+                }
             }
             TuiTerminalSessionAction::ForwardUserPtyBytes(bytes) => {
                 // Raw passthrough: the bytes are already the app's escape
@@ -5772,6 +5847,21 @@ impl TypedActionView for TuiTerminalSessionView {
 }
 
 impl TerminalSurface for TuiTerminalSessionView {
+    fn on_pty_input_rejected(&mut self, draft: Option<&str>, ctx: &mut ViewContext<Self>) {
+        if let Some(command) = draft {
+            self.input_view.update(ctx, |input, ctx| {
+                if input.is_empty(ctx) {
+                    input.enter_shell_mode(ctx);
+                    input.set_text(command, ctx);
+                }
+            });
+        }
+        self.show_error_hint(
+            "Terminal input full. Input was not sent. Retry later or in smaller parts.".into(),
+            ctx,
+        );
+    }
+
     fn on_shell_determined(&mut self, ctx: &mut ViewContext<Self>) {
         ctx.notify();
     }

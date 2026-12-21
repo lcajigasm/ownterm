@@ -140,16 +140,17 @@ impl TerminalView {
             );
         }
         items.push(MenuItem::Separator);
-        items.push(
-            MenuItemFields::new("Save as prompt")
-                .with_on_select_action(TerminalAction::ContextMenu(
-                    ContextMenuAction::SavePromptAsAgentModeWorkflow { ai_block_view_id },
-                ))
-                .into_item(),
-        );
-        items.push(MenuItem::Separator);
-
-        if FeatureFlag::CloudConversations.is_enabled() {
+        if crate::workspace::has_warp_services() {
+            items.push(
+                MenuItemFields::new("Save as prompt")
+                    .with_on_select_action(TerminalAction::ContextMenu(
+                        ContextMenuAction::SavePromptAsAgentModeWorkflow { ai_block_view_id },
+                    ))
+                    .into_item(),
+            );
+            items.push(MenuItem::Separator);
+        }
+        if crate::workspace::has_warp_services() && FeatureFlag::CloudConversations.is_enabled() {
             let history_model = BlocklistAIHistoryModel::as_ref(ctx);
             if history_model.can_conversation_be_shared(&ai_conversation_id) {
                 items.push(
@@ -210,7 +211,10 @@ impl TerminalView {
             return None;
         }
 
-        Some(result.join("\n\n"))
+        Some(
+            crate::ai::credential_redaction::CredentialRedactor::for_app(ctx)
+                .sanitize(&result.join("\n\n")),
+        )
     }
 
     pub(super) fn copy_conversation_text(
@@ -277,6 +281,9 @@ impl TerminalView {
         conversation_token: ServerConversationToken,
         server_output_id: Option<ServerOutputId>,
     ) -> Vec<(String, ContextMenuAction)> {
+        if !crate::workspace::has_warp_services() {
+            return Vec::new();
+        }
         if ChannelState::channel().is_dogfood() {
             vec![
                 (
@@ -331,7 +338,8 @@ impl TerminalView {
     ) -> Vec<MenuItem<TerminalAction>> {
         let mut items = Vec::new();
 
-        if FeatureFlag::CloudConversations.is_enabled()
+        if crate::workspace::has_warp_services()
+            && FeatureFlag::CloudConversations.is_enabled()
             && ShareableObject::AIConversation(conversation_id)
                 .link(ctx)
                 .is_some()

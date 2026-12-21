@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
+use super::credential_redaction::CredentialRedactor;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationFileExport {
     path: PathBuf,
@@ -78,9 +80,20 @@ pub fn export_conversation_markdown(
     filename_arg: Option<&str>,
     conversation_title: Option<&str>,
     markdown: &str,
+    redactor: &CredentialRedactor,
 ) -> Result<ConversationFileExport, ConversationFileExportError> {
+    if filename_arg.is_some_and(|name| redactor.sanitize(name) != name) {
+        return Err(ConversationFileExportError {
+            path: PathBuf::from("[REDACTED]"),
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a filename without credentials",
+            ),
+        });
+    }
+    let title = conversation_title.map(|value| redactor.sanitize(value));
     let timestamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let filename = conversation_export_filename_at(filename_arg, conversation_title, &timestamp);
+    let filename = conversation_export_filename_at(filename_arg, title.as_deref(), &timestamp);
     let current_directory = current_directory
         .map(PathBuf::from)
         .or_else(|| {
@@ -92,12 +105,24 @@ pub fn export_conversation_markdown(
             PathBuf::from(".")
         });
     let path = current_directory.join(filename);
+    let printable = path.to_string_lossy();
+    if redactor.sanitize(&printable) != printable {
+        return Err(ConversationFileExportError {
+            path: PathBuf::from("[REDACTED]"),
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a directory without credentials",
+            ),
+        });
+    }
     let overwrote_existing = path.exists();
 
-    std::fs::write(&path, markdown).map_err(|source| ConversationFileExportError {
-        path: path.clone(),
-        source,
-    })?;
+    ownterm_provider::write_private_export(&path, redactor.sanitize(markdown).as_bytes()).map_err(
+        |source| ConversationFileExportError {
+            path: path.clone(),
+            source,
+        },
+    )?;
 
     Ok(ConversationFileExport {
         path,

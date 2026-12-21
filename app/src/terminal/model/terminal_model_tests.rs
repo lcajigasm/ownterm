@@ -310,7 +310,7 @@ fn ignores_non_inline_iterm_file_payload_without_overwriting_cwd_file() {
     terminal.process_bytes(osc.as_str());
 
     assert_eq!(fs::read(&target_path).unwrap(), original_bytes);
-    assert!(terminal.image_id_to_metadata.is_empty());
+    assert!(terminal.image_id_to_metadata.metadata.is_empty());
 }
 
 #[test]
@@ -332,11 +332,11 @@ fn ignores_multipart_non_inline_iterm_file_payload_without_overwriting_cwd_file(
     }
 
     assert_eq!(fs::read(&target_path).unwrap(), original_bytes);
-    assert!(terminal.image_id_to_metadata.is_empty());
+    assert!(terminal.image_id_to_metadata.metadata.is_empty());
 }
 
 #[test]
-fn handles_inline_iterm_image_payload() {
+fn handles_inline_iterm_image_payload_rejects_vector_data() {
     let mut terminal = TerminalModel::mock(None, None);
     let svg_bytes =
         br#"<svg width="1" height="1" viewBox="0 0 1 1" xmlns="http://www.w3.org/2000/svg"></svg>"#;
@@ -344,13 +344,25 @@ fn handles_inline_iterm_image_payload() {
     let osc = iterm_file_osc("pixel.svg", true, svg_bytes);
     terminal.process_bytes(osc.as_str());
 
-    assert_eq!(terminal.image_id_to_metadata.len(), 1);
-    let StoredImageMetadata::ITerm(metadata) =
-        terminal.image_id_to_metadata.values().next().unwrap()
+    assert!(terminal.image_id_to_metadata.metadata.is_empty());
+}
+
+#[test]
+fn handles_inline_iterm_image_payload() {
+    let mut terminal = TerminalModel::mock(None, None);
+    let png = base64::Engine::decode(&BASE64, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    terminal.process_bytes(iterm_file_osc("pixel.png", true, &png).as_str());
+    assert_eq!(terminal.image_id_to_metadata.metadata.len(), 1);
+    let StoredImageMetadata::ITerm(metadata) = terminal
+        .image_id_to_metadata
+        .metadata
+        .values()
+        .next()
+        .unwrap()
     else {
         panic!("Expected iTerm image metadata");
     };
-    assert_eq!(metadata.name, "pixel.svg");
+    assert_eq!(metadata.name, "pixel.png");
     assert!(metadata.inline);
     assert_eq!(metadata.image_size.x(), 1.0);
     assert_eq!(metadata.image_size.y(), 1.0);
@@ -2408,4 +2420,91 @@ fn cloud_mode_setup_phase_ended_does_not_emit_when_not_sharing() {
     rx.close();
     let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     assert!(events.is_empty());
+}
+
+#[cfg(not(any(feature = "remote_tty", target_family = "wasm")))]
+#[test]
+fn ownterm_local_osc_requires_bootstrapped_local_session() {
+    let mut terminal = TerminalModel::mock(None, None);
+    let mut parser = Processor::new();
+    terminal
+        .block_list_mut()
+        .active_block_mut()
+        .set_session_id(123.into());
+    assert!(terminal.allows_local_osc());
+    parser.parse_bytes(&mut terminal, b"\x1b]2;local\x07", &mut std::io::sink());
+    assert_eq!(terminal.terminal_title().as_deref(), Some("local"));
+    terminal.register_session_id(987.into());
+    terminal
+        .block_list_mut()
+        .active_block_mut()
+        .set_session_id(987.into());
+    assert!(!terminal.allows_local_osc());
+    parser.parse_bytes(&mut terminal, b"\x1b]2;unknown\x07", &mut std::io::sink());
+    assert_eq!(terminal.terminal_title().as_deref(), Some("local"));
+    terminal
+        .block_list_mut()
+        .active_block_mut()
+        .set_session_id(123.into());
+    terminal.set_shared_session_status(SharedSessionStatus::ActiveSharer);
+    assert!(!terminal.allows_local_osc());
+    parser.parse_bytes(&mut terminal, b"\x1b]2;shared\x07", &mut std::io::sink());
+    assert_eq!(terminal.terminal_title().as_deref(), Some("local"));
+}
+
+#[cfg(not(any(feature = "remote_tty", target_family = "wasm")))]
+#[test]
+fn ownterm_local_osc_rejects_remote_commands_before_login_detection() {
+    for command in [
+        "ssh host uptime",
+        "env TEST=1 /usr/bin/ssh host",
+        "command ssh host | cat",
+        r"C:\Windows\System32\OpenSSH\ssh.exe host",
+        "kubectl exec pod -- ls",
+        "docker exec container whoami",
+        "gcloud compute ssh machine",
+    ] {
+        let mut terminal = TerminalModel::mock(None, None);
+        terminal
+            .block_list_mut()
+            .active_block_mut()
+            .set_session_id(123.into());
+        assert!(terminal.allows_local_osc());
+        assert_eq!(
+            terminal.start_command_execution(),
+            StartCommandOutcome::Accepted
+        );
+        terminal.preexec(PreexecValue {
+            command: command.to_owned(),
+            session_id: None,
+        });
+        assert!(!terminal.allows_local_osc(), "{command}");
+        Processor::new().parse_bytes(&mut terminal, b"\x1b]2;remote\x07", &mut std::io::sink());
+        assert_ne!(terminal.terminal_title().as_deref(), Some("remote"));
+        let completion_metadata = CompletionMetadata {
+            exit_code: ExitCode::from(0),
+            next_block_id: BlockId::new(),
+        };
+        terminal.command_finished(CommandFinishedValue {
+            completion_metadata: completion_metadata.clone(),
+            ..Default::default()
+        });
+        terminal.precmd_with_completion_metadata(PrecmdValue {
+            completion_metadata,
+            prompt_metadata: PromptMetadata::default(),
+        });
+        terminal
+            .block_list_mut()
+            .active_block_mut()
+            .set_session_id(123.into());
+        assert!(terminal.allows_local_osc(), "{command}");
+    }
+    for local in [
+        "ssh-keygen -l",
+        "echo localhost",
+        "ls ~/.ssh/config",
+        "git status",
+    ] {
+        assert!(!ssh::util::may_emit_remote_output(local), "{local}");
+    }
 }

@@ -36,6 +36,7 @@ use crate::terminal::shared_session::SharedSessionStatus;
 use crate::terminal::view::ambient_agent::AmbientAgentViewModelEvent;
 use crate::test_util::settings::initialize_settings_for_tests;
 use crate::test_util::terminal::{add_window_with_terminal, initialize_app_for_terminal_view};
+use crate::workspace::ToastStack;
 use crate::workspaces::user_workspaces::TeamlessScopeForTest;
 
 fn request_team_scope() -> RequestTeamScope {
@@ -961,6 +962,51 @@ fn error_drain_of_command_restores_text_in_shell_mode() {
 }
 
 /// Verifies failed command auto-fire keeps the row queued when the input has a draft.
+#[test]
+fn ownterm_queue_complete_preserves_reserved_prompt_attachment_and_draft() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        app.add_singleton_model(|_| ToastStack);
+
+        let terminal = add_window_with_terminal(&mut app, None);
+        let terminal_view_id = terminal.read(&app, |view, _| view.view_id);
+        let conversation_id =
+            BlocklistAIHistoryModel::handle(&app).update(&mut app, |history, ctx| {
+                let id = history.start_new_conversation(terminal_view_id, false, false, false, ctx);
+                history.set_active_conversation_id(id, terminal_view_id, ctx);
+                id
+            });
+        let query_id = QueuedQueryModel::handle(&app).update(&mut app, |model, ctx| {
+            model.append(
+                conversation_id,
+                query_with_attachments("/handoff private", vec![image_attachment("private.png")]),
+                ctx,
+            )
+        });
+
+        terminal.update(&mut app, |view, ctx| {
+            view.input().update(ctx, |input, ctx| {
+                input.replace_buffer_content("draft in progress", ctx);
+            });
+            view.drain_queued_prompts(conversation_id, FinishReason::Complete, ctx);
+        });
+
+        terminal.read(&app, |view, ctx| {
+            assert_eq!(
+                view.input().as_ref(ctx).buffer_text(ctx),
+                "draft in progress"
+            );
+        });
+        QueuedQueryModel::handle(&app).read(&app, |model, _| {
+            let queue = model.queue(conversation_id);
+            assert_eq!(queue.len(), 1);
+            assert_eq!(queue[0].id(), query_id);
+            assert_eq!(queue[0].text(), "/handoff private");
+            assert_eq!(queue[0].attachments().len(), 1);
+        });
+    });
+}
+
 #[test]
 fn complete_drain_keeps_command_row_when_dispatch_fails_with_draft() {
     App::test((), |mut app| async move {

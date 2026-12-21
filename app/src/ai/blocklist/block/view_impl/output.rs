@@ -141,6 +141,9 @@ use crate::workspaces::user_workspaces::UserWorkspaces;
 use crate::workspaces::workspace::ChargeUnit;
 use crate::{AIAgentTodoList, FeatureFlag};
 
+#[path = "permission_review.rs"]
+mod permission_review;
+
 const BLOCKED_ACTION_MESSAGE_FOR_UPLOADING_ARTIFACT: &str = "Grant access to upload this artifact?";
 
 /// Data required to render the AI block output component.
@@ -327,6 +330,17 @@ pub(super) fn render(props: Props, app: &AppContext) -> Box<dyn Element> {
                 }
 
                 for output_message in output.messages.iter() {
+                    if let AIAgentOutputMessageType::Action(action) = &output_message.message
+                        && ChannelState::channel() == warp_core::channel::Channel::Oss
+                        && props
+                            .action_model
+                            .as_ref(app)
+                            .get_action_status(&action.id)
+                            .is_some_and(|status| status.is_blocked())
+                        && let Some(review) = permission_review::render(props, action, app)
+                    {
+                        output_items.add_child(review);
+                    }
                     match &output_message.message {
                         // Skip rendering text and reasoning sections if this is a passive conversation.
                         AIAgentOutputMessageType::Text(_)

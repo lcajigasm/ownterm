@@ -1,11 +1,64 @@
 # How to perform migrations
 
-## How do migrations work?
-A sqlite database is one single file on the user's computer, and instead of being a separate process, it's a set of C functions
-that are bundled in our app. When the warp app starts, we upgrade the schema to the latest version in a transaction.
-Since we don't control the machine, we need to be super careful about the migrations that we ship.
+## Session recovery
 
-TODO: C.I. and remediation of failed migrations
+OwnTerm migrates an existing SQLite database in one write transaction. Before changing the schema,
+it checks the original and writes a verified `warp.sqlite.pre-migration` beside `warp.sqlite`.
+The backup includes committed WAL data. A fresh database has no backup. The next schema upgrade
+replaces the previous backup. Treat the backup as private session history.
+
+When macOS starts using a separate app group directory, OwnTerm checkpoints the legacy WAL
+and switches the source to rollback journaling before moving it. The move runs under an
+exclusive lock after an integrity check. A busy source, stale destination sidecars or a failed
+rename aborts startup persistence. The original database may now be in rollback journal mode.
+Quit other instances and preserve both directories before retrying. An existing destination
+takes precedence over the legacy profile.
+
+If setup or restoration fails, OwnTerm skips the session writer so a blank window cannot replace
+the saved state. To bypass startup restoration and ad hoc SQLite readers, launch a new process with
+`OWNTERM_TEMPORARY_SESSION=1`. This switch only covers the session database. Shell history, settings,
+keychain entries and provider files have their own storage.
+
+1. Quit all instances using the affected database. GUI and TUI have separate profiles.
+2. Keep the original database, its `-wal` and `-shm` files if present, and the backup together in a
+   private recovery directory. Work on copies only.
+3. Check free space and ownership, then retry with the original if the issue was a lock or permissions.
+4. For a damaged original, verify a copy of the pre-migration snapshot with
+   `sqlite3 -readonly warp.sqlite.pre-migration 'PRAGMA quick_check;'`. Expect `ok`.
+5. With all instances closed, move the damaged database and its sidecars out of the active directory.
+   Place a copy of the verified snapshot there as `warp.sqlite` with owner-only permissions. Never
+   pair a restored snapshot with sidecars from another database. Start a compatible version and
+   check the restored state before discarding anything.
+
+Run `cargo test -p warp --lib persistence::sqlite::recovery` to exercise failure recovery in temporary
+directories. On Unix they deny backup directory writes (or use SQLite query-only mode when
+running as root) and limit file sizes in a dedicated subprocess to force an actual backup
+write failure. They also recover committed WAL data after abrupt process exit. Run
+`cargo test -p warp --lib persistence::sqlite::tests::recovery_` to simulate a full database
+during layout replacement via SQLite's page limit and check literal paths in read-only mode. Run
+`cargo test -p warp --lib abrupt_exit_` to interrupt migration and session writes in child processes
+and verify the last committed state after reopening.
+
+Restored terminal blocks are transcripts. Their saved commands and output have no live shell session
+ID, even when a command was still running when the session ended. An active pane flag identifies
+the selected pane and does not imply a running process. OwnTerm keeps MCP installation settings but ignores both legacy and current SQLite flags that
+would restart a server solely because it ran in a previous session. File-based MCP configurations
+have their own startup policies.
+
+### Replay checks
+
+On macOS, run `python3 -B script/ci/gui_oss_recovery.py target/debug/ownterm` after building the
+OSS GUI. The script runs zsh in disposable profiles, blocks outbound IP traffic and uses one and
+two panes. A test client in each foreground shell initializes a local stdio MCP server. The script
+records the installations and both SQLite startup flags, kills the GUI, waits for the old shell and
+server PIDs to exit and reopens the profile. It checks installation retention, server launch counts,
+zsh preexec events, block IDs, layout and a fresh command. This tests startup from persisted state.
+It does not drive the MCP management UI or enable file-based autostart.
+
+Run `cargo test -p warp --lib ai::blocklist::hooks::session::tests::` for the agent hook boundary.
+The test adapter observes one session-start event for a new conversation and zero for transcripts,
+viewers and conversations with previous exchanges. These are controller tests, separate from the
+GUI crash and shell preexec checks.
 
 ## Step 1: One-time setup
 Make sure you have run `/script/bootstrap` at least once before. That installs our fork of

@@ -4635,7 +4635,20 @@ impl AIBlock {
             return;
         }
         self.finish_reason = Some(finish_reason);
+        let owns_prompt_focus = !self.requested_action_ids.is_empty()
+            && (ctx.focused_view_id(ctx.window_id()) == Some(ctx.view_id())
+                || self
+                    .requested_edits
+                    .values()
+                    .any(|edit| edit.view.is_self_or_child_focused(ctx))
+                || self
+                    .requested_mcp_tools
+                    .values()
+                    .any(|tool| tool.view.is_self_or_child_focused(ctx)));
         ctx.emit(AIBlockEvent::Finished);
+        if !crate::workspace::has_warp_services() && owns_prompt_focus {
+            ctx.emit(AIBlockEvent::FocusTerminal);
+        }
     }
 
     /// Registers a subscription on the `BlocklistAIActionModel` that updates view state in response
@@ -5586,62 +5599,38 @@ impl AIBlock {
     /// Accepts the latest pending (blocked) action, if any.
     /// Includes code diffs, requested commands, and MCP tool calls.
     pub fn accept_pending_action(&mut self, ctx: &mut ViewContext<Self>) {
-        self.accept_pending_requested_edit(ctx);
-        self.accept_pending_requested_command(ctx);
-        self.accept_pending_requested_mcp_tool(ctx);
-    }
-
-    /// Accepts the latest pending (blocked) requested code diff, if any.
-    fn accept_pending_requested_edit(&mut self, ctx: &mut ViewContext<Self>) {
-        if let Some(edit) = self.pending_requested_edit(ctx) {
+        // A synchronous completion can immediately expose a second request. One key press
+        // approves only the action that was blocked when the key arrived.
+        let Some(id) = self
+            .action_model
+            .as_ref(ctx)
+            .get_pending_action(ctx)
+            .map(|a| a.id.clone())
+        else {
+            return;
+        };
+        if let Some(edit) = self.requested_edits.get(&id) {
             edit.view
                 .update(ctx, |view, ctx| view.try_accept_action(ctx));
-            ctx.notify();
+        } else if let Some(command) = self.requested_commands.get(&id) {
+            let text = command
+                .view
+                .update(ctx, |view, ctx| view.commit_and_get_command_text(ctx));
+            self.action_model.update(ctx, |model, ctx| {
+                model.handle_requested_command_accepted(&id, text, ctx);
+            });
+        } else if self.requested_mcp_tools.contains_key(&id) {
+            self.action_model.update(ctx, |model, ctx| {
+                model.execute_action(&id, self.client_ids.conversation_id, ctx);
+            });
+        } else {
+            return;
         }
+        ctx.notify();
     }
 
     fn has_pending_requested_edit(&self, app: &AppContext) -> bool {
         self.pending_requested_edit(app).is_some()
-    }
-
-    /// Accepts the latest pending (blocked) requested command, if any.
-    fn accept_pending_requested_command(&mut self, ctx: &mut ViewContext<Self>) {
-        let pending_action_id = {
-            self.action_model
-                .as_ref(ctx)
-                .get_pending_action(ctx)
-                .map(|a| a.id.clone())
-        };
-
-        if let Some(action_id) = pending_action_id
-            && let Some(requested_command) = self.requested_commands.get(&action_id)
-        {
-            let command_text = requested_command
-                .view
-                .update(ctx, |view, ctx| view.commit_and_get_command_text(ctx));
-            self.action_model.update(ctx, |action_model, ctx| {
-                action_model.handle_requested_command_accepted(&action_id, command_text, ctx);
-            });
-            ctx.notify();
-        }
-    }
-    /// Accepts the latest pending (blocked) requested MCP tool call, if any.
-    fn accept_pending_requested_mcp_tool(&mut self, ctx: &mut ViewContext<Self>) {
-        let pending_action_id = {
-            self.action_model
-                .as_ref(ctx)
-                .get_pending_action(ctx)
-                .map(|a| a.id.clone())
-        };
-
-        if let Some(action_id) = pending_action_id
-            && self.requested_mcp_tools.contains_key(&action_id)
-        {
-            self.action_model.update(ctx, |action_model, ctx| {
-                action_model.execute_action(&action_id, self.client_ids.conversation_id, ctx);
-            });
-            ctx.notify();
-        }
     }
 
     /// Finds the undismissed passive code diff across all pending actions.
@@ -6646,7 +6635,9 @@ impl TypedActionView for AIBlock {
                     .write(ClipboardContent::plain_text(debug_id.clone()));
             }
             AIBlockAction::OpenFeedbackDocs => {
-                ctx.open_url("https://docs.warp.dev/support-and-community/troubleshooting-and-support/sending-us-feedback");
+                ctx.open_url(
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#troubleshooting",
+                );
             }
             AIBlockAction::CancelRequestedAction { action_id } => {
                 self.cancel_action(action_id, ctx);
@@ -6975,8 +6966,7 @@ impl TypedActionView for AIBlock {
             AIBlockAction::CopyQuery => {
                 // Copy the prompt from the preceding user query (where overflow menu would appear)
                 let prompt_text = self.get_preceding_user_query(ctx);
-                ctx.clipboard()
-                    .write(ClipboardContent::plain_text(prompt_text));
+                crate::ai::credential_redaction::copy_text(&prompt_text, ctx);
             }
             AIBlockAction::CopyTimestamp => {
                 if let Some(timestamp) = self.query_sent_at(ctx) {
@@ -6989,16 +6979,14 @@ impl TypedActionView for AIBlock {
             AIBlockAction::CopyOutput => {
                 // Copy all AI output from preceding user query until the next user query
                 let output_text = self.get_output_text_since_preceding_user_query(ctx);
-                ctx.clipboard()
-                    .write(ClipboardContent::plain_text(output_text));
+                crate::ai::credential_redaction::copy_text(&output_text, ctx);
             }
             AIBlockAction::Copy => {
                 // Copy the preceding user query and all AI output until the next user query
                 let prompt_text = self.get_preceding_user_query(ctx);
                 let output_text = self.get_output_text_since_preceding_user_query(ctx);
                 let combined_text = format!("{prompt_text}\n\n{output_text}");
-                ctx.clipboard()
-                    .write(ClipboardContent::plain_text(combined_text));
+                crate::ai::credential_redaction::copy_text(&combined_text, ctx);
             }
             AIBlockAction::CopyCommand => {
                 let command_text = if let Some(stored_command) = &self.last_right_clicked_command {
@@ -7024,8 +7012,7 @@ impl TypedActionView for AIBlock {
                     commands.join("\n")
                 };
 
-                ctx.clipboard()
-                    .write(ClipboardContent::plain_text(command_text));
+                crate::ai::credential_redaction::copy_text(&command_text, ctx);
 
                 // Clear the stored command after copying
                 self.last_right_clicked_command = None;

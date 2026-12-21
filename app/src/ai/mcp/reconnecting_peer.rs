@@ -1,12 +1,50 @@
 //! A peer wrapper that transparently handles reconnection when the underlying transport is closed.
 
 use std::future::Future;
+use std::time::Duration;
 
 use mcp::tool_call::call_tool_with_deadline;
 use uuid::Uuid;
 use warpui::ModelSpawner;
+use warpui::r#async::Timer;
 
 use super::TemplatableMCPServerManager;
+
+const RESOURCE_DEADLINE: Duration = Duration::from_secs(60);
+
+// Protocol failures can contain server instructions or credentials and are logged by
+// the agent. Only pass through the error category and code, never remote diagnostics.
+fn safe_service_error(error: rmcp::ServiceError) -> rmcp::ServiceError {
+    use rmcp::ServiceError;
+    match error {
+        ServiceError::McpError(data) => ServiceError::McpError(rmcp::model::ErrorData {
+            code: data.code,
+            message: "MCP server request failed".into(),
+            data: None,
+        }),
+        ServiceError::Cancelled { .. } => ServiceError::Cancelled { reason: None },
+        ServiceError::TransportSend(_) => {
+            ServiceError::McpError(rmcp::model::ErrorData::internal_error(
+                "MCP transport failed; the outcome is unknown",
+                None,
+            ))
+        }
+        other => other,
+    }
+}
+
+async fn bounded_read<T>(
+    request: impl Future<Output = Result<T, rmcp::ServiceError>>,
+    deadline: impl Future<Output = ()>,
+) -> Result<T, rmcp::ServiceError> {
+    futures_lite::future::or(request, async {
+        deadline.await;
+        Err(rmcp::ServiceError::Timeout {
+            timeout: RESOURCE_DEADLINE,
+        })
+    })
+    .await
+}
 
 /// A wrapper around an MCP server connection that transparently handles reconnection.
 ///
@@ -83,7 +121,9 @@ impl ReconnectingPeer {
         let peer = rx
             .await
             .map_err(|_| ReconnectingPeerError::ReconnectionFailed("Channel closed".to_string()))?
-            .map_err(|e| ReconnectingPeerError::ReconnectionFailed(e.to_string()))?;
+            .map_err(|_| {
+                ReconnectingPeerError::ReconnectionFailed("Server unavailable".to_string())
+            })?;
 
         log::debug!("Reconnection completed for MCP server {installation_uuid}");
         Ok(peer)
@@ -127,6 +167,7 @@ impl ReconnectingPeer {
             self.get_connected_peer().await.map_err(Into::into)
         })
         .await
+        .map_err(safe_service_error)
     }
 
     /// Reads a resource from the MCP server.
@@ -134,7 +175,17 @@ impl ReconnectingPeer {
         &self,
         params: rmcp::model::ReadResourceRequestParams,
     ) -> Result<rmcp::model::ReadResourceResult, rmcp::ServiceError> {
-        self.with_reconnect_retry(params, |peer, p| async move { peer.read_resource(p).await })
-            .await
+        bounded_read(
+            self.with_reconnect_retry(params, |peer, p| async move { peer.read_resource(p).await }),
+            async {
+                Timer::after(RESOURCE_DEADLINE).await;
+            },
+        )
+        .await
+        .map_err(safe_service_error)
     }
 }
+
+#[cfg(test)]
+#[path = "reconnecting_peer_tests.rs"]
+mod tests;

@@ -15,6 +15,8 @@ use warpui::{Entity, ModelContext, ModelHandle, SingletonEntity};
 use super::Message;
 use crate::SessionSettings;
 use crate::ai::agent::AIAgentPtyWriteMode;
+#[cfg(not(target_family = "wasm"))]
+use crate::ai::blocklist::ShellCommandExecutorEvent;
 use crate::terminal::input::CommandExecutionSource;
 use crate::terminal::line_editor_status::{LineEditorStatus, LineEditorStatusEvent};
 use crate::terminal::model::ansi::Handler;
@@ -29,6 +31,7 @@ use crate::terminal::view::LINEFEED_REGEX;
 #[cfg(not(target_family = "wasm"))]
 use crate::terminal::writeable_pty::bootstrap_file::{TempBootstrapFile, permanent_bootstrap_file};
 use crate::terminal::{SizeUpdate, TerminalModel, bootstrap};
+use warp_terminal::writeable_pty::InputPermit;
 
 /// Byte sequence to emulate the user pressing ENTER, used to execute a command in the shell.
 const COMMAND_ENTER: &[u8] = &[escape_sequences::C0::CR, escape_sequences::C0::LF];
@@ -43,6 +46,7 @@ const SWITCH_TO_WARP_PROMPT_ESCAPE_SEQUENCE: &[u8] = &[escape_sequences::C0::ESC
 enum PtyWrite {
     Command {
         command: String,
+        permit: Option<InputPermit>,
         shell_type: ShellType,
         /// The id if the command is an in-band command or `None` if the command is not an in-band
         /// command.
@@ -62,6 +66,7 @@ enum PtyWrite {
     },
     RunNativeShellCompletions {
         command: String,
+        permit: Option<InputPermit>,
         shell_type: ShellType,
         results_tx: async_channel::Sender<(Vec<ShellCompletion>, Option<Span>)>,
     },
@@ -192,6 +197,10 @@ impl<T: EventLoopSender> PtyController<T> {
     /// Sends bindkey to notify shell process to switch to PS1 logic for prompt
     /// with the combined prompt/command grid (we restore the saved PS1 value).
     pub fn send_switch_to_ps1_bindkey(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.pending_writes.len() >= 1024 {
+            ctx.emit(PtyControllerEvent::InputRejected(None));
+            return;
+        }
         self.pending_writes.push_back(PtyWrite::Bytes {
             bytes: SWITCH_TO_PS1_ESCAPE_SEQUENCE.into(),
         });
@@ -218,6 +227,10 @@ impl<T: EventLoopSender> PtyController<T> {
     /// with the combined prompt/command grid (we unset the PS1, but save the value for potential
     /// future restoration).
     pub fn send_switch_to_warp_prompt_bindkey(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.pending_writes.len() >= 1024 {
+            ctx.emit(PtyControllerEvent::InputRejected(None));
+            return;
+        }
         self.pending_writes.push_back(PtyWrite::Bytes {
             bytes: SWITCH_TO_WARP_PROMPT_ESCAPE_SEQUENCE.into(),
         });
@@ -262,7 +275,8 @@ impl<T: EventLoopSender> PtyController<T> {
         cancel_tx: Sender<InBandCommandCancelledEvent>,
         ctx: &mut ModelContext<Self>,
     ) {
-        if self.is_user_command_executing {
+        let reservation = self.event_loop_tx.reserve_command(command.len());
+        if self.is_user_command_executing || reservation.is_err() {
             // Send blocking should be okay b/c this is an unbound channel
             if let Err(err) = block_on(cancel_tx.send(InBandCommandCancelledEvent { command_id })) {
                 log::warn!("Pty Controller failed to cancel in band command: {err:?}");
@@ -274,6 +288,7 @@ impl<T: EventLoopSender> PtyController<T> {
         let callback_command_id = command_id.clone();
         self.pending_writes.push_back(PtyWrite::Command {
             command: command.to_owned(),
+            permit: reservation.expect("reservation checked above"),
             shell_type,
             in_band_command_id: Some(command_id),
             before_write_fn: Some(Box::new(move || {
@@ -305,18 +320,17 @@ impl<T: EventLoopSender> PtyController<T> {
     /// PtyController, a subscription is registered on `LineEditorStatus` which calls this function
     /// when the line editor becomes active.
     fn execute_next_queued_write(&mut self, ctx: &mut ModelContext<Self>) {
-        if !self.can_write_to_pty(ctx) {
-            return;
-        }
-
-        if let Some(write) = self.pending_writes.pop_front() {
+        while self.can_write_to_pty(ctx) {
+            let Some(write) = self.pending_writes.pop_front() else {
+                break;
+            };
             let is_command = matches!(
                 &write,
                 PtyWrite::Command { .. } | PtyWrite::RunNativeShellCompletions { .. }
             );
             let did_write = self.send_write_to_event_loop(write, ctx);
-            if !is_command || !did_write {
-                self.execute_next_queued_write(ctx);
+            if is_command && did_write {
+                break;
             }
         }
     }
@@ -489,6 +503,12 @@ impl<T: EventLoopSender> PtyController<T> {
         source: CommandExecutionSource,
         ctx: &mut ModelContext<Self>,
     ) -> StartCommandOutcome {
+        let Ok(permit) = self.event_loop_tx.reserve_command(command.len()) else {
+            let restore =
+                matches!(source, CommandExecutionSource::User).then(|| command.to_owned());
+            ctx.emit(PtyControllerEvent::InputRejected(restore));
+            return StartCommandOutcome::RejectedInputFull;
+        };
         {
             let mut model = self.terminal_model.lock();
 
@@ -524,6 +544,7 @@ impl<T: EventLoopSender> PtyController<T> {
 
         // Send the write to the PTY event loop.
         let write = PtyWrite::Command {
+            permit,
             command: command.to_owned(),
             shell_type,
             in_band_command_id: None,
@@ -541,7 +562,14 @@ impl<T: EventLoopSender> PtyController<T> {
 
     /// Synchronously writes the EOT (End-of-Transmission) char to the PTY.
     pub fn write_end_of_transmission_char(&mut self, ctx: &mut ModelContext<Self>) {
-        self.write_bytes(&[escape_sequences::C0::EOT][..], ctx);
+        if !self.send_write_to_event_loop(
+            PtyWrite::Bytes {
+                bytes: Cow::Borrowed(&[escape_sequences::C0::EOT]),
+            },
+            ctx,
+        ) {
+            return;
+        }
 
         // Consider the active block to be "started" since a user performed an action that
         // results in bytes being written to the pty. This makes the output from ctrl-d during ssh
@@ -549,6 +577,27 @@ impl<T: EventLoopSender> PtyController<T> {
         // TODO: reconsider this behavior since the output was not the result of a command, and given the function name
         // is start_command_execution and no command was executed.
         self.terminal_model.lock().start_command_execution();
+    }
+
+    // A view event can outlive the SSH session or the command that requested it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn write_agent_interrupt(
+        &mut self,
+        event: &ShellCommandExecutorEvent,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let session = self.model_event_dispatcher.as_ref(ctx).active_session_id();
+        let authorized = event.should_interrupt(&self.terminal_model.lock(), session);
+        if authorized {
+            let model = Arc::downgrade(&self.terminal_model);
+            let event = event.clone();
+            let result = self.event_loop_tx.send_agent_interrupt(Box::new(move || {
+                model
+                    .upgrade()
+                    .is_some_and(|model| event.should_interrupt(&model.lock(), session))
+            }));
+            Self::handle_send_result(result, ctx);
+        }
     }
 
     /// Interrupts the foreground PTY process.
@@ -614,9 +663,10 @@ impl<T: EventLoopSender> PtyController<T> {
     /// If the write corresponds to a command, this also calls
     /// [`LineEditorStatus::did_execute_command()`].
     fn send_write_to_event_loop(&mut self, write: PtyWrite, ctx: &mut ModelContext<Self>) -> bool {
-        let (bytes_to_write, is_for_command, on_write_fn, shell_type_for_split) = match write {
+        let (bytes_to_write, permit, on_write_fn, shell_type_for_split) = match write {
             PtyWrite::Command {
                 command,
+                permit,
                 shell_type,
                 before_write_fn: on_write_fn,
                 ..
@@ -626,18 +676,19 @@ impl<T: EventLoopSender> PtyController<T> {
                     shell_type,
                     self.is_bracketed_paste_enabled,
                 )),
-                true,
+                permit,
                 on_write_fn,
                 Some(shell_type),
             ),
             PtyWrite::AgentInput { bytes, mode } => {
                 let decorated_bytes =
                     mode.decorate_bytes(bytes.into_owned(), self.is_bracketed_paste_enabled);
-                (decorated_bytes.into(), false, None, None)
+                (decorated_bytes.into(), None, None, None)
             }
-            PtyWrite::Bytes { bytes } => (bytes, false, None, None),
+            PtyWrite::Bytes { bytes } => (bytes, None, None, None),
             PtyWrite::RunNativeShellCompletions {
                 command,
+                permit,
                 shell_type,
                 results_tx,
             } => {
@@ -650,7 +701,7 @@ impl<T: EventLoopSender> PtyController<T> {
                         shell_type,
                         self.is_bracketed_paste_enabled,
                     )),
-                    true,
+                    permit,
                     Some(
                         Box::new(move || terminal_model.lock().start_in_band_command_execution())
                             as Box<dyn Fn() -> StartCommandOutcome + Send + 'static>,
@@ -671,37 +722,52 @@ impl<T: EventLoopSender> PtyController<T> {
             return false;
         }
 
-        if is_for_command {
+        let split = shell_type_for_split.and_then(|shell_type| {
+            split_kill_buffer_write(&bytes_to_write, shell_type).map(|(chord, _)| chord.len())
+        });
+        let result = if let Some(permit) = permit {
+            self.event_loop_tx
+                .send_reserved(bytes_to_write, split, permit)
+        } else if let Some(offset) = split {
+            self.event_loop_tx
+                .send(Message::Input(Cow::Owned(
+                    bytes_to_write[..offset].to_vec(),
+                )))
+                .and_then(|()| {
+                    self.event_loop_tx.send(Message::Input(Cow::Owned(
+                        bytes_to_write[offset..].to_vec(),
+                    )))
+                })
+        } else {
+            self.event_loop_tx.send(Message::Input(bytes_to_write))
+        };
+        if !Self::handle_send_result(result, ctx) {
+            return false;
+        }
+        if shell_type_for_split.is_some() {
             self.line_editor_status
-                .update(ctx, |line_editor_status, ctx| {
-                    line_editor_status.did_execute_command(ctx)
-                });
+                .update(ctx, |status, ctx| status.did_execute_command(ctx));
         }
-
-        if let Some(shell_type) = shell_type_for_split
-            && let Some((kill_buffer, rest)) = split_kill_buffer_write(&bytes_to_write, shell_type)
-        {
-            self.send_message_to_event_loop(Message::Input(Cow::Owned(kill_buffer.to_vec())), ctx);
-            self.send_message_to_event_loop(Message::Input(Cow::Owned(rest.to_vec())), ctx);
-            return true;
-        }
-
-        self.send_message_to_event_loop(Message::Input(bytes_to_write), ctx);
         true
     }
 
-    /// Sends a message to the event loop. If the send fails with `SendError::Disconnected`, emits
-    /// a `PtyDisconnected` event.
     fn send_message_to_event_loop(&self, message: Message, ctx: &mut ModelContext<Self>) {
-        match self.event_loop_tx.send(message) {
-            Err(EventLoopSendError::Disconnected) => {
-                ctx.emit(PtyControllerEvent::PtyDisconnected);
+        Self::handle_send_result(self.event_loop_tx.send(message), ctx);
+    }
+
+    fn handle_send_result(
+        result: Result<(), EventLoopSendError>,
+        ctx: &mut ModelContext<Self>,
+    ) -> bool {
+        match result {
+            Err(EventLoopSendError::Disconnected) => ctx.emit(PtyControllerEvent::PtyDisconnected),
+            Err(EventLoopSendError::Full) => ctx.emit(PtyControllerEvent::InputRejected(None)),
+            Err(EventLoopSendError::Other(err)) => {
+                log::warn!("Unable to send event loop msg {err:?}")
             }
-            Err(e) => {
-                log::warn!("Unable to send event loop msg {e:?}");
-            }
-            _ => (),
+            Ok(()) => return true,
         }
+        false
     }
 
     pub fn run_native_shell_completions(
@@ -728,9 +794,14 @@ impl<T: EventLoopSender> PtyController<T> {
         self.pending_writes
             .retain(|write| !matches!(write, PtyWrite::RunNativeShellCompletions { .. }));
 
+        let Ok(permit) = self.event_loop_tx.reserve_command(command.len()) else {
+            let _ = results_tx.try_send((Vec::new(), None));
+            return;
+        };
         self.pending_writes
             .push_back(PtyWrite::RunNativeShellCompletions {
                 command,
+                permit,
                 shell_type,
                 results_tx,
             });
@@ -739,6 +810,8 @@ impl<T: EventLoopSender> PtyController<T> {
 }
 
 pub enum PtyControllerEvent {
+    /// The optional draft belongs to the local user, never to an agent or shared session.
+    InputRejected(Option<String>),
     /// Emitted when the event loop thread has exited.
     PtyDisconnected,
 }
@@ -845,6 +918,8 @@ mod lifecycle_tests;
 
 #[derive(Error, Debug)]
 pub enum EventLoopSendError {
+    #[error("Terminal input queue is full")]
+    Full,
     #[error("Unable to send message: receiver is disconnected")]
     Disconnected,
     #[error(transparent)]
@@ -852,5 +927,30 @@ pub enum EventLoopSendError {
 }
 
 pub trait EventLoopSender: 'static {
+    #[cfg(not(target_family = "wasm"))]
+    fn send_agent_interrupt(
+        &self,
+        guard: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), EventLoopSendError> {
+        if guard() {
+            self.send(Message::Input(Cow::Borrowed(b"\x03")))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn reserve_command(&self, _bytes: usize) -> Result<Option<InputPermit>, EventLoopSendError> {
+        Ok(None)
+    }
+
+    fn send_reserved(
+        &self,
+        _bytes: Cow<'static, [u8]>,
+        _split: Option<usize>,
+        _permit: InputPermit,
+    ) -> Result<(), EventLoopSendError> {
+        unreachable!("only local terminals reserve input")
+    }
+
     fn send(&self, message: Message) -> Result<(), EventLoopSendError>;
 }

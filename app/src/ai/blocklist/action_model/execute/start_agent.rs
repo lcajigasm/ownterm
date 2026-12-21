@@ -47,6 +47,10 @@ pub struct StartAgentRequest {
     pub request_team_scope: RequestTeamScope,
 }
 
+impl StartAgentRequest {
+    pub const HOSTED_ONLY: &str = "Managed child agents require Warp services. Run a CLI directly in a visible terminal to use its own permission prompts.";
+}
+
 struct PendingStartAgent {
     parent_conversation_id: AIConversationId,
     /// Set once the child conversation is synchronously created.

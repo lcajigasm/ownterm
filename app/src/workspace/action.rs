@@ -902,7 +902,154 @@ impl From<&WorkspaceAction> for LoginGatedFeature {
     }
 }
 
+pub(crate) fn workflow_requires_warp_services(
+    workflow: &WorkflowType,
+    source: WorkflowSource,
+) -> bool {
+    use crate::notebooks::NotebookLocation;
+
+    matches!(
+        workflow,
+        WorkflowType::Cloud(_)
+            | WorkflowType::AIGenerated {
+                origin: crate::workflows::AIWorkflowOrigin::CommandSearch
+                    | crate::workflows::AIWorkflowOrigin::LegacyWarpAI,
+                ..
+            }
+    ) || matches!(
+        source,
+        WorkflowSource::Team { .. }
+            | WorkflowSource::PersonalCloud
+            | WorkflowSource::Notebook {
+                location: NotebookLocation::PersonalCloud | NotebookLocation::Team,
+                ..
+            }
+    )
+}
+
 impl WorkspaceAction {
+    /// Checked before dispatch, including actions invoked outside menus or key bindings.
+    pub(crate) fn requires_warp_services(&self) -> bool {
+        use crate::settings_view::oss_settings_section_visible;
+        use WorkspaceAction::*;
+
+        match self {
+            ShowSettingsPage(section)
+            | ShowSettingsPageWithSearch {
+                section: Some(section),
+                ..
+            }
+            | ScrollToSettingsWidget { page: section, .. }
+            | DispatchToSettingsTab(SettingsTabAction::SelectAndRefresh(section)) => {
+                !oss_settings_section_visible(*section)
+            }
+            RunWorkflow {
+                workflow,
+                workflow_source,
+                ..
+            } => workflow_requires_warp_services(workflow, *workflow_source),
+            OpenPalette {
+                mode: PaletteMode::WarpDrive,
+                ..
+            }
+            | TogglePalette {
+                mode: PaletteMode::WarpDrive,
+                ..
+            }
+            | ShowCommandSearch(CommandSearchOptions {
+                filter:
+                    Some(
+                        search::QueryFilter::EnvironmentVariables
+                        | search::QueryFilter::NaturalLanguage
+                        | search::QueryFilter::AgentModeWorkflows,
+                    ),
+                ..
+            })
+            | DispatchToSettingsTab(
+                SettingsTabAction::WarpDrive(_) | SettingsTabAction::WarpifyPageToggle(_),
+            )
+            | ToggleAIAssistant
+            | ClickedAIAssistantIcon
+            | ShowAIAssistantWarmWelcome
+            | ClickedAIAssistantWarmWelcome
+            | AddAmbientAgentTab
+            | Crash
+            | Panic
+            | AutoupdateFailureLink
+            | ApplyUpdate
+            | CheckForUpdate
+            | DownloadNewVersion
+            | LogOut
+            | Reauth
+            | SignupAnonymousUser
+            | SignInAnonymousWebUser
+            | CopyAccessTokenToClipboard
+            | ShowUpgrade
+            | ShowReferralSettingsPage
+            | AttemptLoginGatedAIUpgrade
+            | OpenPromptSuggestionsUnavailableModal
+            | ToggleResourceCenter
+            | ExportAllWarpDriveObjects
+            | ImportToTeamDrive
+            | ImportToPersonalDrive
+            | CreatePersonalNotebook
+            | CreateTeamNotebook
+            | CreatePersonalWorkflow
+            | CreateTeamWorkflow
+            | CreatePersonalFolder
+            | CreateTeamFolder
+            | CreatePersonalEnvVarCollection
+            | CreateTeamEnvVarCollection
+            | CreatePersonalAIPrompt
+            | CreateTeamAIPrompt
+            | HandleConflictingWorkflow(_)
+            | HandleConflictingEnvVarCollection(_)
+            | ToggleWarpDrive
+            | OpenWarpDrive
+            | OpenNotebook { .. }
+            | ViewObjectInWarpDrive(_)
+            | OpenObjectSharingSettings { .. }
+            | UndoTrash(_)
+            | OpenShareSessionModal(_)
+            | CopySharedSessionLinkFromTab { .. }
+            | OpenSharedSessionQrCode { .. }
+            | OpenCloudAgentSetupGuide
+            | OpenEnvironmentManagementPane
+            | OpenLocalToCloudHandoffPane { .. }
+            | AutoHandoffActiveAgentToCloud { .. }
+            | ShowHandoffEnvironmentCreationModal
+            | ShowCloudModeV2EnvironmentCreationModal
+            | OpenCreateAuthSecretModal { .. }
+            | OpenOrAttachAmbientAgentConversation { .. }
+            | OpenConversationTranscriptViewer { .. }
+            | ViewAgentRunsForEnvironment { .. }
+            | OpenNewWindowForTeam { .. }
+            | BrowseTeams
+            | ShowTeamSwitcherMenu => true,
+            #[cfg(not(target_family = "wasm"))]
+            ContinueThirdPartyConversationLocally { .. } => true,
+            #[cfg(target_os = "macos")]
+            InstallOz | UninstallOz => true,
+            #[cfg(debug_assertions)]
+            OpenBuildPlanMigrationModal
+            | ResetBuildPlanMigrationModalState
+            | OpenOzLaunchModal
+            | ResetOzLaunchModalState
+            | OpenOpenWarpLaunchModal
+            | ResetOpenWarpLaunchModalState
+            | OpenOrchestrationLaunchModal
+            | ResetOrchestrationLaunchModalState
+            | OpenAutoHandoffSleepModal
+            | ResetAutoHandoffSleepModalState
+            | OpenChatGPTPlanModal
+            | ResetChatGPTPlanModalState
+            | TriggerAutoHandoffToCloud
+            | OpenFreeAiRemovalModal
+            | ResetFreeAiRemovalModalState => true,
+            _ => false,
+        }
+    }
+
     pub fn blocked_for_anonymous_user(&self) -> bool {
         use WorkspaceAction::*;
         matches!(

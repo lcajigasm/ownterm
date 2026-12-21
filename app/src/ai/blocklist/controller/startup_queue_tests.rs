@@ -7,6 +7,7 @@ use futures::executor::block_on;
 use futures::future::{pending, ready};
 use serde_json::json;
 use uuid::Uuid;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::command::ExitCode;
 use warp_multi_agent_api::request::input::UserQuery as ApiUserQuery;
 use warp_multi_agent_api::response_event::{StreamFinished, stream_finished};
@@ -28,10 +29,52 @@ use crate::ai::blocklist::block::FinishReason;
 use crate::ai::blocklist::orchestration_events::{
     OrchestrationEventService, PendingEvent, PendingEventDetail,
 };
+use crate::ai::blocklist::queued_query::RequestRow;
 use crate::ai::blocklist::{BlocklistAIControllerEvent, QueuedQueryOrigin};
 use crate::terminal::model::block::BlockId;
 use crate::terminal::view::Event as TerminalEvent;
 use crate::test_util::terminal::{add_window_with_terminal, initialize_app_for_terminal_view};
+fn assert_oss_followup_waits_for_exit(
+    controller: &mut BlocklistAIController,
+    id: AIConversationId,
+    block_id: &BlockId,
+    task_id: &TaskId,
+    ctx: &mut ModelContext<BlocklistAIController>,
+) {
+    let previous_task = controller
+        .terminal_model
+        .lock()
+        .block_list()
+        .active_block()
+        .cli_subagent_task_id()
+        .cloned();
+    controller.send_exit_prompt_to_long_running_command(id, block_id, ctx);
+    assert_eq!(
+        controller
+            .terminal_model
+            .lock()
+            .block_list()
+            .active_block()
+            .cli_subagent_task_id(),
+        previous_task.as_ref()
+    );
+    assert!(
+        controller
+            .steer_head_prompt_for_request(id, task_id, false, ctx)
+            .is_none()
+    );
+    controller.terminal_model.lock().finish_block();
+    assert!(
+        matches!(controller.steer_head_prompt_for_request(id, task_id, false, ctx),
+                    Some(AIAgentInput::UserQuery { query, .. }) if query == "followup")
+    );
+    assert!(
+        controller
+            .steer_head_prompt_for_request(id, task_id, false, ctx)
+            .is_none()
+    );
+}
+
 fn start_injection_command(
     controller: &mut BlocklistAIController,
     ctx: &mut ModelContext<BlocklistAIController>,
@@ -684,16 +727,32 @@ fn injection_interrupt_falls_back_after_grace_without_waiting_for_command_result
         let terminal = add_window_with_terminal(&mut app, None);
         let controller = terminal.read(&app, |view, _| view.ai_controller().clone());
         let (id, task_id, block_id, _) = controller.update(&mut app, start_injection_command);
+        let session_id = warp_core::SessionId::from(1);
+        terminal.update(&mut app, |view, ctx| {
+            view.model_event_dispatcher().update(ctx, |dispatcher, _| {
+                dispatcher.set_active_session_id(session_id);
+            });
+        });
         controller.update(&mut app, |controller, ctx| {
+            controller
+                .terminal_model
+                .lock()
+                .block_list_mut()
+                .active_block_mut()
+                .set_session_id(session_id);
             controller.send_user_query_in_conversation("monitor".into(), id, None, ctx);
         });
         let interrupts = Rc::new(RefCell::new(0));
         let observed_interrupts = interrupts.clone();
         app.update(|ctx| {
             ctx.subscribe_to_view(&terminal, move |_, event, _| {
-                if let TerminalEvent::WriteBytesToPty { bytes } = event
-                    && bytes.as_ref() == [3]
-                {
+                #[cfg(not(target_family = "wasm"))]
+                let interrupted = matches!(event, TerminalEvent::InterruptAgent(_));
+                #[cfg(not(target_family = "wasm"))]
+                assert!(!matches!(event, TerminalEvent::WriteBytesToPty { bytes } if bytes.as_ref() == [3]));
+                #[cfg(target_family = "wasm")]
+                let interrupted = matches!(event, TerminalEvent::WriteBytesToPty { bytes } if bytes.as_ref() == [3]);
+                if interrupted {
                     *observed_interrupts.borrow_mut() += 1;
                 }
             });
@@ -739,7 +798,19 @@ fn injection_interrupt_falls_back_after_grace_without_waiting_for_command_result
                 streams
             );
         });
-        received.recv().await.unwrap();
+        if ChannelState::channel() == Channel::Oss {
+            controller.update(&mut app, |controller, ctx| {
+                assert_oss_followup_waits_for_exit(controller, id, &block_id, &task_id, ctx);
+            });
+            assert!(received.is_empty());
+            return;
+        }
+        let response = Box::pin(received.recv());
+        let timeout = Box::pin(Timer::after(Duration::from_secs(5)));
+        assert!(matches!(
+            futures::future::select(response, timeout).await,
+            futures::future::Either::Left((Ok(()), _))
+        ));
         let cli_task_id = controller.read(&app, |controller, _| {
             controller
                 .terminal_model
@@ -869,7 +940,19 @@ fn injection_interrupt_fallback_starts_cli_before_the_first_command_result() {
             );
         });
         assert!(received.is_empty());
-        received.recv().await.unwrap();
+        if ChannelState::channel() == Channel::Oss {
+            controller.update(&mut app, |controller, ctx| {
+                assert_oss_followup_waits_for_exit(controller, id, &block_id, &root_task_id, ctx);
+            });
+            assert!(received.is_empty());
+            return;
+        }
+        let response = Box::pin(received.recv());
+        let timeout = Box::pin(Timer::after(Duration::from_secs(5)));
+        assert!(matches!(
+            futures::future::select(response, timeout).await,
+            futures::future::Either::Left((Ok(()), _))
+        ));
         let cli_task_id = controller.read(&app, |controller, _| {
             controller
                 .terminal_model
@@ -2348,6 +2431,139 @@ fn unbind_native_prompt_conversation_drops_any_prompts_still_queued() {
                     0
                 );
             });
+        });
+    });
+}
+
+#[test]
+fn ownterm_queue_unavailable_injection_does_not_interrupt_or_steer() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let controller = terminal.read(&app, |view, _| view.ai_controller().clone());
+        let (id, task_id, _, _) = controller.update(&mut app, start_injection_command);
+        let text = "/queue /handoff private";
+        let row_id = QueuedQueryModel::handle(&app).update(&mut app, |queue, ctx| {
+            queue.append(
+                id,
+                QueuedQuery::new_shared_session_prompt(
+                    text.to_owned(),
+                    ParticipantId::new(),
+                    vec![],
+                    None,
+                ),
+                ctx,
+            )
+        });
+        controller.update(&mut app, |controller, ctx| {
+            assert!(matches!(
+                QueuedQueryModel::as_ref(ctx).next_row_for_request(id),
+                Some(RequestRow::InjectedFollowup(_))
+            ));
+            assert!(
+                !controller
+                    .commands_interrupted_for_injection
+                    .contains_key(&id)
+            );
+            assert!(
+                controller
+                    .steer_head_prompt_for_request(id, &task_id, true, ctx)
+                    .is_none()
+            );
+            assert!(
+                !controller
+                    .commands_interrupted_for_injection
+                    .contains_key(&id)
+            );
+            controller.terminal_model.lock().finish_block();
+            assert!(
+                controller
+                    .steer_head_prompt_for_request(id, &task_id, false, ctx)
+                    .is_none()
+            );
+            let rows = QueuedQueryModel::as_ref(ctx).queue(id);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id(), row_id);
+            assert_eq!(rows[0].text(), text);
+        });
+    });
+}
+
+#[test]
+fn ownterm_queue_unavailable_steered_head_keeps_following_row_in_order() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let controller = terminal.read(&app, |view, _| view.ai_controller().clone());
+        let (id, task_id, _, _) = controller.update(&mut app, start_injection_command);
+        controller.update(&mut app, |controller, _| {
+            controller.terminal_model.lock().finish_block();
+        });
+        QueuedQueryModel::handle(&app).update(&mut app, |queue, ctx| {
+            for prompt in ["/handoff private", "next"] {
+                queue.append(
+                    id,
+                    QueuedQuery::new(prompt.to_owned(), QueuedQueryOrigin::QueueSlashCommand),
+                    ctx,
+                );
+            }
+        });
+        controller.update(&mut app, |controller, ctx| {
+            assert!(matches!(
+                QueuedQueryModel::as_ref(ctx).next_row_for_request(id),
+                Some(RequestRow::SteeredHead(_))
+            ));
+            assert!(
+                controller
+                    .steer_head_prompt_for_request(id, &task_id, true, ctx)
+                    .is_none()
+            );
+            let rows = QueuedQueryModel::as_ref(ctx).queue(id);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].text(), "/handoff private");
+            assert_eq!(rows[1].text(), "next");
+        });
+    });
+}
+
+#[test]
+fn ownterm_queue_idle_local_steering_survives_automatic_and_explicit_dispatch() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let controller = terminal.read(&app, |view, _| view.ai_controller().clone());
+        let id = controller.update(&mut app, |controller, ctx| {
+            let id = BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
+                history.start_new_conversation(terminal.id(), false, false, false, ctx)
+            });
+            controller.send_user_query_in_conversation("initial".into(), id, None, ctx);
+            settle_native_request(controller, id, ctx);
+            id
+        });
+        let row_id = QueuedQueryModel::handle(&app).update(&mut app, |queue, ctx| {
+            queue.append(
+                id,
+                QueuedQuery::new(
+                    "/queue /handoff private".into(),
+                    QueuedQueryOrigin::LocalSteering,
+                ),
+                ctx,
+            )
+        });
+        controller.update(&mut app, |controller, ctx| {
+            assert!(matches!(
+                QueuedQueryModel::as_ref(ctx).next_row_for_request(id),
+                Some(RequestRow::LocalSteering(_))
+            ));
+            controller.dispatch_queued_warp_agent_prompt(id, None, ctx);
+            controller.dispatch_queued_warp_agent_prompt(id, Some(row_id), ctx);
+            let rows = QueuedQueryModel::as_ref(ctx).queue(id);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id(), row_id);
+            assert_eq!(
+                user_queries_in_order(BlocklistAIHistoryModel::as_ref(ctx), id),
+                ["initial"]
+            );
         });
     });
 }

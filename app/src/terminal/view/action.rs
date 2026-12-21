@@ -756,3 +756,45 @@ impl fmt::Debug for TerminalAction {
         }
     }
 }
+
+impl TerminalAction {
+    pub(crate) fn requires_warp_services(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenShareModal
+                | Self::OpenWorkflowModal
+                | Self::OpenWorkflowModalForBlock(_)
+                | Self::OpenWorkflowModalForAIWorkflow(_)
+                | Self::ContextMenu(
+                    ContextMenuAction::OpenWorkflowModal
+                        | ContextMenuAction::OpenShareBlockModal { .. }
+                        | ContextMenuAction::OpenShareSessionModal
+                        | ContextMenuAction::CopyAIDebuggingLink { .. }
+                        | ContextMenuAction::CopyExternalDebuggingId { .. }
+                        | ContextMenuAction::CopyConversationShareLink { .. }
+                        | ContextMenuAction::OpenConversationShareDialog { .. }
+                        | ContextMenuAction::SavePromptAsAgentModeWorkflow { .. }
+                )
+                | Self::InputContextMenuItem(InputContextMenuAction::SaveAsWorkflow)
+                | Self::OpenWorkflowModalWithCloudWorkflow(_)
+                | Self::OpenShareSessionModal { .. }
+                | Self::CopySharedSessionLink { .. }
+                | Self::MakeAllParticipantsReaders { .. }
+                | Self::OpenSharedSessionViewerRoleMenu
+                | Self::RequestSharedSessionRole(_)
+                | Self::OpenSharedSessionOnDesktop { .. }
+                | Self::AttemptLoginGatedFeature
+                | Self::OpenTeamSettingsPage
+                | Self::OpenBillingAndUsagePane
+                | Self::SetupCloudEnvironment(_)
+                | Self::SetupCloudEnvironmentAndStart(_)
+                | Self::TriggerEnvironmentSetupSelection(_)
+                | Self::OpenEnvironmentManagementPane
+                | Self::EnterCloudAgentView
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "action_tests.rs"]
+mod tests;

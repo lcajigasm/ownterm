@@ -49,6 +49,7 @@ fn parse_mcp_json(json: &str) -> Vec<ParsedTemplatableMCPServerResult> {
 struct ManagerEvents {
     spawned_uuids: Vec<Uuid>,
     despawned_uuids: Vec<Uuid>,
+    purged_hashes: Vec<u64>,
     scan_completions: Vec<ScanCompletion>,
 }
 
@@ -101,8 +102,12 @@ fn subscribe_events(
                 me.despawned_uuids
                     .extend(installation_uuids.iter().copied());
             }
-            FileBasedMCPManagerEvent::PurgeCredentials { .. }
-            | FileBasedMCPManagerEvent::ServersChanged
+            FileBasedMCPManagerEvent::PurgeCredentials {
+                installation_hashes,
+            } => {
+                me.purged_hashes.extend(installation_hashes.iter().copied());
+            }
+            FileBasedMCPManagerEvent::ServersChanged
             | FileBasedMCPManagerEvent::ConfigDiagnosticChanged => {}
             FileBasedMCPManagerEvent::CloudEnvMcpScanComplete {
                 repo_path,
@@ -304,73 +309,52 @@ fn test_update_file_based_servers_spawns_new_servers() {
 }
 
 #[test]
-fn test_update_file_based_servers_adds_reference_to_existing_server() {
-    let json = r#"{"shared-server": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-example"]}}"#;
-    let repo1 = PathBuf::from("/tmp/test-repo-1");
-    let repo2 = PathBuf::from("/tmp/test-repo-2");
-    let parsed1 = parse_mcp_json(json);
-    let parsed2 = parse_mcp_json(json);
-
+fn identical_project_definitions_isolate_processes_credentials_and_working_directories() {
+    let json = r#"{"example":{"command":"node","args":["./server.js"]}}"#;
+    let first = PathBuf::from("/tmp/z-project");
+    let second = PathBuf::from("/tmp/a-project");
     App::test((), |mut app| async move {
-        let manager_handle = setup_app(&mut app);
+        let manager = setup_app(&mut app);
+        let events = subscribe_events(&mut app, &manager);
+        let (first_id, first_hash) = manager.update(&mut app, |m, ctx| {
+            let parsed = parse_mcp_json(json);
+            m.apply_parsed_servers(first.clone(), MCPProvider::Claude, parsed.clone(), ctx);
+            let original = m.file_based_servers()[0];
+            let first_id = original.uuid();
+            let first_hash = original.hash().unwrap();
 
-        manager_handle.update(&mut app, |manager, ctx| {
-            // First repo adds the server
-            manager.apply_parsed_servers(repo1.clone(), MCPProvider::Claude, parsed1, ctx);
-
-            assert_eq!(
-                manager.file_based_servers.len(),
-                1,
-                "Should have one server after first scan"
+            m.apply_parsed_servers(second.clone(), MCPProvider::Claude, parsed, ctx);
+            m.apply_parsed_servers(
+                first.clone(),
+                MCPProvider::Claude,
+                parse_mcp_json(json),
+                ctx,
             );
-            let first_hash = *manager.file_based_servers.keys().next().unwrap();
-            let first_installation_uuid = manager
-                .file_based_servers
-                .get(&first_hash)
-                .unwrap()
-                .uuid();
-
-            // Second repo with same config should reuse the server
-            manager.apply_parsed_servers(repo2.clone(), MCPProvider::Claude, parsed2, ctx);
-
-            // Should still have only one server (same hash)
-            assert_eq!(
-                manager.file_based_servers.len(),
-                1,
-                "Should still have only one server (shared)"
-            );
-
-            // Both repos should reference the same server
-            let hash1 = manager
-                .file_based_servers_by_root
-                .get(&repo1)
-                .and_then(|m| m.get(&MCPProvider::Claude))
-                .and_then(|s| s.iter().copied().next())
+            assert_eq!(m.file_based_servers.len(), 2);
+            let second_hash = *m.file_based_servers_by_root[&second][&MCPProvider::Claude]
+                .iter()
+                .next()
                 .unwrap();
-
-            let hash2 = manager
-                .file_based_servers_by_root
-                .get(&repo2)
-                .and_then(|m| m.get(&MCPProvider::Claude))
-                .and_then(|s| s.iter().copied().next())
-                .unwrap();
-
+            let second_id = m.installation_by_hash(second_hash).unwrap().uuid();
+            assert_ne!(first_hash, second_hash);
+            assert_ne!(first_id, second_id);
+            assert_eq!(m.get_hash_by_uuid(first_id), Some(first_hash));
+            assert_eq!(m.spawn_root_for_installation(first_id), Some(first.clone()));
             assert_eq!(
-                hash1, hash2,
-                "Both repos should reference the same server hash"
+                m.spawn_root_for_installation(second_id),
+                Some(second.clone())
             );
 
-            // Verify the installation at the hash hasn't changed
-            let installation_uuid_after_rescan = manager
-                .file_based_servers
-                .get(&hash1)
-                .unwrap()
-                .uuid();
-            assert_eq!(
-                first_installation_uuid,
-                installation_uuid_after_rescan,
-                "Installation UUID must remain stable when reusing a hash - OAuth flow depends on this mapping"
-            );
+            m.remove_servers_for_root_provider(&first, MCPProvider::Claude, ctx);
+            assert!(m.get_installation_by_uuid(first_id).is_none());
+            assert_eq!(m.get_hash_by_uuid(second_id), Some(second_hash));
+            assert_eq!(m.spawn_root_for_installation(second_id), Some(second));
+            (first_id, first_hash)
+        });
+        events.read(&app, |events, _| {
+            assert!(events.spawned_uuids.is_empty());
+            assert_eq!(events.despawned_uuids, [first_id]);
+            assert_eq!(events.purged_hashes, [first_hash]);
         });
     });
 }
@@ -734,10 +718,8 @@ fn test_auto_started_cloud_scan_uuids_are_in_wait_set() {
     });
 }
 
-/// An installation referenced from both a global location and a project location
-/// is considered global (and thus gated only by the toggle for non-Warp providers).
 #[test]
-fn test_server_referenced_from_both_global_and_project_is_global() {
+fn matching_global_definition_does_not_autostart_project_server() {
     let _flag_guard = FeatureFlag::FileBasedMcp.override_enabled(true);
     let Some(home_dir) = home_dir() else {
         return;
@@ -745,6 +727,12 @@ fn test_server_referenced_from_both_global_and_project_is_global() {
     let repo_path = PathBuf::from("/tmp/warp-test-repo-shared");
     let json = r#"{"shared-claude": {"command": "npx", "args": ["shared"]}}"#;
     let global_parsed = parse_mcp_json(json);
+    let unscoped_hash = global_parsed[0]
+        .templatable_mcp_server_installation
+        .as_ref()
+        .unwrap()
+        .hash()
+        .unwrap();
     let project_parsed = parse_mcp_json(json);
 
     App::test((), |mut app| async move {
@@ -766,13 +754,13 @@ fn test_server_referenced_from_both_global_and_project_is_global() {
         });
 
         let installation_uuid = manager.update(&mut app, |m, _| {
-            let servers = m.file_based_servers();
-            assert_eq!(
-                servers.len(),
-                1,
-                "Both roots should reference the same server"
-            );
-            servers[0].uuid()
+            assert_eq!(m.file_based_servers.len(), 2);
+            let hash = *m.file_based_servers_by_root[&home_dir][&MCPProvider::Claude]
+                .iter()
+                .next()
+                .unwrap();
+            assert!(!m.file_based_servers.contains_key(&unscoped_hash));
+            m.installation_by_hash(hash).unwrap().uuid()
         });
 
         // Flipping the toggle on should spawn the server because it's also global.
@@ -792,7 +780,7 @@ fn source_snapshots_preserve_provenance_scope_spawn_root_and_hash_lookup() {
     let Some(home_dir) = home_dir() else {
         return;
     };
-    let repo_path = PathBuf::from("/tmp/warp-test-provenance-repo");
+    let repo_path = PathBuf::from("/000-project-before-home");
     let json = r#"{"shared-server": {"command": "npx", "args": ["shared"]}}"#;
 
     App::test((), |mut app| async move {
@@ -812,19 +800,21 @@ fn source_snapshots_preserve_provenance_scope_spawn_root_and_hash_lookup() {
             );
 
             let snapshots = manager.file_based_servers_with_sources();
-            assert_eq!(snapshots.len(), 1);
-            let snapshot = &snapshots[0];
-            assert_eq!(snapshot.sources.len(), 2);
-            assert!(snapshot.sources.iter().any(|source| {
-                source.provider == MCPProvider::Claude
-                    && source.root_path == home_dir
-                    && source.scope == FileBasedMCPServerScope::Global
-            }));
-            assert!(snapshot.sources.iter().any(|source| {
-                source.provider == MCPProvider::Agents
-                    && source.root_path == repo_path
-                    && source.scope == FileBasedMCPServerScope::Project
-            }));
+            assert_eq!(snapshots.len(), 2);
+            let snapshot = snapshots
+                .iter()
+                .find(|s| s.sources[0].scope == FileBasedMCPServerScope::Global)
+                .unwrap();
+            let project_snapshot = snapshots
+                .iter()
+                .find(|s| s.sources[0].scope == FileBasedMCPServerScope::Project)
+                .unwrap();
+            assert_eq!(snapshot.sources.len(), 1);
+            assert_eq!(snapshot.sources[0].root_path, home_dir);
+            assert_eq!(snapshot.sources[0].provider, MCPProvider::Claude);
+            assert_eq!(project_snapshot.sources.len(), 1);
+            assert_eq!(project_snapshot.sources[0].root_path, repo_path);
+            assert_eq!(project_snapshot.sources[0].provider, MCPProvider::Agents);
 
             let hash = snapshot
                 .installation
@@ -844,12 +834,22 @@ fn source_snapshots_preserve_provenance_scope_spawn_root_and_hash_lookup() {
 
             manager.remove_servers_for_root_provider(&home_dir, MCPProvider::Claude, ctx);
             assert_eq!(
-                snapshots[0].sources.len(),
-                2,
+                snapshot.sources.len(),
+                1,
                 "returned provenance remains an owned snapshot"
             );
             assert_eq!(
                 manager.spawn_root_for_installation(snapshot.installation.uuid()),
+                None,
+                "the old global identity cannot run in the project"
+            );
+            assert!(manager.installation_by_hash(hash).is_none());
+            let project = manager
+                .get_installation_by_uuid(project_snapshot.installation.uuid())
+                .unwrap();
+            assert_ne!(project.uuid(), snapshot.installation.uuid());
+            assert_eq!(
+                manager.spawn_root_for_installation(project.uuid()),
                 Some(repo_path),
                 "project provenance becomes the spawn cwd after global removal"
             );
@@ -861,7 +861,6 @@ fn source_snapshots_preserve_provenance_scope_spawn_root_and_hash_lookup() {
 fn test_update_file_based_servers_removes_server_only_when_no_refs() {
     let json = r#"{"shared-server": {"command": "npx", "args": ["-y", "shared"]}}"#;
     let repo1 = PathBuf::from("/tmp/test-repo-1");
-    let repo2 = PathBuf::from("/tmp/test-repo-2");
     let parsed1 = parse_mcp_json(json);
     let parsed2 = parse_mcp_json(json);
 
@@ -869,9 +868,9 @@ fn test_update_file_based_servers_removes_server_only_when_no_refs() {
         let manager_handle = setup_app(&mut app);
 
         manager_handle.update(&mut app, |manager, ctx| {
-            // Both repos add the same server
+            // Both providers add the same server
             manager.apply_parsed_servers(repo1.clone(), MCPProvider::Claude, parsed1, ctx);
-            manager.apply_parsed_servers(repo2.clone(), MCPProvider::Claude, parsed2, ctx);
+            manager.apply_parsed_servers(repo1.clone(), MCPProvider::Agents, parsed2, ctx);
 
             assert_eq!(
                 manager.file_based_servers.len(),
@@ -880,22 +879,22 @@ fn test_update_file_based_servers_removes_server_only_when_no_refs() {
             );
             let server_hash = *manager.file_based_servers.keys().next().unwrap();
 
-            // repo1 removes the server (empty scan simulates deleted config file)
+            // Claude removes the server (empty scan simulates deleted config file)
             manager.apply_parsed_servers(repo1.clone(), MCPProvider::Claude, vec![], ctx);
 
-            // Server should still exist because repo2 still references it
+            // Server should still exist because Agents still references it
             assert_eq!(
                 manager.file_based_servers.len(),
                 1,
-                "Server should still exist (repo2 still references it)"
+                "Server should still exist (Agents still references it)"
             );
             assert!(
                 manager.file_based_servers.contains_key(&server_hash),
                 "Server should still be in the map"
             );
 
-            // Now repo2 removes the server too
-            manager.apply_parsed_servers(repo2.clone(), MCPProvider::Claude, vec![], ctx);
+            // Now Agents removes the server too
+            manager.apply_parsed_servers(repo1.clone(), MCPProvider::Agents, vec![], ctx);
 
             // Now the server should be removed (no more references)
             assert_eq!(
@@ -1099,6 +1098,82 @@ fn initial_global_scan_with_no_sources_resolves_to_empty_result() {
                 Some(Vec::new()),
                 "no sources and no auto-started servers should still settle to an empty result"
             );
+        });
+    });
+}
+
+#[test]
+fn project_definition_change_revokes_old_process_and_credentials() {
+    App::test((), |mut app| async move {
+        let manager = setup_app(&mut app);
+        let events = subscribe_events(&mut app, &manager);
+        let repo = PathBuf::from("/tmp/mcp-definition-change");
+        let (old_id, old_hash) = manager.update(&mut app, |m, ctx| {
+            let old = r#"{"example":{"command":"node","args":["one.js"]}}"#;
+            let new = r#"{"example":{"command":"node","args":["two.js"]}}"#;
+            m.apply_parsed_servers(repo.clone(), MCPProvider::Agents, parse_mcp_json(old), ctx);
+            let before = m.file_based_servers()[0];
+            let id = before.uuid();
+            let hash = before.hash().unwrap();
+            m.apply_parsed_servers(repo.clone(), MCPProvider::Agents, parse_mcp_json(old), ctx);
+            assert_eq!(m.file_based_servers()[0].uuid(), id);
+            m.apply_parsed_servers(repo, MCPProvider::Agents, parse_mcp_json(new), ctx);
+            assert!(m.get_installation_by_uuid(id).is_none());
+            assert_ne!(m.file_based_servers()[0].hash(), Some(hash));
+            (id, hash)
+        });
+        events.read(&app, |events, _| {
+            assert!(events.spawned_uuids.is_empty());
+            assert_eq!(events.despawned_uuids, [old_id]);
+            assert_eq!(events.purged_hashes, [old_hash]);
+        });
+    });
+}
+
+#[test]
+fn losing_global_source_revokes_only_global_installation() {
+    let Some(home) = home_dir() else {
+        return;
+    };
+    App::test((), |mut app| async move {
+        let manager = setup_app(&mut app);
+        let events = subscribe_events(&mut app, &manager);
+        let repo = PathBuf::from("/000-project-before-home");
+        let (old_id, old_hash) = manager.update(&mut app, |m, ctx| {
+            let config = r#"{"example":{"command":"node","args":["shared.js"]}}"#;
+            m.apply_parsed_servers(
+                home.clone(),
+                MCPProvider::Claude,
+                parse_mcp_json(config),
+                ctx,
+            );
+            let before = m.file_based_servers()[0];
+            let id = before.uuid();
+            let hash = before.hash().unwrap();
+            m.apply_parsed_servers(
+                repo.clone(),
+                MCPProvider::Agents,
+                parse_mcp_json(config),
+                ctx,
+            );
+            assert_eq!(m.spawn_root_for_installation(id), Some(home.clone()));
+            m.apply_parsed_servers(home, MCPProvider::Claude, vec![], ctx);
+            assert!(m.get_installation_by_uuid(id).is_none());
+            assert!(m.installation_by_hash(hash).is_none());
+            let replacement = m.file_based_servers()[0];
+            assert_eq!(
+                m.spawn_root_for_installation(replacement.uuid()),
+                Some(repo)
+            );
+            assert!(
+                !m.auto_start_decision(replacement.hash().unwrap(), true)
+                    .should_autostart
+            );
+            (id, hash)
+        });
+        events.read(&app, |events, _| {
+            assert_eq!(events.despawned_uuids, [old_id]);
+            assert_eq!(events.purged_hashes, [old_hash]);
         });
     });
 }

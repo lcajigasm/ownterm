@@ -4332,6 +4332,9 @@ impl Input {
         if QueuedQueryModel::as_ref(ctx).is_dispatch_blocked(conversation_id) {
             return;
         }
+        if !is_command && self.reject_unavailable_prompt(&text, ctx) {
+            return;
+        }
         if QueuedQueryModel::as_ref(ctx)
             .queue(conversation_id)
             .iter()
@@ -6369,6 +6372,7 @@ impl Input {
             filename_arg.as_deref(),
             conversation_title.as_deref(),
             &conversation_text,
+            &crate::ai::credential_redaction::CredentialRedactor::for_app(ctx),
         ) {
             Ok(export) => {
                 let window_id = ctx.window_id();
@@ -13848,6 +13852,36 @@ impl Input {
         });
     }
 
+    fn reject_unavailable_agent_command(&self, ctx: &mut ViewContext<Self>) -> bool {
+        if ChannelState::channel() != Channel::Oss
+            || !self.ai_input_model.as_ref(ctx).is_ai_input_enabled()
+        {
+            return false;
+        }
+        let prompt = self.editor.as_ref(ctx).buffer_text(ctx);
+        self.reject_unavailable_prompt(&prompt, ctx)
+    }
+
+    pub(super) fn reject_unavailable_prompt(
+        &self,
+        prompt: &str,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        let Some(name) = COMMAND_REGISTRY.unavailable_prompt_command(prompt) else {
+            return false;
+        };
+        if matches!(
+            self.slash_command_model
+                .as_ref(ctx)
+                .detect_command(prompt.trim_start(), ctx),
+            SlashCommandEntryState::SkillCommand(_)
+        ) {
+            return false;
+        }
+        self.show_ephemeral_error_toast(&format!("{name} is unavailable in OwnTerm"), ctx);
+        true
+    }
+
     /// Handles the user's 'Enter' keypress.
     ///
     /// Depending on input state, this method may either execute a command, accept an input
@@ -14017,6 +14051,8 @@ impl Input {
         } else if self.suggestions_mode_model.as_ref(ctx).is_plan_menu() {
             self.inline_plan_menu_view
                 .update(ctx, |view, ctx| view.accept_selected_item(ctx));
+            return;
+        } else if self.reject_unavailable_agent_command(ctx) {
             return;
         } else if self.suggestions_mode_model.as_ref(ctx).is_slash_commands() {
             if self.is_cloud_mode_input_v2_composing(ctx) {

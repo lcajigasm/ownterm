@@ -413,6 +413,11 @@ impl AutoupdateEligibility {
     /// The `general.autoupdate_enabled` setting is read once here, at startup;
     /// toggling it takes effect on the next launch.
     fn determine(ctx: &AppContext) -> Self {
+        if ChannelState::channel() == Channel::Oss {
+            return Self::Disabled {
+                reason: "OwnTerm updates are installed manually",
+            };
+        }
         if std::env::var_os(DISABLE_ENV_VAR).is_some() {
             return Self::Disabled {
                 reason: "opted out via the WARP_TUI_DISABLE_AUTOUPDATE environment variable",

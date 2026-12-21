@@ -37,6 +37,7 @@ use warp::tui_export::{
     register_tui_session_view_test_singletons, set_tui_default_team_admin_for_test,
     set_tui_workspace_teams_for_test, slash_commands,
 };
+use warp_core::SessionId;
 use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_core::settings::Setting as _;
@@ -210,6 +211,32 @@ fn mcp_menu_footer_replaces_status_with_controls() {
     });
 }
 
+fn assert_hosted_command_unavailable(
+    app: &mut App,
+    view: &ViewHandle<super::TuiTerminalSessionView>,
+    command: &super::StaticCommand,
+) {
+    app.update(|ctx| ctx.set_before_open_url(|_, _| panic!("Unexpected hosted URL")));
+    view.update(app, |view, ctx| {
+        let source = view.slash_commands_source.as_ref(ctx);
+        assert!(
+            !source
+                .active_commands()
+                .any(|(_, item)| item.kind == command.kind)
+        );
+        assert!(!matches!(
+            source.parse_input(command.name, ctx),
+            ParsedSlashCommandInput::SlashCommand(_)
+        ));
+        view.input_view
+            .update(ctx, |input, ctx| input.set_text(command.name, ctx));
+        let mode = view.suggestions_mode.as_ref(ctx).mode();
+        view.execute_tui_slash_command(command, None, ctx);
+        assert_eq!(view.suggestions_mode.as_ref(ctx).mode(), mode);
+        assert!(!view.api_keys_menu.as_ref(ctx).is_open(ctx));
+    });
+}
+
 #[test]
 fn out_of_credits_ctrl_o_binding_opens_upgrade() {
     App::test((), |mut app| async move {
@@ -250,7 +277,11 @@ fn out_of_credits_ctrl_o_binding_opens_upgrade() {
         view.update(&mut app, |view, ctx| {
             view.handle_action(&TuiTerminalSessionAction::OpenUpgradeUrl, ctx);
         });
-        assert_eq!(opened_urls.borrow().as_slice(), &[expected_upgrade_url]);
+        if ChannelState::channel() == Channel::Oss {
+            assert!(opened_urls.borrow().is_empty());
+        } else {
+            assert_eq!(opened_urls.borrow().as_slice(), &[expected_upgrade_url]);
+        }
     });
 }
 
@@ -260,6 +291,10 @@ fn usage_slash_command_opens_panel_and_enables_upgrade_binding() {
         app.update(crate::keybindings::init);
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::USAGE);
+            return;
+        }
 
         app.read(|ctx| {
             let ctrl_o = Trigger::Keystrokes(vec![Keystroke::parse("ctrl-o").unwrap()]);
@@ -300,6 +335,10 @@ fn upgrade_slash_command_is_always_available_and_opens_the_upgrade_page() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::UPGRADE);
+            return;
+        }
         let expected_upgrade_url = app.read(upgrade_url);
         let opened_urls = Rc::new(RefCell::new(Vec::new()));
         let opened_urls_for_callback = opened_urls.clone();
@@ -333,6 +372,10 @@ fn manage_billing_slash_command_opens_the_default_team_billing_page_for_admins()
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::MANAGE_BILLING);
+            return;
+        }
         view.read(&app, |view, ctx| {
             assert!(!matches!(
                 view.slash_commands_source
@@ -376,6 +419,10 @@ fn manage_billing_slash_command_rejects_users_without_an_admin_team() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::MANAGE_BILLING);
+            return;
+        }
         let opened_urls = Rc::new(RefCell::new(Vec::new()));
         let opened_urls_for_callback = opened_urls.clone();
         app.update(|ctx| {
@@ -460,6 +507,10 @@ fn connect_grok_slash_command_opens_the_api_keys_menu_in_grok_flow() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::CONNECT_GROK);
+            return;
+        }
         view.update(&mut app, |view, ctx| {
             view.input_view
                 .update(ctx, |input, ctx| input.set_text("/connect-grok", ctx));
@@ -1190,6 +1241,13 @@ fn voice_slash_command_rejects_arguments_before_prompt_fallback() {
             view.handle_submitted_input("/voice transcribe this", ctx);
         });
 
+        if ChannelState::channel() == Channel::Oss {
+            assert_eq!(
+                app.read(|ctx| input_text(&view, ctx)),
+                "/voice transcribe this"
+            );
+            return;
+        }
         assert_eq!(app.read(|ctx| input_text(&view, ctx)), "");
         assert_eq!(
             view.read(&app, |view, _| {
@@ -2354,6 +2412,10 @@ fn fork_slash_command_rejects_an_empty_conversation() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::FORK);
+            return;
+        }
 
         view.update(&mut app, |view, ctx| {
             view.execute_tui_slash_command(&slash_commands::FORK, None, ctx);
@@ -2374,6 +2436,10 @@ fn fork_slash_command_keeps_a_conversation_without_a_resume_id_selected() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::FORK);
+            return;
+        }
         let source_conversation = forkable_tui_conversation_for_test("local-only conversation");
         let source_conversation_id = source_conversation.id();
 
@@ -2407,6 +2473,10 @@ fn fork_slash_command_replaces_the_surface_and_renders_original_resume_guidance(
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::FORK);
+            return;
+        }
         let (model_event_sender, _model_event_receiver) = std::sync::mpsc::sync_channel(2);
         app.update(|ctx| {
             warp::tui_export::GlobalResourceHandlesProvider::handle(ctx).update(
@@ -4053,6 +4123,44 @@ fn user_controlled_alt_screen_keeps_full_session_input_on_the_pty() {
 }
 
 #[test]
+fn ownterm_foreground_paste_requires_brackets_for_multiline_and_never_submits() {
+    App::test((), |mut app| async move {
+        let fixture = focus_test_fixture(&mut app);
+        let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let writes_for_events = writes.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&view, move |_, event, _| {
+                if let TuiTerminalSessionEvent::WriteUserInput(bytes) = event {
+                    writes_for_events.borrow_mut().push(bytes.to_vec());
+                }
+            });
+        });
+
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&TuiTerminalSessionAction::PasteToPty("stale".into()), ctx);
+            view.terminal_model
+                .lock()
+                .simulate_long_running_block("vim", "");
+            for text in ["primera\nsegunda", "€\x1b[201~", "\n", "áñ€\r\n"] {
+                view.handle_action(&TuiTerminalSessionAction::PasteToPty(text.into()), ctx);
+            }
+            view.terminal_model.lock().set_mode(Mode::BracketedPaste);
+            for text in ["\x1b[201~", "a\x03", "á\r\nb\nc"] {
+                view.handle_action(&TuiTerminalSessionAction::PasteToPty(text.into()), ctx);
+            }
+        });
+        assert_eq!(
+            *writes.borrow(),
+            vec![
+                "áñ€".as_bytes().to_vec(),
+                "\x1b[200~á\rb\rc\x1b[201~".as_bytes().to_vec(),
+            ]
+        );
+    });
+}
+
+#[test]
 fn stale_user_pty_bytes_are_dropped_after_agent_takes_control_or_is_tagged_in() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
@@ -4079,6 +4187,7 @@ fn stale_user_pty_bytes_are_dropped_after_agent_takes_control_or_is_tagged_in() 
                 .active_block_mut()
                 .set_is_agent_tagged_in(true);
             drop(terminal_model);
+            view.handle_action(&TuiTerminalSessionAction::PasteToPty("blocked".into()), ctx);
             view.handle_action(
                 &TuiTerminalSessionAction::ForwardUserPtyBytes(b"tagged".to_vec()),
                 ctx,
@@ -4100,6 +4209,7 @@ fn stale_user_pty_bytes_are_dropped_after_agent_takes_control_or_is_tagged_in() 
                 .set_agent_interaction_mode_for_agent_monitored_command(&task_id, conversation_id)
                 .expect("command should become agent monitored");
             drop(terminal_model);
+            view.handle_action(&TuiTerminalSessionAction::PasteToPty("blocked".into()), ctx);
             view.handle_action(
                 &TuiTerminalSessionAction::ForwardUserPtyBytes(b"agent".to_vec()),
                 ctx,
@@ -5184,6 +5294,28 @@ fn interrupt_event_projects_to_high_level_pty_intent() {
 }
 
 #[test]
+fn agent_interrupt_retains_its_target_in_the_pty_intent() {
+    let session = SessionId::from(1);
+    let conversation = AIConversationId::new();
+    let block = super::BlockId::new();
+    let event = TuiTerminalSessionEvent::InterruptAgent(Box::new(
+        super::ShellCommandExecutorEvent::InterruptForInjectedFollowup {
+            session_id: session,
+            conversation_id: conversation,
+            block_id: block.clone(),
+        },
+    ));
+    let Some(PtyIntent::InterruptAgent(target)) = event.pty_intent() else {
+        panic!("missing scoped agent interrupt");
+    };
+    assert!(matches!(*target,
+        super::ShellCommandExecutorEvent::InterruptForInjectedFollowup {
+            session_id, conversation_id, block_id,
+        } if session_id == session && conversation_id == conversation && block_id == block
+    ));
+}
+
+#[test]
 fn terminal_use_interrupt_closes_shortcuts_before_taking_control() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
@@ -5623,6 +5755,7 @@ fn file_export_success_message_includes_destination_path() {
         Some("conversation.md"),
         None,
         "# Conversation",
+        &warp::tui_export::CredentialRedactor::default(),
     )
     .expect("conversation export");
 
@@ -6457,6 +6590,10 @@ fn copy_debugging_id_available_in_active_commands_at_zero_state() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::COPY_DEBUGGING_ID);
+            return;
+        }
 
         view.read(&app, |view, ctx| {
             let has_copy_debugging_id = view
@@ -6480,6 +6617,10 @@ fn handoff_is_available_at_zero_state() {
         let _local_cloud = FeatureFlag::HandoffLocalCloud.override_enabled(true);
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::MOVE_TO_CLOUD);
+            return;
+        }
         view.read(&app, |view, ctx| {
             let active_names: Vec<&str> = view
                 .slash_commands_source
@@ -6503,6 +6644,10 @@ fn copy_debugging_id_footer_hint_renders_in_session() {
         app.update(crate::keybindings::init);
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::COPY_DEBUGGING_ID);
+            return;
+        }
 
         view.update(&mut app, |view, ctx| {
             view.input_view.update(ctx, |input, ctx| {
@@ -6635,6 +6780,10 @@ fn copy_debugging_id_shows_error_hint_when_no_server_token() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
         let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        if ChannelState::channel() == Channel::Oss {
+            assert_hosted_command_unavailable(&mut app, &view, &slash_commands::COPY_DEBUGGING_ID);
+            return;
+        }
 
         view.update(&mut app, |view, ctx| {
             view.execute_tui_slash_command(&slash_commands::COPY_DEBUGGING_ID, None, ctx);

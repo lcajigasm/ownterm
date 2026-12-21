@@ -21,7 +21,7 @@ use crate::warp_managed_paths_watcher::warp_managed_mcp_config_path;
 #[derive(Default)]
 pub struct FileBasedMCPManager {
     /// File-based MCP server installations detected from config files.
-    /// Keyed by a consistent hash of the server's name, JSON template, and variable values.
+    /// Keyed by server definition, variable values and project scope.
     file_based_servers: HashMap<u64, TemplatableMCPServerInstallation>,
     /// Reverse mapping: logical root path → provider → set of server hashes.
     file_based_servers_by_root: HashMap<PathBuf, HashMap<MCPProvider, HashSet<u64>>>,
@@ -174,6 +174,7 @@ impl FileBasedMCPManager {
         let candidate_roots = [home_dir(), repo_root];
 
         let mut servers = Vec::new();
+        let mut seen = HashSet::new();
         for root in candidate_roots.into_iter().flatten() {
             // Get user and project-scoped MCP servers from all providers for the given cwd.
             if let Some(provider_map) = self.file_based_servers_by_root.get(&root) {
@@ -181,6 +182,7 @@ impl FileBasedMCPManager {
                     servers.extend(
                         hash_set
                             .iter()
+                            .filter(|&&hash| seen.insert(hash))
                             .filter_map(|h| self.file_based_servers.get(h)),
                     );
                 }
@@ -193,21 +195,11 @@ impl FileBasedMCPManager {
     /// then removes any that are no longer referenced elsewhere.
     fn remove_servers_for_root_provider(
         &mut self,
-        root_path: &PathBuf,
+        root_path: &Path,
         provider: MCPProvider,
         ctx: &mut ModelContext<Self>,
     ) {
-        let hashes = self
-            .file_based_servers_by_root
-            .get_mut(root_path)
-            .and_then(|m| m.remove(&provider));
-        if let Some(hashes) = hashes {
-            let servers_changed = !hashes.is_empty();
-            self.remove_if_orphaned(hashes, ctx);
-            if servers_changed {
-                ctx.emit(FileBasedMCPManagerEvent::ServersChanged);
-            }
-        }
+        self.apply_parsed_servers(root_path.to_path_buf(), provider, Vec::new(), ctx);
     }
 
     /// Removes servers if they are no longer referenced by any (root_path, provider) pair.
@@ -231,12 +223,29 @@ impl FileBasedMCPManager {
             .filter_map(|hash| self.file_based_servers.remove(&hash))
             .collect();
 
+        self.revoke_installations(removed_servers, ctx);
+    }
+
+    fn revoke_installations(
+        &mut self,
+        removed_servers: Vec<TemplatableMCPServerInstallation>,
+        ctx: &mut ModelContext<Self>,
+    ) {
         // Notify the templatable manager to remove orphaned servers and purge their credentials.
         if !removed_servers.is_empty() {
             let removed_uuids = removed_servers
                 .iter()
                 .map(|server| server.uuid())
                 .collect_vec();
+            if let InitialGlobalMcpScanState::Pending(waiting) = &mut self.initial_global_scan_state
+            {
+                waiting.retain(|id| !removed_uuids.contains(id));
+            }
+            for providers in self.pending_scan_auto_started_servers_by_root.values_mut() {
+                for waiting in providers.values_mut() {
+                    waiting.retain(|id| !removed_uuids.contains(id));
+                }
+            }
             ctx.emit(FileBasedMCPManagerEvent::DespawnServers {
                 installation_uuids: removed_uuids,
             });
@@ -267,19 +276,29 @@ impl FileBasedMCPManager {
             .cloned()
             .unwrap_or_default();
 
+        let mut previous_origins = HashMap::new();
         let mut servers_to_spawn = Vec::new();
         let mut scanned_servers = HashSet::new();
+        let project =
+            Self::scope_for_source(&root_path, provider) == FileBasedMCPServerScope::Project;
         for server in parsed_servers {
-            let Some(installation) = server.templatable_mcp_server_installation else {
+            let Some(mut installation) = server.templatable_mcp_server_installation else {
                 continue;
             };
+            installation.set_file_scope(project.then_some(root_path.as_path()));
             let Some(hash) = installation.hash() else {
                 continue;
             };
-            // TODO(APP-3429): Deduplicate file-based servers across provider directories.
+            if self.file_based_servers.contains_key(&hash)
+                && !previous_scanned_servers.contains(&hash)
+                && !scanned_servers.contains(&hash)
+            {
+                previous_origins.insert(hash, self.spawn_origin(hash));
+            }
             if let Entry::Vacant(e) = self.file_based_servers.entry(hash) {
                 // Detected a server that hasn't previously been spawned.
                 // Initialize metadata and mark it for spawning.
+                installation.renew_file_identity();
                 e.insert(installation.clone());
                 servers_to_spawn.push(installation);
             }
@@ -294,17 +313,15 @@ impl FileBasedMCPManager {
             scanned_servers.insert(hash);
         }
 
-        let auto_started_uuids = self.maybe_autostart_file_based_servers(servers_to_spawn, ctx);
-        self.pending_scan_auto_started_servers_by_root
-            .entry(root_path.clone())
-            .or_default()
-            .insert(provider, auto_started_uuids.into_iter().collect());
-
         // Determine which servers have been removed.
         let servers_to_remove = previous_scanned_servers
             .difference(&scanned_servers)
             .copied()
             .collect_vec();
+
+        for &hash in &servers_to_remove {
+            previous_origins.insert(hash, self.spawn_origin(hash));
+        }
 
         // Remove any servers that are no longer present in the config file.
         if let Some(provider_map) = self.file_based_servers_by_root.get_mut(&root_path) {
@@ -331,6 +348,34 @@ impl FileBasedMCPManager {
 
         // If orphaned servers are found, remove them and purge their credentials.
         self.remove_if_orphaned(servers_to_remove, ctx);
+        // A shared definition can survive while the trusted source or execution directory
+        // changes. The old process and its cached authorization belong to the previous origin.
+        let mut revoked = Vec::new();
+        for (hash, previous) in previous_origins {
+            if previous != self.spawn_origin(hash)
+                && let Some(server) = self.file_based_servers.get_mut(&hash)
+            {
+                revoked.push(server.clone());
+                server.renew_file_identity();
+                servers_to_spawn.push(server.clone());
+            }
+        }
+        self.revoke_installations(revoked, ctx);
+        let auto_started_uuids = self.maybe_autostart_file_based_servers(servers_to_spawn, ctx);
+        if auto_started_uuids.is_empty() {
+            if let Some(providers) = self
+                .pending_scan_auto_started_servers_by_root
+                .get_mut(&root_path)
+            {
+                providers.remove(&provider);
+            }
+        } else {
+            self.pending_scan_auto_started_servers_by_root
+                .entry(root_path)
+                .or_default()
+                .insert(provider, auto_started_uuids.into_iter().collect());
+        }
+
         if previous_scanned_servers != scanned_servers {
             ctx.emit(FileBasedMCPManagerEvent::ServersChanged);
         }
@@ -703,27 +748,27 @@ impl FileBasedMCPManager {
     /// - Global installations (`~/.warp/.mcp.json`, `~/.claude.json`, etc.): the
     ///   home directory.
     ///
-    /// If the installation is referenced from multiple roots, the lexicographically
-    /// smallest is returned for determinism. Returns `None` for installations that
-    /// are not tracked by `FileBasedMCPManager` (e.g. cloud-templated installs).
+    /// An identical project definition belongs to a separate installation at each root.
     pub fn spawn_root_for_installation(&self, uuid: Uuid) -> Option<PathBuf> {
-        let hash = self.get_hash_by_uuid(uuid)?;
-        let discovery_root = self
-            .file_based_servers_by_root
-            .iter()
-            .filter(|(_, provider_map)| provider_map.values().any(|hashes| hashes.contains(&hash)))
-            .map(|(root, _)| root.clone())
-            .sorted()
-            .next()?;
+        self.spawn_origin(self.get_hash_by_uuid(uuid)?).1
+    }
 
-        // Global Warp installs live under `~/.warp*/`, which is internal Warp
-        // state rather than a meaningful working directory. Map them to the
-        // home dir so all global installs (Warp and third-party) share a
-        // consistent cwd.
-        if self.is_global_warp_server(hash) {
-            return home_dir().or(Some(discovery_root));
-        }
-        Some(discovery_root)
+    fn spawn_origin(&self, hash: u64) -> (FileBasedMCPServerType, Option<PathBuf>) {
+        let kind = self.auto_start_decision(hash, false).server_type;
+        let root = match kind {
+            FileBasedMCPServerType::GlobalWarp | FileBasedMCPServerType::GlobalThirdParty => {
+                home_dir()
+            }
+            FileBasedMCPServerType::ProjectScoped => self
+                .file_based_servers_by_root
+                .iter()
+                .filter(|(_, providers)| providers.values().any(|hashes| hashes.contains(&hash)))
+                .map(|(root, _)| root)
+                .exactly_one()
+                .ok()
+                .cloned(),
+        };
+        (kind, root)
     }
 }
 

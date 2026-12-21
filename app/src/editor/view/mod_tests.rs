@@ -4686,3 +4686,35 @@ mod vim_handler_tests;
 
 #[path = "marked_text_tests.rs"]
 mod marked_text_tests;
+
+#[test]
+fn ownterm_password_editor_reset_prevents_clipboard_and_undo_disclosure() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (_, editor) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
+            EditorView::single_line(
+                SingleLineEditorOptions {
+                    is_password: true,
+                    ..Default::default()
+                },
+                ctx,
+            )
+        });
+        editor.update(&mut app, |view, ctx| {
+            ctx.clipboard()
+                .write(ClipboardContent::plain_text("sentinel".to_owned()));
+            view.set_buffer_text("synthetic-secret", ctx);
+            view.select_all(ctx);
+            assert_eq!(view.selected_text(ctx), "synthetic-secret");
+            view.copy(ctx);
+            view.cut(ctx);
+            assert_eq!(ctx.clipboard().read().plain_text, "sentinel");
+            assert_eq!(view.buffer_text(ctx), "synthetic-secret");
+            view.system_clear_buffer(true, ctx);
+            view.undo(ctx);
+            assert!(view.buffer_text(ctx).is_empty());
+            view.redo(ctx);
+            assert!(view.buffer_text(ctx).is_empty());
+        });
+    });
+}

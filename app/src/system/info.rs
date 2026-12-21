@@ -8,7 +8,7 @@ use num_traits::Zero;
 use ordered_float::OrderedFloat;
 use serde::Serialize;
 use sysinfo::ProcessesToUpdate;
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 use warpui::{App, AppContext, Entity, ModelContext, SingletonEntity};
 
 use crate::server::telemetry;
@@ -91,7 +91,9 @@ impl SystemInfo {
     }
 
     pub fn handle_block_created(&mut self) {
-        self.resource_usage_reporter.handle_block_created();
+        if ChannelState::channel() != Channel::Oss {
+            self.resource_usage_reporter.handle_block_created();
+        }
     }
 
     /// Returns the amount of memory being used by the current process, in
@@ -150,35 +152,21 @@ impl SystemInfo {
         );
         ctx.emit(SystemInfoEvent::Refreshed);
 
-        // Add resource usage information to our circular buffer.
-        self.stats.push(Sample {
-            cpu: self.cpu_usage(),
-        });
-
         let rss = self.used_memory();
         let footprint = self.memory_footprint();
         self.check_for_excessive_memory_usage(rss, footprint, ctx);
 
-        // Once we have a full buffer of statistics, consider sending a report
-        // each time we store new resource usage data.
-        if self.stats.is_full() {
-            self.resource_usage_reporter.maybe_send_report(ctx);
+        if ChannelState::channel() != Channel::Oss {
+            self.stats.push(Sample {
+                cpu: self.cpu_usage(),
+            });
+            if self.stats.is_full() {
+                self.resource_usage_reporter.maybe_send_report(ctx);
+            }
         }
     }
 
-    /// Checks for excessive memory usage.  This may send a telemetry event
-    /// and trigger a Sentry heap profile dump if excessive usage is detected.
-    ///
-    /// The threshold check uses `memory_footprint` (which includes swapped
-    /// and compressed pages) so we actually detect high memory situations.
-    /// The Rudderstack telemetry event still reports `rss` so existing
-    /// dashboards are unaffected.
-    ///
-    /// A crossing of the threshold is only reported once it's confirmed still excessive on the next
-    /// poll tick, rather than on the tick that first observed it, so a short-lived spike that's
-    /// freed moments later is skipped instead of producing a worthless Sentry event and heap
-    /// profile.  A skip does not consume `has_emitted_memory_warning_event`, so an early transient
-    /// spike doesn't silence the process for the rest of its lifetime.
+    /// Require two consecutive high footprint samples before warning the user.
     fn check_for_excessive_memory_usage(
         &mut self,
         rss: Byte,
@@ -200,6 +188,14 @@ impl SystemInfo {
         };
         self.pending_excessive_memory_footprint_bytes = None;
 
+        if ChannelState::channel() == Channel::Oss {
+            if is_excessive {
+                ctx.emit(SystemInfoEvent::MemoryUsageHigh);
+                self.has_emitted_memory_warning_event = true;
+            }
+            return;
+        }
+
         if !is_excessive {
             log::info!(
                 "Memory footprint returned to {footprint_bytes} bytes, back under the \
@@ -219,17 +215,6 @@ impl SystemInfo {
 
         // Collect a detailed memory breakdown for diagnostics.
         let memory_breakdown = memory_footprint::memory_breakdown();
-
-        // If we're tracking heap usage and detect excessive memory usage,
-        // dump and upload the current heap profiling data.
-        #[cfg(feature = "heap_usage_tracking")]
-        {
-            let breakdown_for_sentry = memory_breakdown.clone();
-            ctx.spawn(
-                crate::profiling::dump_jemalloc_heap_profile(breakdown_for_sentry),
-                |_, _, _| {},
-            );
-        }
 
         // Send a telemetry event indicating that memory usage is extreme.
         // Report RSS here to keep Rudderstack dashboards consistent.

@@ -23,6 +23,7 @@ use crate::ai::blocklist::orchestration_events::OrchestrationEventService;
 use crate::ai::blocklist::{
     BlocklistAIHistoryModel, QueuedPromptDeliveryMode, QueuedQuery, QueuedQueryId, QueuedQueryModel,
 };
+use crate::search::slash_command_menu::static_commands::commands::COMMAND_REGISTRY;
 use crate::server::server_api::ServerApiProvider;
 
 pub(super) const ATTACHMENT_PREPARATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -239,7 +240,12 @@ impl BlocklistAIController {
             Some(query_id) => queue.ready_query(conversation_id, query_id),
             None => queue.ready_head(conversation_id),
         }
-        .filter(|row| !row.is_command())
+        .filter(|row| {
+            !row.is_command()
+                && COMMAND_REGISTRY
+                    .unavailable_prompt_command(row.text())
+                    .is_none()
+        })
         .cloned();
         let Some(row) = row else {
             return;

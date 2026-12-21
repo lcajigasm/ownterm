@@ -604,16 +604,15 @@ fn mcp_floors(
     let manager = TemplatableMCPServerManager::as_ref(ctx);
     let terminal_view_id = Some(terminal_view_id);
     let template = server_id
-        .and_then(|id| manager.get_template_uuid(*id))
+        .copied()
         .or_else(|| {
             let installation = match lookup {
                 McpLookup::Tool { name } => manager.server_from_tool(name.to_owned()),
                 McpLookup::Resource { name, uri } => manager.server_from_resource(name, uri),
             };
-            installation
-                .copied()
-                .and_then(|id| manager.get_template_uuid(id))
-        });
+            installation.copied()
+        })
+        .and_then(|id| manager.get_template_uuid(id));
     let mcp_server_denylisted = template.is_some_and(|template| {
         permissions
             .get_mcp_denylist(ctx, terminal_view_id)

@@ -197,9 +197,10 @@ impl AltScreenElement {
     }
 
     fn typed_characters(&mut self, chars: &str, ctx: &mut EventContext) -> bool {
-        if self.is_terminal_focused && !chars.is_empty() {
-            ctx.dispatch_typed_action(TerminalAction::TypedCharacters(chars.to_string()));
+        if !self.is_terminal_focused || chars.is_empty() {
+            return false;
         }
+        ctx.dispatch_typed_action(TerminalAction::TypedCharacters(chars.to_string()));
         true
     }
 
@@ -209,19 +210,21 @@ impl AltScreenElement {
         selected_range: &Range<usize>,
         ctx: &mut EventContext,
     ) -> bool {
-        if self.is_terminal_focused {
-            ctx.dispatch_typed_action(TerminalAction::SetMarkedText {
-                marked_text: UserInput::new(marked_text),
-                selected_range: selected_range.clone(),
-            });
+        if !self.is_terminal_focused {
+            return false;
         }
+        ctx.dispatch_typed_action(TerminalAction::SetMarkedText {
+            marked_text: UserInput::new(marked_text),
+            selected_range: selected_range.clone(),
+        });
         true
     }
 
     fn clear_marked_text(&mut self, ctx: &mut EventContext) -> bool {
-        if self.is_terminal_focused {
-            ctx.dispatch_typed_action(TerminalAction::ClearMarkedText);
+        if !self.is_terminal_focused {
+            return false;
         }
+        ctx.dispatch_typed_action(TerminalAction::ClearMarkedText);
         true
     }
 
@@ -860,13 +863,13 @@ impl Element for AltScreenElement {
                 {
                     return false;
                 }
-                if let Some(escape_sequence) = (KeystrokeWithDetails {
+                let escape_sequence = KeystrokeWithDetails {
                     keystroke,
                     key_without_modifiers: details.key_without_modifiers.as_deref(),
                     chars: Some(chars.as_str()),
-                })
-                .to_escape_sequence(self.model.lock().deref())
-                {
+                }
+                .to_escape_sequence(self.model.lock().deref());
+                if let Some(escape_sequence) = escape_sequence {
                     ctx.dispatch_typed_action(TerminalAction::ControlSequence(escape_sequence));
                     return true;
                 }
@@ -957,11 +960,12 @@ impl Element for AltScreenElement {
             Event::ModifierKeyChanged { key_code, state } => {
                 if self.is_terminal_focused {
                     let is_press = matches!(state, KeyState::Pressed);
-                    if let Some(escape_sequence) = maybe_kitty_keyboard_escape_sequence(
+                    let escape_sequence = maybe_kitty_keyboard_escape_sequence(
                         self.model.lock().deref(),
                         key_code,
                         is_press,
-                    ) {
+                    );
+                    if let Some(escape_sequence) = escape_sequence {
                         ctx.dispatch_typed_action(TerminalAction::ControlSequence(escape_sequence));
                         return true;
                     }

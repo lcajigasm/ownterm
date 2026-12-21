@@ -659,3 +659,31 @@ fn onboarding_slides_skip_content_deep_link_terminal() {
         });
     });
 }
+
+#[test]
+fn ownterm_oss_root_rejects_hosted_widgets_before_creating_windows() {
+    use super::{OpenSettingsArgs, SettingsSection, workspace_action_for_open_settings};
+    use crate::channel::Channel;
+
+    for page in [
+        SettingsSection::Account,
+        SettingsSection::BillingAndUsage,
+        SettingsSection::Teams,
+        SettingsSection::WarpDrive,
+    ] {
+        let args = OpenSettingsArgs::Widget {
+            page,
+            widget_id: "fixture",
+        };
+        assert!(workspace_action_for_open_settings(&args, Channel::Oss).is_none());
+        assert!(workspace_action_for_open_settings(&args, Channel::Integration).is_some());
+    }
+    for args in [
+        OpenSettingsArgs::Default,
+        OpenSettingsArgs::Search {
+            query: "font".into(),
+        },
+    ] {
+        assert!(workspace_action_for_open_settings(&args, Channel::Oss).is_some());
+    }
+}

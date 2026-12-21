@@ -26,7 +26,7 @@ use warp::tui_export::{
 };
 use warp_terminal::model::Point;
 use warp_terminal::model::escape_sequences::{
-    BRACKETED_PASTE_END, BRACKETED_PASTE_START, ModeProvider, alt_screen_scroll_to_pty_bytes,
+    KeyEventKind, ModeProvider, alt_screen_scroll_to_pty_bytes,
     maybe_kitty_keyboard_escape_sequence,
 };
 use warp_terminal::model::mouse::{MouseAction, MouseButton, MouseState};
@@ -137,11 +137,16 @@ impl TuiElement for TuiTerminalContentElement {
     ) -> bool {
         if let Some(model) = self.pty_input_model.as_ref() {
             match event {
+                TuiEvent::Paste { text } => {
+                    event_ctx
+                        .dispatch_typed_action(TuiTerminalSessionAction::PasteToPty(text.clone()));
+                    return true;
+                }
                 TuiEvent::KeyDown {
                     is_composing: false,
                     ..
                 }
-                | TuiEvent::Paste { .. } => {
+                | TuiEvent::KeyUp { .. } => {
                     let bytes = {
                         let mut model = model.lock();
                         let Some(input) = forwarded_pty_input_for_event(event, &mut model) else {
@@ -232,7 +237,14 @@ fn forwarded_pty_input_for_event<'a>(
                 key_without_modifiers: details.key_without_modifiers.as_deref(),
                 chars: Some(chars.as_str()),
             }
-            .to_pty_bytes(model)?;
+            .to_pty_bytes_for_event(
+                model,
+                if details.is_repeat {
+                    KeyEventKind::Repeat
+                } else {
+                    KeyEventKind::Press
+                },
+            )?;
             let possible_typeahead = if !chars.is_empty()
                 && !keystroke.ctrl
                 && !keystroke.alt
@@ -251,14 +263,20 @@ fn forwarded_pty_input_for_event<'a>(
                 possible_typeahead,
             })
         }
-        TuiEvent::Paste { text } => {
-            let normalized = normalize_paste_text(text);
+        TuiEvent::KeyUp { keystroke, details } => {
+            let bytes = KeystrokeWithDetails {
+                keystroke,
+                key_without_modifiers: details.key_without_modifiers.as_deref(),
+                chars: None,
+            }
+            .to_pty_bytes_for_event(model, KeyEventKind::Release)?;
             Some(ForwardedPtyInput {
-                bytes: paste_bytes_from_normalized(&normalized, model.needs_bracketed_paste()),
-                possible_typeahead: Some(Cow::Owned(normalized)),
+                bytes,
+                possible_typeahead: None,
             })
         }
-        TuiEvent::FocusGained
+        TuiEvent::Paste { .. }
+        | TuiEvent::FocusGained
         | TuiEvent::FocusLost
         | TuiEvent::KeyDown {
             is_composing: true, ..
@@ -350,24 +368,6 @@ fn cell_point(position: TuiPoint, bounds: TuiScreenRect) -> Option<Point> {
         usize::try_from(i32::from(position.y) - bounds.origin.y).ok()?,
         usize::try_from(i32::from(position.x) - bounds.origin.x).ok()?,
     ))
-}
-
-fn normalize_paste_text(text: &str) -> String {
-    text.replace("\r\n", "\r").replace('\n', "\r")
-}
-
-fn paste_bytes_from_normalized(normalized: &str, needs_bracketed_paste: bool) -> Vec<u8> {
-    if !needs_bracketed_paste {
-        return normalized.as_bytes().to_vec();
-    }
-
-    let mut bytes = Vec::with_capacity(
-        BRACKETED_PASTE_START.len() + normalized.len() + BRACKETED_PASTE_END.len(),
-    );
-    bytes.extend_from_slice(BRACKETED_PASTE_START);
-    bytes.extend_from_slice(normalized.as_bytes());
-    bytes.extend_from_slice(BRACKETED_PASTE_END);
-    bytes
 }
 
 #[cfg(test)]

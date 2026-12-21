@@ -2833,7 +2833,7 @@ impl SettingsWidget for CreateCustomThemeWidget {
                 .ui_builder()
                 .link(
                     "Create your own custom theme".to_string(),
-                    Some("https://docs.warp.dev/terminal/appearance/custom-themes".to_string()),
+                    Some("https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#appearance-and-notifications".to_string()),
                     None,
                     self.mouse_state.clone(),
                 )
@@ -3423,7 +3423,7 @@ impl SettingsWidget for WindowBlurWidget {
         let label_info = AdditionalInfo {
             mouse_state: self.info_button.clone(),
             on_click_action: Some(AppearancePageAction::OpenUrl(
-                "https://docs.warp.dev/terminal/appearance/size-opacity-blurring".into(),
+                "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#appearance-and-notifications".into(),
             )),
             secondary_text: None,
             tooltip_override_text: None,
@@ -5441,7 +5441,7 @@ impl SettingsWidget for AltScreenPaddingWidget {
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_mouse_state.clone(),
                 on_click_action: Some(AppearancePageAction::OpenUrl(
-                    "https://docs.warp.dev/terminal/more-features/full-screen-apps#padding".into(),
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#input-and-blocks".into(),
                 )),
                 secondary_text: None,
                 tooltip_override_text: None,

@@ -558,7 +558,7 @@ fn test_can_write_files() {
             assert!(
                 matches!(
                     result,
-                    FileWritePermission::Denied(FileWritePermissionDeniedReason::AgentDecided)
+                    FileWritePermission::Denied(FileWritePermissionDeniedReason::AlwaysAskEnabled)
                 ),
                 "not allowed because AgentDecides right now just means ask"
             );
@@ -688,6 +688,8 @@ fn test_can_write_files_mcp_config_always_denied() {
             PathBuf::from("/project/.mcp.json"),
             PathBuf::from("/project/.warp/.mcp.json"),
             PathBuf::from("/project/.codex/config.toml"),
+            PathBuf::from("/project/.cursor/hooks.json"),
+            PathBuf::from("/project/.ownterm/provider.env"),
         ];
 
         for path in mcp_config_paths {
@@ -1203,7 +1205,7 @@ fn test_can_autoexecute_command_allowlist_precedence() {
 }
 
 #[test]
-fn test_can_autoexecute_command_auto_approve_bypasses_user_denylist_but_not_workspace_denylist() {
+fn test_can_autoexecute_command_auto_approve_respects_both_denylists_even_with_legacy_bypass() {
     App::test((), |mut app| async move {
         let PermissionsTestState {
             convo_id,
@@ -1235,7 +1237,12 @@ fn test_can_autoexecute_command_auto_approve_bypasses_user_denylist_but_not_work
                 ctx,
             );
         });
-        // Enable auto-approve for this conversation.
+        AISettings::handle(&app).update(&mut app, |settings, ctx| {
+            settings
+                .auto_approve_bypasses_command_denylist
+                .set_value(true, ctx)
+                .unwrap();
+        });
         history.update(&mut app, |history, ctx| {
             history.toggle_autoexecute_override(&convo_id, terminal_view_id, ctx);
         });
@@ -1253,10 +1260,32 @@ fn test_can_autoexecute_command_auto_approve_bypasses_user_denylist_but_not_work
             );
             assert!(matches!(
                 user_denylisted,
-                CommandExecutionPermission::Allowed(
-                    CommandExecutionPermissionAllowedReason::RunToCompletion
+                CommandExecutionPermission::Denied(
+                    CommandExecutionPermissionDeniedReason::ExplicitlyDenylisted
                 )
             ));
+
+            for (command, escape) in [
+                ("r\\\nm important.txt", EscapeChar::Backslash),
+                ("r`\nm important.txt", EscapeChar::Backtick),
+            ] {
+                let split = model.can_autoexecute_command(
+                    &convo_id,
+                    command,
+                    escape,
+                    true,
+                    Some(false),
+                    Some(terminal_view_id),
+                    &test_scope(),
+                    ctx,
+                );
+                assert!(matches!(
+                    split,
+                    CommandExecutionPermission::Denied(
+                        CommandExecutionPermissionDeniedReason::ExplicitlyDenylisted
+                    )
+                ));
+            }
 
             let workspace_denylisted = model.can_autoexecute_command(
                 &convo_id,
@@ -1463,8 +1492,7 @@ fn test_can_use_mcp_server_always_allow_no_denylist() {
                 Some(terminal_view_id),
                 ctx
             ));
-            // None UUID should also be allowed (no denylist match possible).
-            assert!(model.can_use_mcp_server(&convo_id, None, Some(terminal_view_id), ctx));
+            assert!(!model.can_use_mcp_server(&convo_id, None, Some(terminal_view_id), ctx));
         });
     })
 }
@@ -1475,11 +1503,15 @@ fn test_can_use_mcp_server_always_allow_with_denylist() {
         let PermissionsTestState {
             convo_id,
             permissions,
+            history,
             profile_model,
             terminal_view_id,
             ..
         } = initialize_permissions_test(&mut app);
 
+        history.update(&mut app, |model, ctx| {
+            model.toggle_autoexecute_override(&convo_id, terminal_view_id, ctx);
+        });
         let server_uuid = Uuid::new_v4();
         let other_uuid = Uuid::new_v4();
 
@@ -2086,6 +2118,113 @@ fn test_denylist_matches_multiline_commands() {
                     CommandExecutionPermissionDeniedReason::ExplicitlyDenylisted
                 )
             ));
+        });
+    })
+}
+
+#[test]
+fn ownterm_model_risk_hints_do_not_grant_tool_permissions() {
+    App::test((), |mut app| async move {
+        let PermissionsTestState {
+            convo_id,
+            permissions,
+            profile_model,
+            terminal_view_id,
+            ..
+        } = initialize_permissions_test(&mut app);
+        let view = Some(terminal_view_id);
+        for permission in [
+            ActionPermission::AlwaysAsk,
+            ActionPermission::AgentDecides,
+            ActionPermission::Unknown,
+        ] {
+            profile_model.update(&mut app, |model, ctx| {
+                let id = model.default_profile_id();
+                model.set_read_files(&id, &permission, ctx);
+                model.set_execute_commands(&id, &permission, ctx);
+                model.set_apply_code_diffs(&id, &permission, ctx);
+                model.set_mcp_permissions(&id, &permission, ctx);
+            });
+            permissions.read(&app, |model, ctx| {
+                let profile = model.active_permissions_profile(view, &test_scope(), ctx);
+                assert_eq!(profile.read_files, ActionPermission::AlwaysAsk);
+                assert!(
+                    !model
+                        .can_read_files_with_conversation(
+                            &convo_id,
+                            vec![PathBuf::from("unapproved-project/file")],
+                            view,
+                            &test_scope(),
+                            ctx,
+                        )
+                        .is_allowed()
+                );
+                assert_eq!(profile.execute_commands, ActionPermission::AlwaysAsk);
+                assert_eq!(profile.apply_code_diffs, ActionPermission::AlwaysAsk);
+                assert_eq!(profile.mcp_permissions, ActionPermission::AlwaysAsk);
+                for command in ["131 + 103", "printf hello", ""] {
+                    let result = model.can_autoexecute_command(
+                        &convo_id,
+                        command,
+                        EscapeChar::Backslash,
+                        true,
+                        Some(false),
+                        view,
+                        &test_scope(),
+                        ctx,
+                    );
+                    assert!(
+                        matches!(
+                            result,
+                            CommandExecutionPermission::Denied(
+                                CommandExecutionPermissionDeniedReason::AlwaysAskEnabled
+                            )
+                        ),
+                        "{command:?} {result:?}"
+                    );
+                }
+            });
+        }
+    })
+}
+
+#[test]
+fn ownterm_allowlisted_command_cannot_redirect_without_permission() {
+    App::test((), |mut app| async move {
+        let PermissionsTestState {
+            convo_id,
+            permissions,
+            profile_model,
+            terminal_view_id,
+            ..
+        } = initialize_permissions_test(&mut app);
+        profile_model.update(&mut app, |model, ctx| {
+            let id = model.default_profile_id();
+            model.set_execute_commands(&id, &ActionPermission::AlwaysAsk, ctx);
+            model.add_to_command_allowlist(
+                &id,
+                &AgentModeCommandExecutionPredicate::new_regex("printf .*").unwrap(),
+                ctx,
+            );
+        });
+        permissions.read(&app, |model, ctx| {
+            for (command, allowed) in [
+                ("printf hello", true),
+                ("printf hello > output", false),
+                ("printf hello && other", false),
+            ] {
+                let result = model.can_autoexecute_command(
+                    &convo_id,
+                    command,
+                    EscapeChar::Backslash,
+                    true,
+                    Some(false),
+                    Some(terminal_view_id),
+                    &test_scope(),
+                    ctx,
+                );
+                assert_eq!(result.is_allowed(), allowed, "{command:?} {result:?}");
+            }
         });
     })
 }

@@ -93,14 +93,16 @@ pub fn init_global_actions(app: &mut AppContext) {
         "workspace:toggle_debug_network_status",
         toggle_debug_network_status,
     );
-    app.add_global_action(
-        "workspace:debug_create_anonymous_user",
-        create_anonymous_user,
-    );
+    if warp_core::channel::ChannelState::channel() != warp_core::channel::Channel::Oss {
+        app.add_global_action(
+            "workspace:debug_create_anonymous_user",
+            create_anonymous_user,
+        );
+        app.add_global_action("app:maybe_log_out", trigger_maybe_log_out);
+        app.add_global_action("app:log_out", trigger_log_out);
+    }
     app.add_global_action("workspace:open_repository", open_repository);
     app.add_global_action("app:undo_close", undo_close);
-    app.add_global_action("app:maybe_log_out", trigger_maybe_log_out);
-    app.add_global_action("app:log_out", trigger_log_out);
 }
 
 fn toggle_mouse_reporting(_: &(), ctx: &mut AppContext) {

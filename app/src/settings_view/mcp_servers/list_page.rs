@@ -70,6 +70,10 @@ use crate::workflows::local_workflows::tail_command_for_shell;
 use crate::workspace::Workspace;
 use crate::workspaces::user_workspaces::UserWorkspaces;
 
+#[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+#[path = "project_review.rs"]
+mod project_review;
+
 const DESCRIPTION_TEXT: &str = "Add MCP servers to extend the agent's capabilities. MCP servers expose data sources or tools to agents through a standardized interface, essentially acting like plugins. Add a custom server, or use the presets to get started with popular servers. You can also find team servers that have been shared with you here. ";
 
 #[derive(Debug, Clone)]
@@ -106,6 +110,8 @@ pub struct MCPServersListPageView {
     // MCP server cards for uninstalled file-based servers, grouped by provider.
     file_based_template_cards: HashMap<MCPProvider, Vec<ViewHandle<ServerCardView>>>,
     update_modal_state: ModalViewState<Modal<UpdateModalBody>>,
+    #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+    project_review: Option<project_review::PendingReview>,
     search_editor: ViewHandle<EditorView>,
     search_bar: ViewHandle<SearchBar>,
     add_button: ViewHandle<ActionButton>,
@@ -133,7 +139,8 @@ impl MCPServersListPageView {
                 // Refresh cards when active servers are spawned, removed, or logged out.
                 let file_based_manager = FileBasedMCPManager::handle(ctx);
                 ctx.subscribe_to_model(&file_based_manager, |me, _, event, ctx| match event {
-                    FileBasedMCPManagerEvent::SpawnServers { .. }
+                    FileBasedMCPManagerEvent::ServersChanged
+                    | FileBasedMCPManagerEvent::SpawnServers { .. }
                     | FileBasedMCPManagerEvent::DespawnServers { .. }
                     | FileBasedMCPManagerEvent::PurgeCredentials { .. } => {
                         // Refresh cards when servers are spawned or removed.
@@ -223,6 +230,8 @@ impl MCPServersListPageView {
             gallery_server_cards,
             file_based_template_cards: Default::default(),
             update_modal_state,
+            #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+            project_review: None,
             search_editor,
             search_bar,
             add_button,
@@ -713,7 +722,6 @@ impl MCPServersListPageView {
             },
             ServerCardEvent::Install(item_id) => match item_id {
                 ServerCardItemId::FileBasedMCP(uuid) => {
-                    // Clicking the template card for a file-based server starts it.
                     self.toggle_server_running_file_based(*uuid, true, ctx);
                 }
                 ServerCardItemId::TemplatableMCP(template_uuid) => {
@@ -1087,6 +1095,10 @@ impl MCPServersListPageView {
     }
 
     pub fn get_modal_content(&self) -> Option<Box<dyn Element>> {
+        #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+        if let Some(review) = &self.project_review {
+            return Some(ChildView::new(&review.modal).finish());
+        }
         if self.update_modal_state.is_open() {
             Some(self.update_modal_state.render())
         } else {
@@ -1156,7 +1168,7 @@ impl MCPServersListPageView {
                 ),
                 FormattedTextFragment::hyperlink(
                     "See supported providers.",
-                    "https://docs.warp.dev/agents/capabilities/mcp#file-based-mcp-servers",
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#agent-context-and-permissions",
                 ),
             ]
         });
@@ -1194,7 +1206,7 @@ impl MCPServersListPageView {
             FormattedTextFragment::plain_text(DESCRIPTION_TEXT),
             FormattedTextFragment::hyperlink(
                 "Learn more.",
-                "https://docs.warp.dev/agents/capabilities/mcp",
+                "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#agent-context-and-permissions",
             ),
         ];
 
@@ -1741,23 +1753,15 @@ impl MCPServersListPageView {
     }
 
     fn toggle_server_running_file_based(
-        &self,
+        &mut self,
         uuid: Uuid,
         switch_state: bool,
         ctx: &mut ViewContext<Self>,
     ) {
         match switch_state {
             true => {
-                let installation = FileBasedMCPManager::as_ref(ctx)
-                    .get_installation_by_uuid(uuid)
-                    .cloned();
-                if let Some(installation) = installation {
-                    TemplatableMCPServerManager::handle(ctx).update(ctx, |mgr, ctx| {
-                        mgr.spawn_ephemeral_server(installation, ctx);
-                    });
-                } else {
-                    log::warn!("Cannot start file-based server {uuid}: installation not found");
-                }
+                #[cfg(all(feature = "local_fs", not(target_family = "wasm")))]
+                self.review_file_server(uuid, ctx);
             }
             false => TemplatableMCPServerManager::handle(ctx).update(ctx, |mgr, ctx| {
                 // Shuts down the file-based server without purging credentials.

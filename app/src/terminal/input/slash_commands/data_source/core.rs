@@ -411,7 +411,7 @@ pub trait SlashCommandDataSource {
         availability: Availability,
         gates: &CommonCommandGates,
     ) -> bool {
-        if !command.is_active(availability) {
+        if !command.available_on_current_channel() || !command.is_active(availability) {
             return false;
         }
         if command.name == commands::ORCHESTRATE_NAME && !gates.is_orchestration_enabled {

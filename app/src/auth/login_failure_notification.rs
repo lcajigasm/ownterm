@@ -8,7 +8,8 @@ use warpui::{Action, AppContext, Element, SingletonEntity};
 
 use crate::appearance::Appearance;
 
-const LOGIN_TROUBLESHOOTING_DOCS_URL: &str = "https://docs.warp.dev/support-and-community/troubleshooting-and-support/troubleshooting-login-issues";
+const LOGIN_TROUBLESHOOTING_DOCS_URL: &str =
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services";
 
 /// Represents reasons why login failed.
 pub enum LoginFailureReason {

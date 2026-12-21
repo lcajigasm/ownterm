@@ -979,10 +979,12 @@ impl TemplatableMCPServerManager {
             let execution_path = AISettings::as_ref(ctx).mcp_execution_path.value().clone();
             let can_inherit_process_path =
                 AppExecutionMode::as_ref(ctx).can_inherit_process_path_for_mcp();
-            if execution_path.is_none() && !can_inherit_process_path {
-                // This can only happen if the user is trying to launch an MCP server
-                // without ever having had a successfully bootstrapped session, which
-                // should basically never happen.
+            // The global scan can finish before the first shell supplies its PATH.
+            let configured_path = cli_server.static_env_vars.iter().any(|entry| {
+                (entry.name == "PATH" || (cfg!(windows) && entry.name.eq_ignore_ascii_case("PATH")))
+                    && !entry.value.trim().is_empty()
+            });
+            if execution_path.is_none() && !can_inherit_process_path && !configured_path {
                 log::warn!("Unknown PATH when trying to launch MCP command.");
 
                 self.change_server_state(installation_uuid, MCPServerState::FailedToStart, ctx);
@@ -1071,17 +1073,16 @@ impl TemplatableMCPServerManager {
         let is_headless = AppExecutionMode::as_ref(ctx).is_autonomous();
         let use_tui_loopback = settings::settings_mode() == settings::SettingsMode::Tui;
 
-        let mut persisted_credentials = self.server_credentials.get(&template_uuid).cloned();
-        if persisted_credentials.is_none() && FeatureFlag::FileBasedMcp.is_enabled() {
-            persisted_credentials = installation
-                .hash()
-                .and_then(|hash| self.file_based_server_credentials.get(&hash).cloned());
+        let file_hash = FeatureFlag::FileBasedMcp
+            .is_enabled()
+            .then(|| FileBasedMCPManager::as_ref(ctx).get_hash_by_uuid(installation_uuid))
+            .flatten();
+        let is_file_based = file_hash.is_some();
+        let persisted_credentials = match file_hash {
+            Some(hash) => self.file_based_server_credentials.get(&hash),
+            None => self.server_credentials.get(&template_uuid),
         }
-
-        let is_file_based = FeatureFlag::FileBasedMcp.is_enabled()
-            && FileBasedMCPManager::as_ref(ctx)
-                .get_hash_by_uuid(installation_uuid)
-                .is_some();
+        .cloned();
 
         let server_name = server.name.clone();
         let description = installation.templatable_mcp_server().description.clone();
@@ -1967,16 +1968,8 @@ impl TemplatableMCPServerManager {
         &self,
         tool_name: String,
     ) -> Option<crate::ai::mcp::reconnecting_peer::ReconnectingPeer> {
-        let spawner = self.spawner.as_ref()?;
-        self.active_servers
-            .iter()
-            .find(|(_, server)| server.has_tool(&tool_name))
-            .map(|(installation_uuid, _)| {
-                crate::ai::mcp::reconnecting_peer::ReconnectingPeer::new(
-                    *installation_uuid,
-                    spawner.clone(),
-                )
-            })
+        let id = *self.server_from_tool(tool_name.clone())?;
+        self.server_with_installation_id_and_tool_name(id, tool_name)
     }
 
     /// Returns a reconnecting peer for a server with the given installation ID and tool.

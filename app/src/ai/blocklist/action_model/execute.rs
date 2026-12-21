@@ -1111,9 +1111,48 @@ impl BlocklistAIActionExecutor {
         )
     }
 
+    #[cfg(feature = "local_fs")]
+    fn requires_path_confirmation(&self, action: &AIAgentActionType, ctx: &AppContext) -> bool {
+        use crate::ai::blocklist::permission_paths::within_session;
+        use crate::terminal::model::session::SessionType;
+        use std::path::Path;
+
+        let needs_review = |path: &str| {
+            let session = self.active_session.as_ref(ctx);
+            let Some(cwd) = session.current_working_directory() else {
+                return true;
+            };
+            if !matches!(session.session_type(ctx), Some(SessionType::Local)) {
+                return true;
+            }
+            let shell = session.shell_launch_data(ctx);
+            let directory = Some(cwd.clone());
+            let root = host_native_absolute_path(".", &shell, &directory);
+            let target = host_native_absolute_path(path, &shell, &directory);
+            !within_session(Path::new(path), Path::new(&target), Path::new(&root))
+        };
+        match action {
+            AIAgentActionType::ReadFiles(request) => request
+                .locations
+                .iter()
+                .any(|file| needs_review(&file.name)),
+            AIAgentActionType::Grep { path, .. } => needs_review(path),
+            AIAgentActionType::FileGlob { path, .. }
+            | AIAgentActionType::FileGlobV2 {
+                search_dir: path, ..
+            } => needs_review(path.as_deref().unwrap_or(".")),
+            AIAgentActionType::RequestFileEdits { file_edits, .. } => {
+                file_edits.iter().any(|edit| {
+                    edit.file().is_none() || super::approval::edit_paths(edit).any(needs_review)
+                })
+            }
+            _ => false,
+        }
+    }
+
     fn should_autoexecute(&self, input: ExecuteActionInput, ctx: &mut ModelContext<Self>) -> bool {
         let team_context_resolver = self.team_context_resolver.clone();
-        match input.action.action {
+        let allowed = match input.action.action {
             AIAgentActionType::RequestCommandOutput { .. }
             | AIAgentActionType::WriteToLongRunningShellCommand { .. }
             | AIAgentActionType::ReadShellCommandOutput { .. }
@@ -1208,7 +1247,14 @@ impl BlocklistAIActionExecutor {
             AIAgentActionType::WaitForEvents { .. } => self
                 .wait_for_events_executor
                 .update(ctx, |executor, ctx| executor.should_autoexecute(input, ctx)),
+        };
+        #[cfg(feature = "local_fs")]
+        if allowed
+            && warp_core::channel::ChannelState::channel() == warp_core::channel::Channel::Oss
+        {
+            return !self.requires_path_confirmation(&input.action.action, ctx);
         }
+        allowed
     }
 
     fn is_shared_session_viewer(&self) -> bool {

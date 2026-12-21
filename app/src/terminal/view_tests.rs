@@ -7605,6 +7605,10 @@ fn capture_pty_writes(
     let writes = pty_writes.clone();
     app.update(|ctx| {
         ctx.subscribe_to_view(terminal, move |_, event, _| {
+            #[cfg(not(target_family = "wasm"))]
+            if matches!(event, Event::InterruptAgent(_)) {
+                writes.borrow_mut().push(vec![C0::ETX]);
+            }
             if let Event::WriteBytesToPty { bytes } = event {
                 writes.borrow_mut().push(bytes.to_vec());
             }
@@ -7630,8 +7634,16 @@ fn start_conversation_with_running_agent_command(
         conversation_id
     });
 
+    let session_id = SessionId::from(1);
+    view.model_event_dispatcher().update(ctx, |dispatcher, _| {
+        dispatcher.set_active_session_id(session_id)
+    });
     let mut model = view.model.lock();
     model.simulate_long_running_block("echo step-one; sleep 12; echo done-one", "step-one");
+    model
+        .block_list_mut()
+        .active_block_mut()
+        .set_session_id(session_id);
     model
         .block_list_mut()
         .active_block_mut()
@@ -7641,6 +7653,45 @@ fn start_conversation_with_running_agent_command(
             conversation_id,
         );
     conversation_id
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn gui_agent_interrupt_preserves_pty_target() {
+    let session_id = SessionId::from(1);
+    let conversation_id = AIConversationId::new();
+    let block_id = BlockId::new();
+    let event = Event::InterruptAgent(Box::new(
+        ShellCommandExecutorEvent::InterruptForInjectedFollowup {
+            session_id,
+            conversation_id,
+            block_id: block_id.clone(),
+        },
+    ));
+    let Some(PtyIntent::InterruptAgent(target)) = event.pty_intent() else {
+        panic!("missing scoped PTY interrupt");
+    };
+    assert!(
+        matches!(*target, ShellCommandExecutorEvent::InterruptForInjectedFollowup {
+        session_id: session, conversation_id: owner, block_id: block,
+    } if session == session_id && owner == conversation_id && block == block_id)
+    );
+}
+
+#[test]
+fn local_stop_still_interrupts_a_command_with_a_server_token() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        FeatureFlag::AgentView.set_enabled(true);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let writes = capture_pty_writes(&mut app, &terminal);
+        let token = SessionSharingServerConversationToken::new();
+        terminal.update(&mut app, |view, ctx| {
+            let id = start_conversation_with_running_agent_command(view, &token, ctx);
+            view.stop_local_agent_conversation(id, ctx);
+        });
+        assert_eq!(*writes.borrow(), vec![vec![C0::ETX]]);
+    });
 }
 
 #[test]
@@ -7660,6 +7711,21 @@ fn shared_session_cancel_action_interrupts_running_agent_command() {
         let cancelled = terminal.update(&mut app, |view, ctx| {
             view.handle_shared_session_cancel_action(server_conversation_token, ctx)
         });
+        if ChannelState::channel() == Channel::Oss {
+            assert!(!cancelled);
+            assert!(pty_writes.borrow().is_empty());
+            terminal.read(&app, |view, ctx| {
+                assert!(view.model.lock().block_list().active_block().is_executing());
+                assert_ne!(
+                    BlocklistAIHistoryModel::as_ref(ctx)
+                        .conversation(&conversation_id)
+                        .unwrap()
+                        .status(),
+                    &ConversationStatus::Cancelled
+                );
+            });
+            return;
+        }
         assert!(cancelled);
 
         assert_eq!(*pty_writes.borrow(), vec![vec![C0::ETX]]);
@@ -7705,9 +7771,25 @@ fn shared_session_cancel_action_releases_agent_controlled_command_before_interru
             conversation_id
         });
 
-        terminal.update(&mut app, |view, ctx| {
-            view.handle_shared_session_cancel_action(server_conversation_token, ctx);
+        let cancelled = terminal.update(&mut app, |view, ctx| {
+            view.handle_shared_session_cancel_action(server_conversation_token, ctx)
         });
+        if ChannelState::channel() == Channel::Oss {
+            assert!(!cancelled);
+            assert!(pty_writes.borrow().is_empty());
+            terminal.read(&app, |view, ctx| {
+                assert!(view.model.lock().block_list().active_block().is_executing());
+                assert_ne!(
+                    BlocklistAIHistoryModel::as_ref(ctx)
+                        .conversation(&conversation_id)
+                        .unwrap()
+                        .status(),
+                    &ConversationStatus::Cancelled
+                );
+            });
+            return;
+        }
+        assert!(cancelled);
 
         // The agent-controlled block would otherwise swallow the Ctrl-C (see
         // `write_user_bytes_to_pty`), so control must be handed to the user for teardown first.
@@ -11018,5 +11100,149 @@ fn visible_bootstrap_block_leaves_focus_on_tab_group_rename_editor() {
         assert!(workspace.read(&app, |workspace, ctx| {
             workspace.is_inline_rename_editor_focused(ctx)
         }));
+    });
+}
+
+#[test]
+fn alt_screen_paste_uses_one_bracketed_write_and_never_submits_plain_text() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let writes = capture_pty_writes(&mut app, &terminal);
+        terminal.update(&mut app, |view, ctx| {
+            {
+                let mut model = view.model.lock();
+                model.set_mode(ansi::Mode::SwapScreen {
+                    save_cursor_and_clear_screen: true,
+                });
+                model.unset_mode(ansi::Mode::BracketedPaste);
+            }
+            ctx.clipboard()
+                .write(ClipboardContent::plain_text("á\n".to_owned()));
+            view.handle_action(&TerminalAction::Paste, ctx);
+            view.model.lock().set_mode(ansi::Mode::BracketedPaste);
+            ctx.clipboard()
+                .write(ClipboardContent::plain_text("ñ\n中".to_owned()));
+            view.handle_action(&TerminalAction::Paste, ctx);
+        });
+        assert_eq!(
+            *writes.borrow(),
+            vec![
+                "á".as_bytes().to_vec(),
+                "\x1b[200~ñ\r中\x1b[201~".as_bytes().to_vec()
+            ]
+        );
+    })
+}
+
+#[cfg(not(any(feature = "remote_tty", target_family = "wasm")))]
+#[test]
+fn ownterm_osc_view_rechecks_queued_titles_clipboard_and_links() {
+    use crate::terminal::ClipboardType;
+    use crate::terminal::model::grid::grid_handler::Link;
+    use crate::terminal::model::session::SessionInfo;
+    use crate::terminal::settings::Osc52ClipboardAccess;
+
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        app.update(|ctx| {
+            let opened = Rc::clone(&opened);
+            ctx.set_before_open_url(move |url, _| {
+                opened.borrow_mut().push(url.to_owned());
+                url.to_owned()
+            });
+        });
+
+        terminal.update(&mut app, |view, ctx| {
+            view.sessions.update(ctx, |sessions, _| {
+                sessions.register_session_for_test(SessionInfo::new_for_test().with_id(123));
+            });
+            view.model
+                .lock()
+                .block_list_mut()
+                .active_block_mut()
+                .set_session_id(123.into());
+            assert!(view.accepts_local_osc(ctx));
+            let clipboard = ClipboardType::Clipboard;
+            let load =
+                ModelEvent::ClipboardLoad(clipboard, Arc::new(|_| panic!("clipboard leaked")));
+            view.handle_terminal_event(&load, ctx);
+            assert_eq!(
+                view.osc52_clipboard_blocked_type,
+                Some(Osc52ClipboardBlockedType::Read)
+            );
+
+            let point = Point { row: 0, col: 0 };
+            let hyperlink = |uri: &str| GridHighlightedLink::Hyperlink {
+                link: WithinModel::AltScreen(Link {
+                    range: point..=point,
+                    is_empty: false,
+                }),
+                uri: uri.to_owned(),
+            };
+            let local = hyperlink("file:///tmp/ownterm.txt");
+            view.open_highlighted_link(&local, ctx);
+            view.handle_terminal_event(&ModelEvent::Title("local".into()), ctx);
+            assert_eq!(view.terminal_title, "local");
+
+            view.model
+                .lock()
+                .set_shared_session_status(SharedSessionStatus::ActiveSharer);
+            view.handle_action(&TerminalAction::Osc52AllowBlockedClipboardOperation, ctx);
+            assert!(view.osc52_clipboard_blocked_type.is_none());
+            assert_eq!(
+                *TerminalSettings::as_ref(ctx).osc52_clipboard_access,
+                Osc52ClipboardAccess::Deny
+            );
+            TerminalSettings::handle(ctx).update(ctx, |settings, ctx| {
+                let _ = settings
+                    .osc52_clipboard_access
+                    .set_value(Osc52ClipboardAccess::ReadWrite, ctx);
+            });
+            assert_eq!(
+                *TerminalSettings::as_ref(ctx).osc52_clipboard_access,
+                Osc52ClipboardAccess::ReadWrite
+            );
+            ctx.clipboard()
+                .write(ClipboardContent::plain_text("original".to_owned()));
+            view.handle_terminal_event(
+                &ModelEvent::ClipboardStore(clipboard, "replace".into()),
+                ctx,
+            );
+            view.handle_terminal_event(&load, ctx);
+            assert_eq!(read_from_clipboard(ctx), "original");
+            view.handle_terminal_event(&ModelEvent::Title("remote".into()), ctx);
+            assert_eq!(view.terminal_title, "local");
+            view.model.lock().set_custom_title(Some("chosen".into()));
+            view.handle_terminal_event(&ModelEvent::Title("chosen".into()), ctx);
+            assert_eq!(view.terminal_title, "chosen");
+
+            view.open_highlighted_link(&local, ctx);
+            view.sessions.update(ctx, |sessions, _| {
+                sessions.register_session_for_test(
+                    SessionInfo::new_for_test()
+                        .with_id(321)
+                        .with_ssh_socket_path("mock-ssh".into()),
+                );
+            });
+            {
+                let mut model = view.model.lock();
+                model.set_shared_session_status(SharedSessionStatus::NotShared);
+                model
+                    .block_list_mut()
+                    .active_block_mut()
+                    .set_session_id(321.into());
+            }
+            view.handle_terminal_event(&load, ctx);
+            view.open_highlighted_link(&local, ctx);
+            view.open_highlighted_link(&hyperlink("https://example.org/"), ctx);
+            view.open_highlighted_link(&hyperlink("https://invalid:port/"), ctx);
+            assert_eq!(
+                &*opened.borrow(),
+                &["file:///tmp/ownterm.txt", "https://example.org/"]
+            );
+        });
     });
 }

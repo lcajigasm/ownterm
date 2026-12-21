@@ -103,8 +103,25 @@ fn subpage_display_names_are_correct() {
     );
     assert_eq!(
         SettingsSection::CodeIndexing.to_string(),
-        "Indexing and projects"
+        "Projects and language servers"
     );
+    for name in [
+        "Projects and language servers",
+        "Indexing and projects",
+        "CodeIndexing",
+    ] {
+        assert_eq!(
+            SettingsSection::from_slug(name),
+            Some(SettingsSection::CodeIndexing)
+        );
+    }
+    {
+        let _channel = crate::workspace::hosted_workspace_fixture();
+        assert_eq!(
+            SettingsSection::CodeIndexing.to_string(),
+            "Indexing and projects"
+        );
+    }
     assert_eq!(
         SettingsSection::EditorAndCodeReview.to_string(),
         "Editor and Code Review"
@@ -154,6 +171,7 @@ const ALL_SECTIONS: &[SettingsSection] = &[
 /// slug it was seeded from, because the slug is a stored contract that the
 /// rename must not follow.
 const SECTIONS_WITH_RENAMED_DISPLAY_LABELS: &[SettingsSection] = &[
+    SettingsSection::CodeIndexing,
     SettingsSection::WarpAgent,
     SettingsSection::WarpCloudAgentAPIKeys,
 ];
@@ -234,6 +252,10 @@ fn slugs_were_seeded_from_the_display_labels_they_replaced() {
 
 #[test]
 fn renamed_sections_keep_the_slug_they_were_seeded_with() {
+    assert_eq!(
+        SettingsSection::CodeIndexing.slug(),
+        "Indexing and projects"
+    );
     // The section dropped "Oz" from what the user reads, but persisted sessions
     // and `surface.settings.open --page` still speak the original slug.
     assert_eq!(

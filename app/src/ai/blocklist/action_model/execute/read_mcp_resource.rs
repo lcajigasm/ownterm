@@ -90,7 +90,7 @@ impl ReadMCPResourceExecutor {
             let AIAgentAction {
                 action:
                     AIAgentActionType::ReadMCPResource {
-                        server_id: _,
+                        server_id,
                         name,
                         uri,
                     },
@@ -102,27 +102,11 @@ impl ReadMCPResourceExecutor {
 
             let templatable_mcp_client = TemplatableMCPServerManager::as_ref(ctx);
 
-            let resource = match uri {
-                Some(uri) => templatable_mcp_client
-                    .resources()
-                    .find(|resource| &resource.uri == uri),
-                None => templatable_mcp_client
-                    .resources()
-                    .find(|resource| &resource.name == name),
-            };
-
-            let Some(resource) = resource else {
-                return ActionExecution::Sync(AIAgentActionResultType::ReadMCPResource(
-                    ReadMCPResourceResult::Error("MCP server resource not found".to_owned()),
-                ));
-            };
-
-            let uri = resource.uri.clone();
-
-            let Some(reconnecting_peer) = templatable_mcp_client.server_with_resource(resource)
+            let Some((uri, reconnecting_peer)) =
+                templatable_mcp_client.resolve_resource(*server_id, name, uri.as_deref())
             else {
                 return ActionExecution::Sync(AIAgentActionResultType::ReadMCPResource(
-                    ReadMCPResourceResult::Error("MCP server for resource not found".to_owned()),
+                    ReadMCPResourceResult::Error("MCP resource missing or ambiguous. Select an active server and resource URI.".to_owned()),
                 ));
             };
 

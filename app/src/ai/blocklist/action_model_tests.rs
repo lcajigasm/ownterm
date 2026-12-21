@@ -103,11 +103,12 @@ fn finished_results_stay_in_original_action_order() {
 
 mod hooks {
     use ai::agent::action::{RunAgentsAgentRunConfig, RunAgentsExecutionMode, RunAgentsRequest};
-    use ai::agent::action_result::RequestCommandOutputResult;
+    use ai::agent::action_result::{RequestCommandOutputResult, RunAgentsResult};
     use ai::hooks::test_util::{ScriptedRunner, test_binding, test_source_id};
     use ai::hooks::{DeclaredBinding, HookBoundary, HookPayload};
     use warpui::App;
 
+    use super::StartAgentRequest;
     use crate::ai::agent::task::TaskId;
     use crate::ai::agent::{
         AIAgentAction, AIAgentActionId, AIAgentActionResultType, AIAgentActionType,
@@ -246,6 +247,31 @@ mod hooks {
         });
     }
 
+    #[test]
+    fn hook_denial_cancels_the_batch_before_the_next_tool_starts() {
+        App::test((), |mut app| async move {
+            let harness = hook_test_app(&mut app);
+            install_shell_hook(&harness, &mut app, 2, "policy says no");
+            let model = action_model(&mut app, &harness);
+            let first = shell_action("first", "printf first");
+            let next = shell_action("second", "printf second");
+            let id = next.id.clone();
+            model.update(&mut app, |model, ctx| {
+                model.queue_actions(vec![first, next], harness.conversation_id, ctx);
+            });
+            settle(&mut app, |app| {
+                model.read(app, |model, _| model.get_action_result(&id).is_some())
+            })
+            .await;
+            assert!(model.read(&app, |model, _| {
+                model
+                    .get_action_status(&id)
+                    .is_some_and(|status| status.is_cancelled())
+            }));
+            assert_eq!(tool_pre_inputs_seen(&harness), ["printf first"]);
+        });
+    }
+
     /// Queues `action`, lets its allowing hook resolve, and waits until Warp blocks it on the user.
     async fn queue_until_blocked_with_verdict(
         app: &mut App,
@@ -320,11 +346,14 @@ mod hooks {
             model.update(&mut app, |model, ctx| {
                 model.handle_requested_command_accepted(&action_id, "ls".to_owned(), ctx)
             });
-            assert!(model.read(&app, |model, _| {
-                model
-                    .get_action_status(&action_id)
-                    .is_some_and(|status| status.is_running())
-            }));
+            settle(&mut app, |app| {
+                model.read(app, |model, _| {
+                    model
+                        .get_action_status(&action_id)
+                        .is_some_and(|status| status.is_running())
+                })
+            })
+            .await;
             assert_eq!(
                 tool_pre_inputs_seen(&harness),
                 vec!["ls"],
@@ -396,14 +425,30 @@ mod hooks {
             model.update(&mut app, |model, ctx| {
                 model.execute_run_agents(&action_id, run_agents_request("same plan"), ctx)
             });
-            assert!(
-                model.read(&app, |model, _| {
-                    model
-                        .get_action_status(&action_id)
-                        .is_some_and(|status| status.is_running())
-                }),
-                "the cached allow and the user's approval start the action"
-            );
+            if crate::workspace::has_warp_services() {
+                assert!(
+                    model.read(&app, |model, _| {
+                        model
+                            .get_action_status(&action_id)
+                            .is_some_and(|status| status.is_running())
+                    }),
+                    "the cached allow and the user's approval start the action"
+                );
+            } else {
+                assert_eq!(
+                    model.read(&app, |model, _| {
+                        model
+                            .get_action_result(&action_id)
+                            .map(|result| result.result.clone())
+                    }),
+                    Some(AIAgentActionResultType::RunAgents(
+                        RunAgentsResult::Denied {
+                            reason: StartAgentRequest::HOSTED_ONLY.to_owned(),
+                        }
+                    )),
+                    "an allowed hook cannot grant access to hosted orchestration"
+                );
+            }
             assert_eq!(
                 tool_pre_inputs_seen(&harness),
                 vec!["same plan"],

@@ -1713,6 +1713,7 @@ impl TuiElement for SelectorInputElement {
             TuiEvent::Paste { .. } => false,
             TuiEvent::FocusGained
             | TuiEvent::FocusLost
+            | TuiEvent::KeyUp { .. }
             | TuiEvent::ModifierKeyChanged { .. }
             | TuiEvent::LeftMouseDown { .. }
             | TuiEvent::LeftMouseUp { .. }

@@ -7,6 +7,7 @@ use cloud_object_models::JsonSerializer;
 use lazy_static::lazy_static;
 use settings::{Setting as _, SyncToCloud};
 use warp_core::r#async::debounce;
+use warp_core::channel::ChannelState;
 use warp_core::execution_mode::AppExecutionMode;
 use warp_core::settings::ChangeEventReason;
 use warp_core::user_preferences::GetUserPreferences;
@@ -67,6 +68,9 @@ pub fn initialize_cloud_preferences_syncer(
     startup_toml_parse_error: Option<&str>,
     ctx: &mut ModelContext<CloudPreferencesSyncer>,
 ) -> CloudPreferencesSyncer {
+    if !settings::settings_mode().should_sync_to_cloud() || !ChannelState::has_server_endpoint() {
+        return CloudPreferencesSyncer::new(false, toml_file_path, false, ctx);
+    }
     let current_hash = TomlBackedUserPreferences::file_content_hash(&toml_file_path);
     let stored_hash = ctx
         .private_user_preferences()
@@ -97,15 +101,7 @@ pub fn initialize_cloud_preferences_syncer(
     let force_local_wins_on_startup =
         file_has_unsynced_changes && startup_toml_parse_error.is_none();
 
-    // The settings surface decides whether this process participates in cloud
-    // sync at all (e.g. the TUI keeps its config local).
-    let sync_enabled = settings::settings_mode().should_sync_to_cloud();
-    CloudPreferencesSyncer::new(
-        force_local_wins_on_startup,
-        toml_file_path,
-        sync_enabled,
-        ctx,
-    )
+    CloudPreferencesSyncer::new(force_local_wins_on_startup, toml_file_path, true, ctx)
 }
 
 /// Handles syncing CloudPreferences (the Warp Drive objects) and local Settings models that
@@ -115,7 +111,7 @@ pub struct CloudPreferencesSyncer {
     // server with requests.  Most important for settings that continuously update
     // like ones that are driven by sliders.
     #[allow(dead_code)]
-    update_tx: async_channel::Sender<()>,
+    update_tx: Option<async_channel::Sender<()>>,
 
     // Local prefs awaiting syncing to the cloud after a debounce period.
     dirty_local_prefs: HashSet<String>,
@@ -237,6 +233,18 @@ impl CloudPreferencesSyncer {
         toml_file_path: PathBuf,
         sync_enabled: bool,
     ) -> Self {
+        let mut syncer = Self {
+            update_tx: None,
+            dirty_local_prefs: HashSet::new(),
+            client_id_provider,
+            has_completed_initial_load: !sync_enabled,
+            force_local_wins_on_startup: false,
+            toml_file_path,
+            sync_enabled,
+        };
+        if !sync_enabled {
+            return syncer;
+        }
         // Set up event syncing in both directions (local -> cloud and cloud -> local).
         // We only apply cloud->local updates AFTER the initial load has been processed by
         // handle_initial_load. This prevents the CloudPreferencesUpdated event (which fires
@@ -311,15 +319,8 @@ impl CloudPreferencesSyncer {
             },
         );
 
-        Self {
-            update_tx,
-            dirty_local_prefs: HashSet::new(),
-            client_id_provider,
-            has_completed_initial_load: false,
-            force_local_wins_on_startup: false,
-            toml_file_path,
-            sync_enabled,
-        }
+        syncer.update_tx = Some(update_tx);
+        syncer
     }
 
     /// Handles SyncQueue success events by updating the stored
@@ -376,8 +377,10 @@ impl CloudPreferencesSyncer {
 
     #[cfg(not(test))]
     fn handle_local_preference_updated(&mut self, storage_key: &str, _: &mut ModelContext<Self>) {
-        self.dirty_local_prefs.insert(storage_key.to_string());
-        let _ = self.update_tx.try_send(());
+        if let Some(tx) = &self.update_tx {
+            self.dirty_local_prefs.insert(storage_key.to_string());
+            let _ = tx.try_send(());
+        }
     }
 
     #[cfg(test)]

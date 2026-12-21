@@ -102,6 +102,10 @@ fn toggle_expand_all_collapses_then_expands() {
 #[test]
 fn blocked_file_edit_headers_use_in_progress_wording() {
     assert_eq!(
+        file_edit_header_label(ToolCallDisplayState::Cancelled, "Updated", "lib.rs"),
+        "Cancelled edits to lib.rs"
+    );
+    assert_eq!(
         file_edit_header_label(ToolCallDisplayState::Blocked, "Edited", "2 files"),
         "Editing 2 files"
     );
@@ -353,7 +357,7 @@ fn present_file_edits_view(
             .updated
             .extend(prompt.as_ref(ctx).child_view_ids(ctx));
         presenter.invalidate(&invalidation, ctx, view.window_id(ctx));
-        presenter.present(ctx, view, TuiRect::new(0, 0, 80, 20))
+        presenter.present(ctx, view, TuiRect::new(0, 0, 80, 28))
     })
 }
 
@@ -461,6 +465,14 @@ fn blocked_file_edits_card_shows_expand_hint_sections_and_options() {
         // and both file-section headers (AC 1).
         let lines1 = present_file_edits_view(&mut app, &view).buffer.to_lines();
 
+        assert!(
+            lines1.iter().any(|line| line.contains(r#"- "old\n""#)),
+            "{lines1:?}"
+        );
+        assert!(
+            lines1.iter().any(|line| line.contains(r#"+ "new\n""#)),
+            "{lines1:?}"
+        );
         let has_header = lines1
             .iter()
             .any(|l| l.contains("Is it OK if I make these file edits?"));
@@ -473,6 +485,8 @@ fn blocked_file_edits_card_shows_expand_hint_sections_and_options() {
             "e-to-expand-collapse hint missing in {lines1:?}"
         );
 
+        assert!(lines1.iter().any(|line| line.contains("/tmp/a/lib.rs")));
+        assert!(lines1.iter().any(|line| line.contains("/tmp/b/main.rs")));
         let has_yes_option = lines1.iter().any(|l| l.contains("yes"));
         assert!(has_yes_option, "yes option missing in {lines1:?}");
 
@@ -582,4 +596,13 @@ fn e_key_dispatches_toggle_expand_all_on_blocked_card() {
             "lib.rs section must be expanded after second `e`: {lines_after_e2:?}"
         );
     });
+}
+
+#[test]
+fn permission_paths_distinguish_same_name_moves_and_escape_newlines() {
+    let diff = update_diff("/repo/lib.rs", Some("/outside\n/lib.rs"));
+    assert_eq!(
+        super::permission_path(&diff),
+        r#"Edit "/repo/lib.rs" → "/outside\n/lib.rs""#
+    );
 }

@@ -90,6 +90,8 @@ fn blocked_command_card_matches_permission_layout() {
             .expect("row fits in the TUI")
         };
         let header_row = row_containing("Is it OK if I run this command");
+        row_containing("Allow once");
+        row_containing("Directory:");
         let command_row = row_containing("echo 1");
         let first_option_row = row_containing("(1) yes");
         row_containing("(3) Other");

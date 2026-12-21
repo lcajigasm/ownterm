@@ -63,13 +63,13 @@ pub fn sections(ctx: &mut ViewContext<ResourceCenterMainView>) -> Vec<Section> {
             ContentItem {
                 title: "Use your custom prompt",
                 description: "Set up OwnTerm to honor your PS1 setting",
-                url: "https://docs.warp.dev/terminal/appearance/prompt",
+                url: "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#appearance-and-notifications",
                 button_label: "View documentation",
             },
             ContentItem {
                 title: "Integrate OwnTerm with your IDE",
                 description: "Configure OwnTerm to launch from your most used development tools",
-                url: "https://docs.warp.dev/terminal/integrations-and-plugins",
+                url: "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#agent-context-and-permissions",
                 button_label: "View documentation",
             },
             ContentItem {

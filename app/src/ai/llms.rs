@@ -303,6 +303,14 @@ impl DisableReason {
     /// Returns a user-facing tooltip explaining why the model is disabled.
     pub fn tooltip_text(&self) -> &'static str {
         match self {
+            DisableReason::AdminDisabled | DisableReason::RequiresUpgrade
+                if ChannelState::channel() == Channel::Oss =>
+            {
+                "This model is unavailable. Check your provider settings or choose another model."
+            }
+            DisableReason::OutOfRequests if ChannelState::channel() == Channel::Oss => {
+                "The provider's request limit was reached. Try again later or choose another model."
+            }
             DisableReason::AdminDisabled => "This model has been disabled by your team admin.",
             DisableReason::OutOfRequests => "Please upgrade your plan to make more requests.",
             DisableReason::ProviderOutage => {
@@ -992,36 +1000,21 @@ impl LLMPreferences {
             .unwrap_or_else(|| self.fallback_llm_info(&models_by_feature.agent_mode, app))
     }
 
-    /// Disable-aware fallback for when the user has no explicit (usable)
-    /// selection: the feature default when usable, else the first usable
-    /// server choice, else the user's first custom-endpoint model, else the
-    /// (possibly disabled) server default as a last resort.
+    /// OSS requires explicit consent before routing to a different provider.
     fn fallback_llm_info<'a>(
         &'a self,
         available: &'a AvailableLLMs,
         app: &'a AppContext,
     ) -> &'a LLMInfo {
-        if ChannelState::channel() == Channel::Oss
-            && let Some(configured) = self.ownterm_configured_default_llm(app)
-        {
-            return configured;
+        if ChannelState::channel() == Channel::Oss {
+            // The request adapter resolves session pins before the configured default.
+            // A concrete ID here would be indistinguishable from an explicit picker choice.
+            return available.default_llm_info();
         }
         available
             .usable_default_llm_info(app)
             .or_else(|| self.custom_llm_choices(app).next())
             .unwrap_or_else(|| available.default_llm_info())
-    }
-
-    fn ownterm_configured_default_llm(&self, app: &AppContext) -> Option<&LLMInfo> {
-        let path = ownterm_provider::default_provider_file_path().ok()?;
-        let form = ownterm_provider::load_provider_form(&path).ok().flatten()?;
-        let model = form.model.trim();
-        if model.is_empty() || model.eq_ignore_ascii_case(ownterm_provider::AUTO_MODEL) {
-            return None;
-        }
-        let target_id = LLMId::from(format!("ownterm:{}/{}", form.provider, model));
-        self.custom_llm_choices(app)
-            .find(|info| info.id == target_id)
     }
 
     /// Resolves `id` against `available` (a feature's server-provided model
@@ -2455,32 +2448,25 @@ fn build_ownterm_llm_infos(app: &AppContext) -> Vec<LLMInfo> {
         });
     };
 
-    let saved_form = ownterm_provider::default_provider_file_path()
-        .ok()
-        .and_then(|path| ownterm_provider::load_provider_form(&path).ok().flatten());
+    let saved_form = ownterm_provider::configured_model().ok().flatten();
     if let Some(form) = saved_form.as_ref() {
         push_model(&form.provider, &form.model, None);
     }
 
     let has_key = |provider_id: &str| -> bool {
+        let Ok(profile) = ownterm_provider::ModelCatalog::configured(provider_id, None) else {
+            return false;
+        };
+        let credential_id = profile.credential_id();
         if keychain_keys
-            .get(provider_id)
+            .get(&credential_id)
             .is_some_and(|key| !key.trim().is_empty())
+            || profile.env_key().is_some()
         {
             return true;
         }
-        let configured_env = saved_form
-            .as_ref()
-            .filter(|form| {
-                ownterm_provider::find_preset(&form.provider)
-                    .map(|preset| preset.id)
-                    .unwrap_or(form.provider.as_str())
-                    == provider_id
-            })
-            .map(|form| form.api_key_env.trim())
-            .filter(|env| !env.is_empty());
-        if ownterm_provider::resolve_provider_env_key(provider_id, configured_env).is_some() {
-            return true;
+        if credential_id != provider_id {
+            return false;
         }
         match provider_id {
             "anthropic" => manager_keys

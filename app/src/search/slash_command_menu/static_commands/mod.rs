@@ -4,6 +4,7 @@ pub mod commands;
 use bitflags::bitflags;
 pub use commands::SlashCommandId;
 use settings::SettingsMode;
+use warp_core::channel::{Channel, ChannelState};
 
 bitflags! {
     /// Specifies the requirements for a slash command to be available.
@@ -215,7 +216,42 @@ pub struct SlashCommandArgumentHint {
     pub text: &'static str,
 }
 
+impl SlashCommandKind {
+    fn available_on(self, channel: Channel) -> bool {
+        channel != Channel::Oss
+            || !matches!(
+                self,
+                Self::CloudAgent
+                    | Self::ConnectGrok
+                    | Self::Upgrade
+                    | Self::ManageBilling
+                    | Self::Logout
+                    | Self::CreateEnvironment
+                    | Self::MoveToCloud
+                    | Self::Index
+                    | Self::Changelog
+                    | Self::Feedback
+                    | Self::Team
+                    | Self::Host
+                    | Self::Environment
+                    | Self::ContinueLocally
+                    | Self::Usage
+                    | Self::RemoteControl
+                    | Self::Conversations
+                    | Self::CopyDebuggingId
+                    | Self::Voice
+                    | Self::Fork
+                    | Self::ForkFrom
+                    | Self::ForkAndCompact
+            )
+    }
+}
+
 impl StaticCommand {
+    pub fn available_on_current_channel(&self) -> bool {
+        self.kind.available_on(ChannelState::channel())
+    }
+
     pub fn supports_gui(&self) -> bool {
         self.supported_surfaces.supports_gui()
     }

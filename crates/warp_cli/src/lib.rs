@@ -5,7 +5,7 @@ use std::{env, fmt};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use url::Url;
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 
 use crate::agent::OutputFormat;
@@ -121,6 +121,63 @@ pub struct GlobalOptions {
     pub output_format: OutputFormat,
 }
 
+#[derive(Debug, Parser)]
+#[command(
+    name = "ownterm",
+    about = "Local terminal with optional AI. Configure models with ownterm-tui.",
+    subcommand_precedence_over_arg = true
+)]
+struct OwnTermArgs {
+    /// Enable debug logging.
+    #[arg(long, global = true)]
+    debug: bool,
+    #[command(subcommand)]
+    command: Option<OwnTermCommand>,
+    #[clap(flatten)]
+    args: AppArgs,
+}
+
+#[derive(Debug, Subcommand)]
+enum OwnTermCommand {
+    #[clap(flatten)]
+    Worker(WorkerCommand),
+    /// Generate shell completions for OwnTerm.
+    Completions {
+        #[arg(value_enum)]
+        shell: Option<clap_complete::aot::Shell>,
+    },
+    /// Print local debugging information.
+    #[clap(long_flag = "dump-debug-info")]
+    DumpDebugInfo,
+    /// Write the OwnTerm settings schema to a file or standard output.
+    #[cfg(not(target_family = "wasm"))]
+    DumpSettingsSchema {
+        output_path: Option<std::path::PathBuf>,
+    },
+}
+
+impl From<OwnTermArgs> for Args {
+    fn from(local: OwnTermArgs) -> Self {
+        Self {
+            args: AppArgs {
+                finish_update: false,
+                ..local.args
+            },
+            debug: local.debug,
+            command: local.command.map(|command| match command {
+                OwnTermCommand::Worker(worker) => Command::Worker(worker),
+                OwnTermCommand::Completions { shell } => Command::Completions { shell },
+                OwnTermCommand::DumpDebugInfo => Command::DumpDebugInfo,
+                #[cfg(not(target_family = "wasm"))]
+                OwnTermCommand::DumpSettingsSchema { output_path } => {
+                    Command::DumpSettingsSchema { output_path }
+                }
+            }),
+            ..Self::default()
+        }
+    }
+}
+
 /// Normal argument parser for the shared Warp executable across all channels.
 ///
 /// Oz commands are subcommands of this parser, so invoking an `oz` symlink does
@@ -214,6 +271,14 @@ impl Args {
                 Args::default()
             } else {
                 use clap::FromArgMatches as _;
+
+                if ChannelState::channel() == Channel::Oss {
+                    return OwnTermArgs::try_parse().unwrap_or_else(|err| {
+                        #[cfg(windows)]
+                        warp_util::windows::attach_to_parent_console();
+                        err.exit()
+                    }).into();
+                }
 
                 // Check for disabled commands before parsing to prevent help from showing (e.g.
                 // `warp environment` should not return help text)
@@ -317,6 +382,13 @@ impl Args {
     ///
     /// IMPORTANT: use this instead of [`CommandFactory::command`], since we customize the command at runtime.
     pub fn clap_command() -> clap::Command {
+        if ChannelState::channel() == Channel::Oss {
+            return OwnTermArgs::command();
+        }
+        Self::hosted_command()
+    }
+
+    fn hosted_command() -> clap::Command {
         let mut command = <Args as CommandFactory>::command();
 
         // Hide the environment subcommands and --environment flags from help text
@@ -438,7 +510,7 @@ impl Args {
 
 <bold><underline>Learn more:</underline></bold>
 * Use <bold>{bin_name} help</bold> to learn more about each command
-* Read the documentation at https://docs.warp.dev/reference/cli
+* Read the documentation at https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#headless-tui
 "#
         ));
 

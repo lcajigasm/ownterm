@@ -175,7 +175,7 @@ impl Default for ExecutionProfilesConfig {
         let id = ExecutionProfileId::default_profile();
         let mut profile = AIExecutionProfile {
             name: "Default".to_string(),
-            ..Default::default()
+            ..super::interactive_profile_defaults()
         };
         profile.is_default_profile = true;
         Self(IndexMap::from([(id, profile)]))
@@ -486,7 +486,7 @@ struct ExecutionProfileFile {
 
 impl Default for ExecutionProfileFile {
     fn default() -> Self {
-        Self::from(&AIExecutionProfile::default())
+        Self::from(&super::interactive_profile_defaults())
     }
 }
 

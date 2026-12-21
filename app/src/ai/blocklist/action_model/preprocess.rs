@@ -23,6 +23,10 @@ impl PreprocessId {
 pub(super) struct PendingPreprocessedActions(VecDeque<PreprocessActionBatch>);
 
 impl PendingPreprocessedActions {
+    pub(super) fn contains_batch(&self, id: &PreprocessId) -> bool {
+        self.0.iter().any(|batch| &batch.id == id)
+    }
+
     pub fn contains(&self, action_id: &AIAgentActionId) -> bool {
         self.0.iter().any(|action| action.contains(action_id))
     }

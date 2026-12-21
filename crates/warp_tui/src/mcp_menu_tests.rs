@@ -243,3 +243,72 @@ fn actionless_server_transition_remains_selectable() {
     assert_eq!(rows[0].logout_action, None);
     assert!(row_is_selectable(&rows[0]));
 }
+
+fn project_review() -> super::ProjectReview {
+    super::ProjectReview {
+        action: TuiMcpAction::Start(TuiMcpServerId::FileBased(7)),
+        uuid: Uuid::from_u128(123),
+        name: "test\n\x1b[2J".to_owned(),
+        roots: vec!["/tmp/project".to_owned()],
+        preview: "stdio: node · 1 argument\u{202e}".to_owned(),
+    }
+}
+
+#[test]
+fn project_review_requires_exact_input_and_current_installation() {
+    let review = project_review();
+    for input in ["", "yes", " start", "start\n", "Start"] {
+        assert!(!review.confirmed(&project_review(), input));
+    }
+    assert!(review.confirmed(&project_review(), "start"));
+    let mut changed = project_review();
+    changed.uuid = Uuid::from_u128(124);
+    assert!(!review.confirmed(&changed, "start"));
+    let mut changed = project_review();
+    changed.roots = vec!["/tmp/other".to_owned()];
+    assert!(!review.confirmed(&changed, "start"));
+    let mut changed = project_review();
+    changed.preview = "stdio: python".to_owned();
+    assert!(!review.confirmed(&changed, "start"));
+}
+
+#[test]
+fn project_review_is_inert_and_escapes_control_characters() {
+    let menu = project_review().snapshot();
+    assert!(menu.selected_index.is_none());
+    assert!(menu.rows.iter().all(|row| !row.is_selectable));
+    let titles = menu
+        .rows
+        .iter()
+        .map(|row| row.title.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(titles.contains("/tmp/project"));
+    assert!(titles.contains("stdio: node"));
+    assert!(titles.contains("Type start"));
+    assert!(!titles.contains(['\n', '\x1b', '\u{202e}']));
+}
+
+#[test]
+fn project_review_includes_project_sources_even_when_merged_with_global() {
+    let source = |scope, root: &str| TuiMcpFileSource {
+        provider: "Agent".to_owned(),
+        root_path: root.into(),
+        scope,
+    };
+    let mixed = server(
+        TuiMcpServerId::FileBased(2),
+        "Server",
+        TuiMcpServerSource::FileBased {
+            sources: vec![
+                source(TuiMcpFileScope::Global, "/global"),
+                source(TuiMcpFileScope::Project, "/project\nname"),
+            ],
+        },
+        TuiMcpServerStatus::Offline,
+        false,
+    );
+    let roots = super::project_roots(&mixed);
+    assert_eq!(roots.len(), 1);
+    assert!(roots[0].contains(r"/project\nname"));
+}

@@ -4,16 +4,26 @@
 //! who are unable to run Warp and want to provide us, the dev team, with useful debugging
 //! information.
 #[cfg(not(windows))]
+use crate::ai::credential_redaction::CredentialRedactor;
+#[cfg(not(windows))]
 use command::blocking::Command;
 use warp_core::channel::ChannelState;
 use warpui::windowing;
 
 pub(crate) fn run() -> anyhow::Result<()> {
-    println!("Warp version: {:?}", ChannelState::app_version());
+    println!(
+        "{} version: {:?}",
+        if ChannelState::channel() == warp_core::channel::Channel::Oss {
+            "OwnTerm"
+        } else {
+            "Warp"
+        },
+        ChannelState::app_version()
+    );
 
     #[cfg(not(windows))]
     {
-        let uname = collect_output_or_suggest_install("uname -a");
+        let uname = collect_output_or_suggest_install("uname", &["-a"]);
         println!("uname(1) output: {}", uname.trim_end());
     }
 
@@ -93,19 +103,19 @@ pub(crate) fn run() -> anyhow::Result<()> {
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        let lspci_info = collect_output_or_suggest_install("lspci");
+        let lspci_info = collect_output_or_suggest_install("lspci", &[]);
         println!("##################################################");
         println!("# lspci(8) output");
         println!("##################################################");
         println!("{lspci_info}");
 
-        let vulkan_info = collect_output_or_suggest_install("vulkaninfo --summary");
+        let vulkan_info = collect_output_or_suggest_install("vulkaninfo", &["--summary"]);
         println!("##################################################");
         println!("# vulkaninfo(1) output");
         println!("##################################################");
         println!("{vulkan_info}");
 
-        let egl_info = collect_output_or_suggest_install("eglinfo");
+        let egl_info = collect_output_or_suggest_install("eglinfo", &[]);
         println!("##################################################");
         println!("# eglinfo(1) output");
         println!("##################################################");
@@ -116,13 +126,29 @@ pub(crate) fn run() -> anyhow::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn collect_output_or_suggest_install(full_command: &str) -> String {
-    let redirected_command = format!("{full_command} 2>&1");
-    let output = Command::new("sh")
-        .args(["-c", &redirected_command])
-        .output();
-    match output {
-        Ok(output) => String::from_utf8(output.stdout).unwrap_or_default(),
-        Err(err) => err.to_string(),
+fn collect_output_or_suggest_install(program: &str, args: &[&str]) -> String {
+    let mut command = Command::new(program);
+    command.args(args).env_clear();
+    // Display discovery needs the session sockets, but never the user's provider credentials.
+    for name in [
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "DISPLAY",
+        "XAUTHORITY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
     }
+    let report = match command.output() {
+        Ok(mut output) => {
+            output.stdout.append(&mut output.stderr);
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        Err(err) => format!("{program}: {err}"),
+    };
+    CredentialRedactor::default().sanitize(&report)
 }

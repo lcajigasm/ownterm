@@ -28,7 +28,8 @@ use crate::util::bindings;
 
 const PAGE_TITLE: &str = "Knowledge";
 
-const RULES_DOCS_URL: &str = "https://docs.warp.dev/agents/capabilities/rules";
+const RULES_DOCS_URL: &str =
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#project-instructions";
 
 pub struct KnowledgePageView {
     page: PageType<Self>,

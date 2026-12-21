@@ -64,7 +64,9 @@ fn valid_key(key: &str) -> bool {
 
 fn reserved_key(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
-    key.starts_with("WARP_") || key.starts_with("OZ_")
+    key.starts_with("WARP_")
+        || key.starts_with("OZ_")
+        || warp_core::child_environment::is_client_credential(OsStr::new(&key))
 }
 
 fn read_heredoc(lines: &mut Lines<'_>, delimiter: &str) -> Option<String> {

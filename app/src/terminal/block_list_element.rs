@@ -47,7 +47,7 @@ use super::model::ansi::CursorShape;
 use super::model::block::BlockId;
 use super::model::blocks::{RichContentItem, SelectionRange};
 use super::model::grid::grid_handler::Link;
-use super::model::image_map::StoredImageMetadata;
+use super::model::image_store::TerminalImageStore;
 use super::model::mouse::{MouseAction, MouseButton, MouseState};
 use super::model::session::SessionId;
 use super::model::terminal_model::{SelectedBlocks, WithinBlock, WithinModel};
@@ -1291,9 +1291,10 @@ impl BlockListElement {
     }
 
     fn typed_characters(&mut self, chars: &str, ctx: &mut EventContext) -> bool {
-        if self.is_terminal_focused && !chars.is_empty() {
-            ctx.dispatch_typed_action(TerminalAction::TypedCharacters(chars.to_string()));
+        if !self.is_terminal_focused || chars.is_empty() {
+            return false;
         }
+        ctx.dispatch_typed_action(TerminalAction::TypedCharacters(chars.to_string()));
         true
     }
 
@@ -1303,19 +1304,21 @@ impl BlockListElement {
         selected_range: &Range<usize>,
         ctx: &mut EventContext,
     ) -> bool {
-        if self.is_terminal_focused {
-            ctx.dispatch_typed_action(TerminalAction::SetMarkedText {
-                marked_text: UserInput::new(marked_text),
-                selected_range: selected_range.clone(),
-            });
+        if !self.is_terminal_focused {
+            return false;
         }
+        ctx.dispatch_typed_action(TerminalAction::SetMarkedText {
+            marked_text: UserInput::new(marked_text),
+            selected_range: selected_range.clone(),
+        });
         true
     }
 
     fn clear_marked_text(&mut self, ctx: &mut EventContext) -> bool {
-        if self.is_terminal_focused {
-            ctx.dispatch_typed_action(TerminalAction::ClearMarkedText);
+        if !self.is_terminal_focused {
+            return false;
         }
+        ctx.dispatch_typed_action(TerminalAction::ClearMarkedText);
         true
     }
 
@@ -2508,7 +2511,7 @@ impl BlockListElement {
         draw_border_between_blocks: bool,
         ai_render_context: &BlocklistAIRenderContext,
         cursor_hint_text: Option<&mut Box<dyn Element>>,
-        image_metadata: &HashMap<u32, StoredImageMetadata>,
+        image_metadata: &TerminalImageStore,
         transcript_scope: &TranscriptScope,
         ctx: &mut PaintContext,
         app: &AppContext,
@@ -4613,33 +4616,29 @@ impl Element for BlockListElement {
                     return false;
                 }
 
-                // We need to handle ctrl-d as a one-off here as it has special behavior.
-                // It should really be a binding, but we don't want this behavior
-                // to leak into the rest of the terminal - and we don't have an
-                // intermediate view yet.
-                if keystroke.normalized() == "ctrl-d" {
-                    return self.ctrl_d(ctx);
-                }
-
-                let in_long_running_command =
-                    self.model.lock().block_list().active_block().is_executing();
-                if !*is_composing
-                    || (handle_keystroke_despite_composing(keystroke) && in_long_running_command)
-                {
-                    if let Some(escape_sequence) = (KeystrokeWithDetails {
+                let escape_sequence = {
+                    let model = self.model.lock();
+                    if *is_composing
+                        && !(handle_keystroke_despite_composing(keystroke)
+                            && model.block_list().active_block().is_executing())
+                    {
+                        return false;
+                    }
+                    KeystrokeWithDetails {
                         keystroke,
                         key_without_modifiers: details.key_without_modifiers.as_deref(),
                         chars: Some(chars.as_str()),
-                    })
-                    .to_escape_sequence(self.model.lock().deref())
-                    {
-                        ctx.dispatch_typed_action(TerminalAction::ControlSequence(escape_sequence));
-                        return true;
                     }
-                    return self.key_down(chars.as_str(), ctx);
-                } else {
-                    return false;
+                    .to_escape_sequence(model.deref())
+                };
+                if keystroke.normalized() == "ctrl-d" {
+                    return self.ctrl_d(ctx);
                 }
+                if let Some(escape_sequence) = escape_sequence {
+                    ctx.dispatch_typed_action(TerminalAction::ControlSequence(escape_sequence));
+                    return true;
+                }
+                self.key_down(chars.as_str(), ctx)
             }
             Event::ScrollWheel {
                 position,
@@ -4706,11 +4705,12 @@ impl Element for BlockListElement {
             Event::ModifierKeyChanged { key_code, state } => {
                 if self.is_terminal_focused {
                     let is_press = matches!(state, KeyState::Pressed);
-                    if let Some(escape_sequence) = maybe_kitty_keyboard_escape_sequence(
+                    let escape_sequence = maybe_kitty_keyboard_escape_sequence(
                         self.model.lock().deref(),
                         key_code,
                         is_press,
-                    ) {
+                    );
+                    if let Some(escape_sequence) = escape_sequence {
                         ctx.dispatch_typed_action(TerminalAction::ControlSequence(escape_sequence));
                         return true;
                     }

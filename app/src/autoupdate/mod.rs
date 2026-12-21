@@ -135,7 +135,7 @@ impl AutoupdateState {
     /// Must be called explicitly once onboarding (if any) has completed. For returning users
     /// who bypass onboarding, this should be called during app startup.
     pub fn start_polling(&mut self, ctx: &mut ModelContext<Self>) {
-        if self.polling_started {
+        if self.polling_started || ChannelState::channel() == Channel::Oss {
             return;
         }
         if FeatureFlag::Autoupdate.is_enabled() && AppExecutionMode::as_ref(ctx).can_autoupdate() {
@@ -200,7 +200,7 @@ impl AutoupdateState {
     fn enqueue_request(&mut self, request_type: RequestType, ctx: &mut ModelContext<Self>) {
         // WASM cannot execute any update requests; skip enqueuing entirely so the
         // queue never grows with work that can never be consumed.
-        if cfg!(target_family = "wasm") {
+        if cfg!(target_family = "wasm") || ChannelState::channel() == Channel::Oss {
             return;
         }
         self.request_queue.push_back(request_type);

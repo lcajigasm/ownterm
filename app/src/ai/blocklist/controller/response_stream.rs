@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Local, TimeDelta};
 use futures::channel::oneshot;
 use uuid::Uuid;
+use warp_core::channel::{Channel, ChannelState};
 use warp_errors::report_error;
 #[cfg(not(target_family = "wasm"))]
 use warp_multi_agent_api as maa_api;
@@ -495,6 +496,12 @@ impl ResponseStream {
         error: &Arc<AIApiError>,
         ctx: &mut ModelContext<Self>,
     ) -> RecoveryOutcome {
+        // Direct inference owns its retry budget. Hosted resume would replay the prompt
+        // after a failed turn, including after partially streamed tool calls.
+        if ChannelState::channel() == Channel::Oss {
+            self.error_event_emitted = true;
+            return RecoveryOutcome::Surfaced;
+        }
         let is_online = NetworkStatus::as_ref(ctx).is_online();
         let action = recovery_action(
             self.has_received_client_actions,

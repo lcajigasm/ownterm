@@ -300,8 +300,10 @@ fn authenticated_child_export_flushes_checkout_returns() {
     let mut configured = config();
     configured.endpoint = collector.url();
     let handoff = configured.write(&args.requests_file).unwrap();
-    let (initialization, parent_context) =
-        crate::tracing::init_child_process(&args.requests_file).unwrap();
+    let (initialization, parent_context) = crate::tracing::native::init_child_process(
+        ChildProcessTracingConfig::consume(&args.requests_file).unwrap(),
+    )
+    .unwrap();
     let _parent = parent_context.attach();
     assert!(!handoff.exists());
     fs::write(

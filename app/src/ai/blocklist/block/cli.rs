@@ -10,6 +10,7 @@ use parking_lot::{FairMutex, RwLock};
 use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
 use settings::Setting as _;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_core::semantic_selection::SemanticSelection;
 use warp_core::ui::appearance::Appearance;
@@ -1235,7 +1236,8 @@ impl View for CLISubagentView {
                     app,
                 ));
 
-                if !self.model.is_restored()
+                if ChannelState::channel() != Channel::Oss
+                    && !self.model.is_restored()
                     && !error.is_invalid_api_key()
                     && !error.is_chatgpt_subscription_error()
                 {
@@ -1577,7 +1579,7 @@ impl TypedActionView for CLISubagentView {
                     .write(ClipboardContent::plain_text(debug_id.clone()));
             }
             CLISubagentAction::OpenFeedbackDocs => {
-                ctx.open_url("https://docs.warp.dev/support-and-billing/sending-us-feedback");
+                ctx.open_url("https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services");
             }
         }
     }

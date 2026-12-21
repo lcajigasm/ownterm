@@ -31,6 +31,7 @@ pub(crate) mod conversation_navigation;
 pub(crate) mod conversation_rename;
 pub(crate) mod conversation_status_ui;
 pub(crate) mod conversation_utils;
+pub(crate) mod credential_redaction;
 pub mod credit_availability;
 pub(crate) mod custom_endpoints;
 pub(crate) mod custom_model_router_editor;

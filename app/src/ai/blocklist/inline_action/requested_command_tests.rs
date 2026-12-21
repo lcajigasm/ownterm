@@ -1,6 +1,9 @@
 //! Unit tests for format_command_text in requested_command.rs
 
-use super::{format_command_text, mcp_blocked_title_text, mcp_viewing_detail_title_text};
+use super::{
+    escaped_command_review, format_command_text, mcp_blocked_title_text,
+    mcp_viewing_detail_title_text,
+};
 
 #[test]
 fn single_line_without_newline_is_unchanged_ascii() {
@@ -117,4 +120,16 @@ fn mcp_viewing_detail_title_falls_back_to_generic_message_when_tool_name_empty()
         mcp_viewing_detail_title_text("", Some("github")),
         "Viewing MCP tool call detail"
     );
+}
+
+#[test]
+fn escaped_command_review_reveals_hidden_controls_and_preserves_quotes() {
+    assert_eq!(
+        escaped_command_review(r#"echo "hello" 'there' /tmp/a\ b"#),
+        None
+    );
+    let literal = escaped_command_review("echo ok\nnext\r\x1b[2K\u{202e}").unwrap();
+    assert!(literal.contains(r"echo ok\nnext\r\u{1b}[2K\u{202e}"));
+    assert!(!literal.chars().any(char::is_control));
+    assert!(escaped_command_review("command ").is_some());
 }

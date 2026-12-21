@@ -993,7 +993,7 @@ impl AIAssistantPanelView {
             user_workspaces.team_for_view_handle(&self.view_handle, app),
         );
 
-        if !is_custom_llm_enabled {
+        if crate::workspace::has_warp_services() && !is_custom_llm_enabled {
             column.add_child(
                 Container::new(render_request_limit_info(
                     &self.requests_model,

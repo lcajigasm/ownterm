@@ -953,6 +953,43 @@ impl Registry {
         self.commands.values().find(|command| command.name == name)
     }
 
+    pub fn unavailable_prompt_command<'a>(&self, prompt: &'a str) -> Option<&'a str> {
+        use crate::channel::{Channel, ChannelState};
+
+        if ChannelState::channel() != Channel::Oss {
+            return None;
+        }
+        let name = prompt
+            .split_whitespace()
+            .find(|token| *token != QUEUE.name)?;
+        self.unavailable_on_current_channel(name).then_some(name)
+    }
+
+    pub fn unavailable_on_current_channel(&self, name: &str) -> bool {
+        if !name.starts_with('/') {
+            return false;
+        }
+        if let Some(command) = self.get_command_with_name(name) {
+            return !command.available_on_current_channel();
+        }
+        // Disabled flags remove these names from the registry before channel filtering.
+        [
+            &REMOTE_CONTROL,
+            &CHANGELOG,
+            &*CREATE_ENVIRONMENT,
+            &*FORK,
+            &*FORK_AND_COMPACT,
+            &FORK_FROM,
+            &*CLOUD_AGENT,
+            &*MOVE_TO_CLOUD,
+            &*CONTINUE_LOCALLY,
+            &*HOST,
+            &*ENVIRONMENT,
+        ]
+        .into_iter()
+        .any(|command| command.name == name && !command.available_on_current_channel())
+    }
+
     #[cfg(test)]
     pub fn get_command_id_with_name(&self, name: &str) -> Option<&SlashCommandId> {
         self.commands

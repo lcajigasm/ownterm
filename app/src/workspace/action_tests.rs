@@ -80,3 +80,84 @@ fn pane_name_actions_save_workspace_state() {
     // `rename_pane` which mutates `pane_configuration`.
     assert!(WorkspaceAction::RenameActivePane.should_save_app_state_on_action());
 }
+
+#[test]
+fn ownterm_oss_workspace_action_policy_preserves_local_tools() {
+    use super::{
+        CommandSearchOptions, PaletteMode, PaletteSource, SettingsSection, SettingsTabAction,
+    };
+    use crate::search::QueryFilter;
+
+    for action in [
+        #[cfg(debug_assertions)]
+        WorkspaceAction::OpenOpenWarpLaunchModal,
+        #[cfg(debug_assertions)]
+        WorkspaceAction::ResetOpenWarpLaunchModalState,
+        WorkspaceAction::Crash,
+        WorkspaceAction::Panic,
+        WorkspaceAction::ToggleAIAssistant,
+        WorkspaceAction::ClickedAIAssistantIcon,
+        WorkspaceAction::ShowAIAssistantWarmWelcome,
+        WorkspaceAction::ClickedAIAssistantWarmWelcome,
+        WorkspaceAction::AddAmbientAgentTab,
+        WorkspaceAction::ShowUpgrade,
+        WorkspaceAction::AttemptLoginGatedAIUpgrade,
+        WorkspaceAction::OpenPromptSuggestionsUnavailableModal,
+        WorkspaceAction::ImportToTeamDrive,
+        WorkspaceAction::CreatePersonalNotebook,
+        WorkspaceAction::OpenShareSessionModal(0),
+        WorkspaceAction::CheckForUpdate,
+        WorkspaceAction::CopyAccessTokenToClipboard,
+        WorkspaceAction::ShowTeamSwitcherMenu,
+        WorkspaceAction::TogglePalette {
+            mode: PaletteMode::WarpDrive,
+            source: PaletteSource::Keybinding,
+        },
+        WorkspaceAction::ShowSettingsPageWithSearch {
+            section: Some(SettingsSection::BillingAndUsage),
+            search_query: String::new(),
+        },
+        WorkspaceAction::DispatchToSettingsTab(SettingsTabAction::SelectAndRefresh(
+            SettingsSection::Account,
+        )),
+        WorkspaceAction::ShowCommandSearch(CommandSearchOptions {
+            filter: Some(QueryFilter::EnvironmentVariables),
+            ..Default::default()
+        }),
+        #[cfg(target_os = "macos")]
+        WorkspaceAction::InstallOz,
+    ] {
+        assert!(action.requires_warp_services(), "{action:?}");
+    }
+    for action in [
+        WorkspaceAction::DumpDebugInfo,
+        WorkspaceAction::DumpHeapProfile,
+        WorkspaceAction::OpenViewTreeDebugWindow,
+        WorkspaceAction::ToggleShowMemoryStats,
+        #[cfg(target_os = "macos")]
+        WorkspaceAction::SampleProcess,
+        WorkspaceAction::AddAgentTab,
+        WorkspaceAction::AddDockerSandboxTab,
+        WorkspaceAction::OpenMCPServerCollection,
+        WorkspaceAction::ShowSettingsPage(SettingsSection::WarpAgent),
+        WorkspaceAction::ShowSettingsPage(SettingsSection::Privacy),
+        WorkspaceAction::SendFeedback,
+        WorkspaceAction::FixSettingsWithOz {
+            error_description: "invalid TOML".into(),
+        },
+        WorkspaceAction::ViewUserDocs,
+        WorkspaceAction::ViewPrivacyPolicy,
+        WorkspaceAction::ViewLatestChangelog,
+        WorkspaceAction::ToggleConversationListView,
+        WorkspaceAction::TogglePalette {
+            mode: PaletteMode::Files,
+            source: PaletteSource::Keybinding,
+        },
+        WorkspaceAction::ShowCommandSearch(CommandSearchOptions {
+            filter: Some(QueryFilter::Workflows),
+            ..Default::default()
+        }),
+    ] {
+        assert!(!action.requires_warp_services(), "{action:?}");
+    }
+}

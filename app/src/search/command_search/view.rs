@@ -107,6 +107,16 @@ pub enum CommandSearchAction {
     AttemptLoginGatedUpgrade,
 }
 
+impl CommandSearchAction {
+    fn requires_warp_services(&self) -> bool {
+        match self {
+            Self::Close | Self::Resize => false,
+            Self::ResultClicked { result_action, .. } => result_action.requires_warp_services(),
+            Self::OpenUpgradeLink(_) | Self::AttemptLoginGatedUpgrade => true,
+        }
+    }
+}
+
 struct CommandSearchViewState {
     list_state: UniformListState,
     scroll_state: ScrollStateHandle,
@@ -257,7 +267,9 @@ impl CommandSearchView {
                 HashSet::from([QueryFilter::Workflows]),
             );
 
-            if WarpDriveSettings::is_warp_drive_enabled(ctx) {
+            if ChannelState::channel() != Channel::Oss
+                && WarpDriveSettings::is_warp_drive_enabled(ctx)
+            {
                 let mut workflows_filters = HashSet::from([QueryFilter::Workflows]);
                 if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
                     workflows_filters.insert(QueryFilter::AgentModeWorkflows);
@@ -476,6 +488,9 @@ impl CommandSearchView {
         result_action: CommandSearchItemAction,
         ctx: &mut ViewContext<Self>,
     ) {
+        if ChannelState::channel() == Channel::Oss && result_action.requires_warp_services() {
+            return;
+        }
         {
             use CommandSearchItemAction::*;
             let was_immediately_executed = match &result_action {
@@ -941,6 +956,9 @@ impl TypedActionView for CommandSearchView {
     fn handle_action(&mut self, action: &CommandSearchAction, ctx: &mut ViewContext<Self>) {
         use CommandSearchAction::*;
 
+        if ChannelState::channel() == Channel::Oss && action.requires_warp_services() {
+            return;
+        }
         match action {
             Close => self.blur(ctx),
             ResultClicked {

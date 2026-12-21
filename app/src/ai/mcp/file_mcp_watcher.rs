@@ -15,6 +15,7 @@ use repo_metadata::repositories::{
 use repo_metadata::repository::{Repository, RepositorySubscriber, SubscriberId};
 use repo_metadata::watcher::{DirectoryWatcher, RepositoryUpdate};
 use strum::IntoEnumIterator;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::safe_warn;
 use warpui::{Entity, ModelContext, ModelHandle, SingletonEntity};
 use watcher::HomeDirectoryWatcherEvent;
@@ -676,7 +677,14 @@ impl FileMCPWatcher {
                 }
 
                 let (config_path, provider) = callback_key;
-                emit_parse_outcome(outcome, config_path.clone(), root_path, provider, ctx);
+                emit_parse_outcome(
+                    ChannelState::channel(),
+                    outcome,
+                    config_path.clone(),
+                    root_path,
+                    provider,
+                    ctx,
+                );
                 me.settle_pending_source(&config_path, provider, ctx);
             },
         );
@@ -747,42 +755,54 @@ fn providers_in_scope(
     root_path: PathBuf,
     watched_dir: PathBuf,
 ) -> impl Iterator<Item = (MCPProvider, PathBuf)> {
-    MCPProvider::iter().flat_map(move |provider| {
-        let mut results = HashSet::new();
-        for path in [
-            root_path.join(provider.home_config_path()),
-            root_path.join(provider.project_config_path()),
-        ] {
-            if path.starts_with(&watched_dir) {
-                results.insert((provider, path));
-            }
+    // Each (root, provider) owns one snapshot. Parsing both Claude filenames races a
+    // successful project parse against removal of the absent home-only file.
+    let project = root_path == watched_dir;
+    let managed_home = project && home_dir().as_ref() == Some(&root_path);
+    MCPProvider::iter().filter_map(move |provider| {
+        if managed_home {
+            // A dotfiles repository must not register project configs as global servers.
+            return None;
         }
-        results.into_iter()
+        let relative = if project {
+            provider.project_config_path()
+        } else {
+            provider.home_config_path()
+        };
+        let path = root_path.join(relative);
+        path.starts_with(&watched_dir).then_some((provider, path))
     })
 }
 
 /// Substitutes environment variables in the format ${VAR_NAME} in the given JSON string.
 /// Returns an error if any environment variable is not found, as the server cannot be started.
 fn substitute_env_vars(json_content: &str) -> Result<String, anyhow::Error> {
-    let mut result = json_content.to_string();
+    substitute_env_vars_with(json_content, |name| std::env::var(name).ok())
+}
 
+fn substitute_env_vars_with(
+    json_content: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<String> {
+    let mut result = String::with_capacity(json_content.len());
+    let mut cursor = 0;
     for capture in ENV_VAR_REGEX.captures_iter(json_content) {
-        if let Some(var_match) = capture.get(1) {
-            let var_name = var_match.as_str();
-            match std::env::var(var_name) {
-                Ok(value) if !value.is_empty() => {
-                    let placeholder = format!("${{{}}}", var_name);
-                    result = result.replace(&placeholder, &value);
-                }
-                _ => {
-                    return Err(anyhow::anyhow!(
-                        "Missing or empty environment variable: {var_name}"
-                    ));
-                }
-            }
-        }
+        let placeholder = capture.get(0).expect("complete match");
+        let name = &capture[1];
+        anyhow::ensure!(
+            name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "Invalid MCP environment variable name"
+        );
+        let value = lookup(name)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Missing or empty environment variable: {name}"))?;
+        // A variable is text inside a JSON string, never a new field or another substitution.
+        let encoded = serde_json::to_string(&value)?;
+        result.push_str(&json_content[cursor..placeholder.start()]);
+        result.push_str(&encoded[1..encoded.len() - 1]);
+        cursor = placeholder.end();
     }
-
+    result.push_str(&json_content[cursor..]);
     Ok(result)
 }
 
@@ -808,6 +828,7 @@ enum FileMCPConfigParseOutcome {
 }
 
 fn emit_parse_outcome(
+    channel: Channel,
     outcome: FileMCPConfigParseOutcome,
     config_path: PathBuf,
     root_path: PathBuf,
@@ -827,7 +848,14 @@ fn emit_parse_outcome(
             servers,
         }),
         FileMCPConfigParseOutcome::Error(diagnostic) => {
-            let _ = root_path;
+            // A broken replacement cannot authorize continued use of the previous definition.
+            if channel == Channel::Oss {
+                ctx.emit(FileMCPWatcherEvent::ConfigRemoved {
+                    config_path,
+                    root_path,
+                    provider,
+                });
+            }
             ctx.emit(FileMCPWatcherEvent::ConfigError { diagnostic })
         }
     }
@@ -835,8 +863,7 @@ fn emit_parse_outcome(
 
 /// Asynchronously reads and parses an MCP config file.
 ///
-/// Missing files, valid snapshots, and invalid snapshots are distinct so
-/// consumers can preserve the last-known-good servers on transient errors.
+/// Invalid snapshots include diagnostics even when the previous servers have been revoked.
 async fn parse_mcp_config_file(
     file_path: &Path,
     provider: MCPProvider,
@@ -868,28 +895,31 @@ async fn parse_mcp_config_file(
     let json = match provider {
         MCPProvider::Codex => match normalize_codex_toml_to_json(&file_contents) {
             Ok(json) => json,
-            Err(err) => {
-                safe_warn!(
-                    safe: (
-                        "Failed to normalize Codex TOML: {:#}",
-                        err
-                    ),
-                    full: (
-                        "Failed to normalize Codex TOML {}: {:#}",
-                        file_path.display(),
-                        err
-                    )
-                );
+            Err(_) => {
+                // TOML diagnostics can include the source line, including literal credentials.
                 return FileMCPConfigParseOutcome::Error(FileMCPConfigDiagnostic {
                     config_path: file_path.to_path_buf(),
                     provider,
                     kind: FileMCPConfigDiagnosticKind::Parse,
-                    message: format!("Failed to parse MCP config: {err:#}"),
+                    message:
+                        "Invalid Codex MCP configuration. Check TOML syntax and server fields."
+                            .into(),
                 });
             }
         },
         MCPProvider::Claude | MCPProvider::Warp | MCPProvider::Agents => file_contents,
     };
+
+    if ENV_VAR_REGEX.is_match(&json)
+        && let Err(err) = serde_json::from_str::<serde_json::Value>(&json)
+    {
+        return FileMCPConfigParseOutcome::Error(FileMCPConfigDiagnostic {
+            config_path: file_path.to_path_buf(),
+            provider,
+            kind: FileMCPConfigDiagnosticKind::Parse,
+            message: format!("Invalid MCP JSON before environment expansion: {err}"),
+        });
+    }
 
     let resolved_contents = match substitute_env_vars(&json) {
         Ok(resolved) => resolved,
@@ -916,25 +946,16 @@ async fn parse_mcp_config_file(
 
     match ParsedTemplatableMCPServerResult::from_config_file_json(&resolved_contents) {
         Ok(parsed_servers) => FileMCPConfigParseOutcome::Parsed(parsed_servers),
-        Err(err) => {
-            safe_warn!(
-                safe: (
-                    "Failed to parse MCP servers: {:#}",
-                    err
-                ),
-                full: (
-                    "Failed to parse MCP servers from {}: {:#}",
-                    file_path.display(),
-                    err
-                )
-            );
-            FileMCPConfigParseOutcome::Error(FileMCPConfigDiagnostic {
-                config_path: file_path.to_path_buf(),
-                provider,
-                kind: FileMCPConfigDiagnosticKind::Parse,
-                message: format!("Failed to parse MCP servers: {err:#}"),
-            })
-        }
+        Err(err) => FileMCPConfigParseOutcome::Error(FileMCPConfigDiagnostic {
+            config_path: file_path.to_path_buf(),
+            provider,
+            kind: FileMCPConfigDiagnosticKind::Parse,
+            message: format!(
+                "Invalid MCP configuration at line {}, column {}",
+                err.line(),
+                err.column()
+            ),
+        }),
     }
 }
 
@@ -953,7 +974,7 @@ pub enum FileMCPWatcherEvent {
         root_path: PathBuf,
         provider: MCPProvider,
     },
-    /// A config could not be read or parsed. Consumers should preserve the last-known-good state.
+    /// A config could not be read or parsed. In OSS, removal precedes this diagnostic.
     ConfigError { diagnostic: FileMCPConfigDiagnostic },
     /// Every source owed by the scan has been parsed or removed. Emitted after the events
     /// carrying those sources' results.

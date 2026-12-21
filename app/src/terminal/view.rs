@@ -438,7 +438,7 @@ use crate::terminal::local_tty::shell::ShellStarter;
 #[cfg(feature = "local_tty")]
 #[cfg(all(windows, feature = "local_tty"))]
 use crate::terminal::local_tty::windows::get_user_and_system_env_variable;
-use crate::terminal::model::ansi::{ClearMode, Handler};
+use crate::terminal::model::ansi::{ClearMode, Handler, terminal_link_is_allowed};
 use crate::terminal::model::block::{
     AgentInteractionMetadata, Block, BlockId, BlockMetadata, LONG_RUNNING_BOTTOM_PADDING_LINES,
 };
@@ -451,6 +451,7 @@ use crate::terminal::model::escape_sequences::{
     self, C1, EscCodes, ToEscapeSequence, alt_screen_scroll_to_pty_bytes,
 };
 use crate::terminal::model::grid::grid_handler::{FragmentBoundary, TermMode};
+use crate::terminal::model::image_store::TerminalImageNamespace;
 use crate::terminal::model::index::{Point, Side};
 use crate::terminal::model::mouse::MouseState;
 use crate::terminal::model::selection::{SelectAction, SelectionDirection};
@@ -643,9 +644,6 @@ const BOOKMARK_MIN_GAP: f32 = 4.;
 /// Height of a bookmark indicator
 const BOOKMARK_INDICATOR_HEIGHT: f32 = 4.;
 
-const BRACKETED_PASTE_PREFIX: &str = "\x1b[200~";
-const BRACKETED_PASTE_SUFFIX: &str = "\x1b[201~";
-
 /// Duration before we consider a session to have failed bootstrapping.
 const BOOTSTRAP_FAILED_DURATION: Duration = Duration::from_secs(7);
 /// Duration before we consider a session invoked from an env vars object to
@@ -664,15 +662,15 @@ const SLOW_BOOTSTRAP_BANNER_AUTO_DISMISS_DURATION: Duration = Duration::from_sec
 /// Covers the terminal manager's 10-second PTY stop and 60-second replacement bootstrap deadlines.
 const SHELL_REPLACEMENT_TIMEOUT: Duration = Duration::from_secs(75);
 const KNOWN_ISSUES_URL: &str =
-    "https://docs.warp.dev/support-and-community/troubleshooting-and-support/known-issues";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#troubleshooting";
 
 /// Link to supported custom prompts.
 const PROMPT_COMPATIBILITY_URL: &str =
-    "https://docs.warp.dev/terminal/appearance/prompt#custom-prompt-compatibility-table";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#appearance-and-notifications";
 
 /// Link to troubleshooting steps for ControlMaster errors.
 const CONTROLMASTER_ISSUES_URL: &str =
-    "https://docs.warp.dev/terminal/warpify/ssh-legacy#troubleshooting";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#shells-and-ssh";
 
 /// Link to instructions on how to update p10k.
 const P10K_UPDATE_INSTRUCTIONS_URL: &str =
@@ -688,9 +686,9 @@ const MIN_DELTA_FOR_TEXT_SELECTION: f32 = 0.5;
 /// Notifications-specific info
 /// TODO (suraj): add documentation for notifications in docs
 const NOTIFICATIONS_LEARN_MORE_URL: &str =
-    "https://docs.warp.dev/terminal/more-features/notifications";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#appearance-and-notifications";
 pub const NOTIFICATIONS_TROUBLESHOOT_URL: &str =
-    "https://docs.warp.dev/terminal/more-features/notifications#troubleshooting-notifications";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#appearance-and-notifications";
 
 const DEBOUNCE_PERIOD: Duration = Duration::from_millis(40);
 
@@ -1781,6 +1779,8 @@ pub enum Event {
     WriteBytesToPty {
         bytes: Cow<'static, [u8]>,
     },
+    #[cfg(not(target_family = "wasm"))]
+    InterruptAgent(Box<ShellCommandExecutorEvent>),
     WriteAgentInputToPty {
         bytes: Cow<'static, [u8]>,
         mode: AIAgentPtyWriteMode,
@@ -2445,6 +2445,7 @@ pub struct TerminalViewStateChange {
 }
 #[derive(Clone, Copy)]
 struct CtrlCActiveBlockState {
+    owned_tool_conversation: Option<AIConversationId>,
     is_long_running: bool,
     is_agent_in_control_of_command: bool,
     conversation_id_to_stop: Option<AIConversationId>,
@@ -2519,6 +2520,7 @@ struct LocalSessionCanonicalPwdCache {
 
 pub struct TerminalView {
     pub model: Arc<FairMutex<TerminalModel>>,
+    image_namespace: TerminalImageNamespace,
     view_handle: WeakViewHandle<Self>,
 
     /// The session's size data. This is wrapped in a [`Tracked`] to
@@ -4189,7 +4191,13 @@ impl TerminalView {
             me.handle_reporting_settings_event(evt, ctx);
         });
 
-        let initial_title = model.lock().shell_launch_state().display_name().to_string();
+        let (initial_title, image_namespace) = {
+            let terminal = model.lock();
+            (
+                terminal.shell_launch_state().display_name().to_string(),
+                terminal.image_id_to_metadata.namespace.clone(),
+            )
+        };
 
         let pane_configuration = ctx.add_model(|_| PaneConfiguration::new(initial_title));
 
@@ -4255,8 +4263,12 @@ impl TerminalView {
 
         ctx.subscribe_to_model(&AssetCache::handle(ctx), |me, _, event, _| match event {
             AssetCacheEvent::ImagesEvicted { image_ids } => {
+                let local_ids = me.image_namespace.local_ids(image_ids);
+                if local_ids.is_empty() {
+                    return;
+                }
                 let mut terminal_model = me.model.lock();
-                for &image_id in image_ids {
+                for image_id in local_ids {
                     terminal_model.remove_image_id_to_metadata_entry(image_id);
                 }
             }
@@ -4377,6 +4389,7 @@ impl TerminalView {
         let window_id = ctx.window_id();
         let mut terminal_view = Self {
             model,
+            image_namespace,
             input,
             inline_menu_positioner,
             view_handle: ctx.handle(),
@@ -5654,6 +5667,11 @@ impl TerminalView {
                 let action = QueuedQueryModel::as_ref(ctx).peek_autofire(conversation_id);
                 match action {
                     Some(AutofireAction::Submit { query_id, text }) => {
+                        if self.input.update(ctx, |input, ctx| {
+                            input.reject_unavailable_prompt(&text, ctx)
+                        }) {
+                            return;
+                        }
                         if QueuedQueryModel::as_ref(ctx)
                             .queue(conversation_id)
                             .iter()
@@ -5833,9 +5851,16 @@ impl TerminalView {
             .map(|row| (row.id(), row.text().to_owned()))
             .collect();
         for (query_id, text) in rows {
-            self.input.update(ctx, |input, ctx| {
+            let fired = self.input.update(ctx, |input, ctx| {
+                if input.reject_unavailable_prompt(&text, ctx) {
+                    return false;
+                }
                 input.submit_queued_prompt_for_active_pane(text, conversation_id, query_id, ctx);
+                true
             });
+            if !fired {
+                break;
+            }
             QueuedQueryModel::handle(ctx).update(ctx, |model, ctx| {
                 model.remove_fired_row(conversation_id, query_id, ctx);
             });
@@ -8016,21 +8041,13 @@ impl TerminalView {
                 // user's ctrl-c was directed to the AIBlock instead of the command's shell block.
                 self.ctrl_c(ctx);
             }
-            ShellCommandExecutorEvent::InterruptForInjectedFollowup {
-                conversation_id,
-                block_id,
-            } => {
-                let should_interrupt = {
-                    let model = self.model.lock();
-                    let block = model.block_list().active_block();
-                    block.id() == block_id
-                        && block.ai_conversation_id() == Some(*conversation_id)
-                        && block.is_executing()
-                        && !block
-                            .long_running_control_state()
-                            .is_some_and(|state| state.is_user_in_control())
-                };
+            ShellCommandExecutorEvent::InterruptForInjectedFollowup { .. } => {
+                let active_session = self.active_session.as_ref(ctx).session_id(ctx);
+                let should_interrupt = event.should_interrupt(&self.model.lock(), active_session);
                 if should_interrupt {
+                    #[cfg(not(target_family = "wasm"))]
+                    ctx.emit(Event::InterruptAgent(Box::new(event.clone())));
+                    #[cfg(target_family = "wasm")]
                     self.write_to_pty(vec![escape_sequences::C0::ETX], ctx);
                 }
             }
@@ -8710,6 +8727,32 @@ impl TerminalView {
         self.hovered_block_index
     }
 
+    #[cfg(feature = "integration_tests")]
+    pub fn context_menu_entries(&self, ctx: &AppContext) -> Vec<(String, bool)> {
+        let mut entries = Vec::new();
+        let mut add = |fields: MenuItemFields<TerminalAction>| {
+            entries.push((fields.label().to_owned(), !fields.is_disabled()));
+        };
+        for item in self.context_menu.as_ref(ctx).items() {
+            match item {
+                MenuItem::Item(fields) | MenuItem::Submenu { fields, .. } => add(fields),
+                MenuItem::ItemsRow { items } => items.into_iter().for_each(&mut add),
+                MenuItem::Header {
+                    fields,
+                    right_side_fields,
+                    ..
+                } => {
+                    add(fields);
+                    if let Some(fields) = right_side_fields {
+                        add(fields);
+                    }
+                }
+                MenuItem::Separator => {}
+            }
+        }
+        entries
+    }
+
     pub fn is_context_menu_open(&self) -> bool {
         self.context_menu_state.is_some()
     }
@@ -9197,7 +9240,14 @@ impl TerminalView {
                 || active_block.is_command_grid_active()
                 || active_block.is_active_and_long_running();
 
-            if active_block_matches && command_is_running {
+            // The OSS controller already scheduled a scoped interrupt for agent-owned tools.
+            // A second unscoped write could interrupt the next command in this PTY.
+            if ChannelState::channel() == Channel::Oss
+                && active_block.is_agent_requested_command()
+                && active_block.is_agent_driving_command()
+            {
+                false
+            } else if active_block_matches && command_is_running {
                 active_block.set_user_control_for_teardown();
                 true
             } else {
@@ -9232,6 +9282,9 @@ impl TerminalView {
         server_conversation_token: SessionSharingServerConversationToken,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
+        if ChannelState::channel() == Channel::Oss {
+            return false;
+        }
         let conversation_id = self.ai_controller.update(ctx, |controller, ctx| {
             controller.conversation_for_shared_session_cancel_action(server_conversation_token, ctx)
         });
@@ -9306,7 +9359,17 @@ impl TerminalView {
                         .then(|| active_block.ai_conversation_id())
                 })
                 .flatten();
+            let owned_tool_conversation = if ChannelState::channel() == Channel::Oss
+                && active_block.is_agent_requested_command()
+                && active_block.is_executing()
+                && active_block.is_agent_driving_command()
+            {
+                active_block.ai_conversation_id()
+            } else {
+                None
+            };
             let active_block_state = CtrlCActiveBlockState {
+                owned_tool_conversation,
                 is_long_running,
                 is_agent_in_control_of_command,
                 conversation_id_to_stop,
@@ -9440,7 +9503,9 @@ impl TerminalView {
         active_block_state: CtrlCActiveBlockState,
         ctx: &mut ViewContext<Self>,
     ) {
-        if active_block_state.is_agent_in_control_of_command {
+        if let Some(conversation_id) = active_block_state.owned_tool_conversation {
+            self.stop_local_agent_conversation(conversation_id, ctx);
+        } else if active_block_state.is_agent_in_control_of_command {
             self.cli_subagent_controller.update(ctx, |controller, ctx| {
                 controller.switch_control_to_user(
                     UserTakeOverReason::Stop {
@@ -12557,6 +12622,12 @@ impl TerminalView {
         });
     }
 
+    fn accepts_local_osc(&self, ctx: &AppContext) -> bool {
+        // The active shell may have changed since the PTY worker queued this event.
+        let model = self.model.lock();
+        self.block_origin_is_local(&model, model.block_list().active_block(), ctx)
+    }
+
     fn handle_terminal_event(&mut self, event: &ModelEvent, ctx: &mut ViewContext<Self>) {
         match event {
             ModelEvent::TerminalClear => {
@@ -12565,6 +12636,23 @@ impl TerminalView {
                 ctx.notify();
             }
             ModelEvent::Title(title) => {
+                // User titles and the shell fallback share this event with OSC 0/2.
+                {
+                    let model = self.model.lock();
+                    if let Some(custom) = model.custom_title() {
+                        if custom != *title {
+                            return;
+                        }
+                    } else if title != model.shell_launch_state().display_name()
+                        && !self.block_origin_is_local(
+                            &model,
+                            model.block_list().active_block(),
+                            ctx,
+                        )
+                    {
+                        return;
+                    }
+                }
                 self.terminal_title = title.to_owned();
                 if self.ignore_next_set_title_event {
                     self.ignore_next_set_title_event = false;
@@ -12573,6 +12661,9 @@ impl TerminalView {
                 }
             }
             ModelEvent::ClipboardStore(_, contents) => {
+                if !self.accepts_local_osc(ctx) {
+                    return;
+                }
                 let access = *TerminalSettings::as_ref(ctx).osc52_clipboard_access;
                 if access.allows_write() {
                     ctx.clipboard()
@@ -12585,16 +12676,18 @@ impl TerminalView {
                 }
             }
             ModelEvent::ClipboardLoad(_, format) => {
+                if !self.accepts_local_osc(ctx) {
+                    return;
+                }
                 let access = *TerminalSettings::as_ref(ctx).osc52_clipboard_access;
                 if access.allows_read() {
-                    self.write_to_pty(
-                        format(&TerminalView::read_from_clipboard(
-                            Some(self.shell_family(ctx)),
-                            ctx,
-                        ))
-                        .into_bytes(),
+                    let reply = format(&TerminalView::read_from_clipboard(
+                        Some(self.shell_family(ctx)),
                         ctx,
-                    );
+                    ));
+                    if !reply.is_empty() {
+                        self.write_to_pty(reply.into_bytes(), ctx);
+                    }
                 } else {
                     log::info!(
                         "OSC 52 clipboard read blocked by terminal.osc52_clipboard_access setting"
@@ -13691,7 +13784,7 @@ impl TerminalView {
             } => {
                 AssetCache::handle(ctx).update(ctx, |asset_cache, ctx| {
                     asset_cache.insert_raw_asset_bytes::<ImageType>(
-                        image_id.to_string(),
+                        self.image_namespace.asset_id(*image_id),
                         &image_data[..],
                         ctx,
                     );
@@ -17379,7 +17472,7 @@ impl TerminalView {
         } else {
             Some(self.shell_family(ctx))
         };
-        let mut copied = if middle_click {
+        let copied = if middle_click {
             TerminalView::middle_click_paste_content(shell_family, ctx)
         } else {
             let clipboard_content = ctx.clipboard().read();
@@ -17415,22 +17508,12 @@ impl TerminalView {
                 input.system_insert(&copied, ctx);
             });
         } else {
-            // We need to replace newlines (either \n or \r\n) with \r, as
-            // otherwise programs that don't support bracketed paste might
-            // misinterpret newlines as a ^J sequence.
-            // See: https://github.com/vercel/hyper/issues/1448#issuecomment-367890105
-            copied = LINEFEED_REGEX
-                .replace_all(copied.as_str(), "\r")
-                .to_string();
-
-            if needs_bracketed_paste {
-                // If bracketed paste is enabled in the current grid, then we should surround any
-                // paste operation with `\x1b[200~` and `\x1b[201~` so that the application knows
-                // the text came from paste, rather than from direct user input.
-                // See https://cirw.in/blog/bracketed-paste for more info on bracketed paste
-                copied = format!("{BRACKETED_PASTE_PREFIX}{copied}{BRACKETED_PASTE_SUFFIX}");
+            match escape_sequences::encode_pty_paste(&copied, needs_bracketed_paste) {
+                Ok(bytes) => {
+                    self.write_user_bytes_to_pty(bytes, ctx);
+                }
+                Err(message) => self.show_error_toast(message.to_owned(), ctx),
             }
-            self.write_user_bytes_to_pty(copied.into_bytes(), ctx);
         }
     }
 
@@ -17568,7 +17651,10 @@ impl TerminalView {
                     }
                     #[cfg(feature = "local_fs")]
                     GridHighlightedLink::File(file_link) => {
-                        let path = file_link.get_inner().absolute_path();
+                        let path = file_link
+                            .get_inner()
+                            .absolute_path()
+                            .filter(|_| self.grid_origin_is_local(&model, file_link, ctx));
                         let show_in_file_explorer_menu_item_label = if cfg!(target_os = "macos") {
                             "Show in Finder"
                         } else {
@@ -19439,6 +19525,56 @@ impl TerminalView {
         });
     }
 
+    fn grid_origin_is_local<T>(
+        &self,
+        model: &TerminalModel,
+        source: &WithinModel<T>,
+        ctx: &AppContext,
+    ) -> bool {
+        let block = match source {
+            WithinModel::AltScreen(_) => model.block_list().active_block(),
+            WithinModel::BlockList(position) => {
+                let Some(block) = model.block_list().block_at(position.block_index) else {
+                    return false;
+                };
+                block
+            }
+        };
+        self.block_origin_is_local(model, block, ctx)
+    }
+
+    fn block_origin_is_local(
+        &self,
+        model: &TerminalModel,
+        block: &Block,
+        ctx: &AppContext,
+    ) -> bool {
+        if model.shared_session_status().is_sharer_or_viewer()
+            || model.is_conversation_transcript_viewer()
+        {
+            return false;
+        }
+        if block.id() == model.active_block_id() && !model.allows_local_osc() {
+            return false;
+        }
+        let local = block
+            .session_id()
+            .and_then(|id| self.sessions.as_ref(ctx).get(id))
+            .map(|session| session.is_local() && !session.is_ssh_wrapper_session())
+            .or_else(|| block.restored_block_was_local())
+            .unwrap_or(false);
+        let command = block.command_to_string();
+        local
+            && !crate::terminal::ssh::util::may_emit_remote_output(&command)
+            && !self.is_block_considered_remote(block.session_id(), Some(&command), ctx)
+    }
+
+    fn open_grid_uri<T>(&self, uri: &str, link: &WithinModel<T>, ctx: &mut ViewContext<Self>) {
+        let local = !terminal_link_is_allowed(uri, false)
+            && self.grid_origin_is_local(&self.model.lock(), link, ctx);
+        self.open_hyperlink_uri(uri, local, ctx);
+    }
+
     fn maybe_open_link(&mut self, position: &WithinModel<Point>, ctx: &mut ViewContext<Self>) {
         let Some(link) = self.highlighted_link.as_ref() else {
             return;
@@ -19446,7 +19582,10 @@ impl TerminalView {
 
         match link {
             #[cfg(feature = "local_fs")]
-            GridHighlightedLink::File(link) if link.contains(position) => {
+            GridHighlightedLink::File(link)
+                if link.contains(position)
+                    && self.grid_origin_is_local(&self.model.lock(), link, ctx) =>
+            {
                 let link = link.get_inner();
                 if let Some(path) = link.absolute_path() {
                     self.open_file_path(path, link.line_and_column_num, ctx);
@@ -19457,11 +19596,10 @@ impl TerminalView {
                     .model
                     .lock()
                     .link_at_range(url, RespectObfuscatedSecrets::No);
-                ctx.notify();
-                ctx.open_url(&uri);
+                self.open_grid_uri(&uri, url, ctx);
             }
             GridHighlightedLink::Hyperlink { link, uri } if link.contains(position) => {
-                self.open_hyperlink_uri(uri, ctx);
+                self.open_grid_uri(uri, link, ctx);
             }
             _ => (),
         }
@@ -19472,10 +19610,8 @@ impl TerminalView {
         }
     }
 
-    /// Open an OSC 8 hyperlink URI. The URI comes from untrusted terminal
-    /// output, so it is only opened if it parses as a URL.
-    fn open_hyperlink_uri(&self, uri: &str, ctx: &mut ViewContext<Self>) {
-        if url::Url::parse(uri).is_err() {
+    fn open_hyperlink_uri(&self, uri: &str, local: bool, ctx: &mut ViewContext<Self>) {
+        if !terminal_link_is_allowed(uri, local) || url::Url::parse(uri).is_err() {
             return;
         }
         ctx.notify();
@@ -27272,6 +27408,8 @@ impl PtyIntentEvent for Event {
             Event::CtrlD => Some(PtyIntent::CtrlD),
             Event::ShutdownPty => Some(PtyIntent::ShutdownPty),
             Event::WriteBytesToPty { bytes } => Some(PtyIntent::WriteBytes(bytes.clone())),
+            #[cfg(not(target_family = "wasm"))]
+            Event::InterruptAgent(event) => Some(PtyIntent::InterruptAgent(event.clone())),
             Event::WriteAgentInputToPty { bytes, mode } => Some(PtyIntent::WriteAgentInput {
                 bytes: bytes.clone(),
                 mode: *mode,
@@ -27291,6 +27429,21 @@ impl PtyIntentEvent for Event {
 }
 
 impl TerminalSurface for TerminalView {
+    fn on_pty_input_rejected(&mut self, draft: Option<&str>, ctx: &mut ViewContext<Self>) {
+        if let Some(command) = draft {
+            self.input.update(ctx, |input, ctx| {
+                if input.buffer_text(ctx).is_empty() {
+                    input.set_input_mode_terminal(false, ctx);
+                    input.replace_buffer_content(command, ctx);
+                }
+            });
+        }
+        self.show_error_toast(
+            "Terminal input full. Input was not sent. Retry later or in smaller parts.".into(),
+            ctx,
+        );
+    }
+
     fn on_shell_replaced(
         &mut self,
         request_id: Uuid,
@@ -27840,6 +27993,9 @@ impl TypedActionView for TerminalView {
 
     fn handle_action(&mut self, action: &TerminalAction, ctx: &mut ViewContext<Self>) {
         use TerminalAction::*;
+        if ChannelState::channel() == Channel::Oss && action.requires_warp_services() {
+            return;
+        }
         let input_mode = *InputModeSettings::as_ref(ctx).input_mode.value();
 
         match action {
@@ -28379,7 +28535,7 @@ impl TypedActionView for TerminalView {
                 }
             }
             HyperlinkClick(hyperlink) => {
-                self.open_hyperlink_uri(&hyperlink.url, ctx);
+                self.open_hyperlink_uri(&hyperlink.url, self.accepts_local_osc(ctx), ctx);
             }
             AttemptLoginGatedFeature => {
                 AuthManager::handle(ctx).update(ctx, |auth_manager, ctx| {
@@ -28467,7 +28623,7 @@ impl TypedActionView for TerminalView {
                         }
                     };
 
-                    let asset_id = format!("pending-attachment-lightbox-{attachment_index}");
+                    let asset_id = self.image_namespace.attachment_id(attachment_index);
                     AssetCache::handle(ctx).update(ctx, |asset_cache, ctx| {
                         asset_cache.insert_raw_asset_bytes::<ImageType>(
                             asset_id.clone(),
@@ -28991,7 +29147,11 @@ impl TypedActionView for TerminalView {
             }
             Osc52AllowBlockedClipboardOperation => {
                 use crate::terminal::settings::Osc52ClipboardAccess;
-                if let Some(blocked_type) = self.osc52_clipboard_blocked_type {
+                if let Some(blocked_type) = self.osc52_clipboard_blocked_type.take() {
+                    if !self.accepts_local_osc(ctx) {
+                        ctx.notify();
+                        return;
+                    }
                     let new_value = match blocked_type {
                         Osc52ClipboardBlockedType::Write => Osc52ClipboardAccess::WriteOnly,
                         Osc52ClipboardBlockedType::Read => Osc52ClipboardAccess::ReadWrite,
@@ -29001,7 +29161,6 @@ impl TypedActionView for TerminalView {
                             .osc52_clipboard_access
                             .set_value(new_value, ctx);
                     });
-                    self.osc52_clipboard_blocked_type = None;
                     ctx.notify();
                 }
             }

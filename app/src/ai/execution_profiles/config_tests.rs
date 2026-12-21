@@ -68,3 +68,17 @@ fn file_collection_rejects_invalid_values_as_a_unit() {
         assert_eq!(ExecutionProfilesConfig::from_file_value(&value), None);
     }
 }
+
+#[test]
+fn ownterm_partial_profile_does_not_grant_tool_permissions() {
+    let profiles = ExecutionProfilesConfig::from_file_value(
+        &serde_json::json!({"default": {"name": "Local"}}),
+    )
+    .unwrap();
+    let default = profiles
+        .profile(&ExecutionProfileId::default_profile())
+        .unwrap();
+    assert_eq!(default.execute_commands, ActionPermission::AlwaysAsk);
+    assert_eq!(default.apply_code_diffs, ActionPermission::AlwaysAsk);
+    assert_eq!(default.mcp_permissions, ActionPermission::AlwaysAsk);
+}

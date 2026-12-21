@@ -18,6 +18,7 @@ pub mod block;
 pub mod blocks;
 pub mod bootstrap;
 pub mod header_grid;
+pub mod image_store;
 pub mod rich_content;
 pub mod secrets;
 

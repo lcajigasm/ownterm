@@ -23,6 +23,7 @@ use warp::tui_export::{
     TuiOnboardingMarkers, UserQueryMode, UserWorkspaces, queue_tui_permission_action,
     register_tui_session_view_test_singletons, should_show_failed_output_usage_notice,
 };
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::ui::color::blend::Blend;
 use warp_core::ui::theme::Fill as ThemeFill;
 use warpui::platform::WindowStyle;
@@ -198,6 +199,14 @@ fn first_credit_gate_consumes_once_and_reacts_to_delayed_marker_readiness() {
         });
         app.read(|ctx| {
             let lines = render_block_lines(first.as_ref(ctx), 100, ctx);
+            if ChannelState::channel() == Channel::Oss {
+                assert!(!first.as_ref(ctx).first_credit_gate);
+                let text = lines.join(" ");
+                assert!(text.contains("Your provider declined this request due to a usage limit"));
+                assert!(!text.contains("credit limit"));
+                assert!(!text.contains("ctrl+o"));
+                return;
+            }
             assert!(first.as_ref(ctx).first_credit_gate);
             assert!(
                 lines.iter().any(|line| line
@@ -210,7 +219,10 @@ fn first_credit_gate_consumes_once_and_reacts_to_delayed_marker_readiness() {
             );
         });
         markers.update(&mut app, |markers, ctx| {
-            assert!(!markers.consume(TuiOnboardingMarker::FirstCreditGate, ctx));
+            assert_eq!(
+                markers.consume(TuiOnboardingMarker::FirstCreditGate, ctx),
+                ChannelState::channel() == Channel::Oss
+            );
         });
 
         let duplicate = test_agent_block_with_registered_singletons(
@@ -520,17 +532,22 @@ fn chatgpt_subscription_failure_lists_url_actions_as_text() {
 #[test]
 fn failed_output_usage_notice_matches_gui_conditions() {
     let error = RenderableAIError::other("failed", false);
-    assert!(should_show_failed_output_usage_notice(
-        &error, true, false, false
-    ));
-    assert!(should_show_failed_output_usage_notice(
-        &RenderableAIError::QuotaLimit {
-            user_display_message: Some("You've reached your credit limit.".to_owned()),
-        },
-        true,
-        false,
-        false,
-    ));
+    let hosted = ChannelState::channel() != Channel::Oss;
+    assert_eq!(
+        should_show_failed_output_usage_notice(&error, true, false, false),
+        hosted
+    );
+    assert_eq!(
+        should_show_failed_output_usage_notice(
+            &RenderableAIError::QuotaLimit {
+                user_display_message: Some("You've reached your credit limit.".to_owned()),
+            },
+            true,
+            false,
+            false,
+        ),
+        hosted
+    );
     assert!(!should_show_failed_output_usage_notice(
         &error, false, false, false
     ));

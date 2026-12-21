@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use ai::index::full_source_code_embedding::NodeHash;
 use remote_server::codebase_index_proto::{RemoteCodebaseIndexState, RemoteCodebaseIndexStatus};
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::{HostId, SessionId};
 use warp_util::remote_path::RemotePath;
 use warp_util::standardized_path::StandardizedPath;
@@ -148,6 +149,9 @@ impl RemoteCodebaseIndexStatusTelemetryUpdate {
 
 impl RemoteCodebaseIndexModel {
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
+        if ChannelState::channel() == Channel::Oss {
+            return Self::default();
+        }
         let manager = RemoteServerManager::handle(ctx);
         ctx.subscribe_to_model(&manager, |me, _, event, ctx| {
             me.handle_remote_server_manager_event(event, ctx);
@@ -253,6 +257,9 @@ impl RemoteCodebaseIndexModel {
         explicit_repo_path: Option<&str>,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        if ChannelState::channel() == Channel::Oss {
+            return false;
+        }
         if !should_use_codebase_indexing(CodebaseAutoIndexingSurface::Remote, ctx) {
             return false;
         }
@@ -305,6 +312,9 @@ impl RemoteCodebaseIndexModel {
     }
 
     pub fn request_index(&self, remote_path: RemotePath, ctx: &mut ModelContext<Self>) {
+        if ChannelState::channel() == Channel::Oss {
+            return;
+        }
         if !should_use_codebase_indexing(CodebaseAutoIndexingSurface::Remote, ctx) {
             return;
         }
@@ -320,6 +330,9 @@ impl RemoteCodebaseIndexModel {
     }
 
     pub fn resync_index(&self, remote_path: RemotePath, ctx: &mut ModelContext<Self>) {
+        if ChannelState::channel() == Channel::Oss {
+            return;
+        }
         if !should_use_codebase_indexing(CodebaseAutoIndexingSurface::Remote, ctx) {
             return;
         }
@@ -329,6 +342,9 @@ impl RemoteCodebaseIndexModel {
     }
 
     pub fn drop_index(&self, remote_path: RemotePath, ctx: &mut ModelContext<Self>) {
+        if ChannelState::channel() == Channel::Oss {
+            return;
+        }
         RemoteServerManager::handle(ctx).update(ctx, |manager, ctx| {
             manager.drop_codebase_index(remote_path, ctx);
         });

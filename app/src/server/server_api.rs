@@ -467,7 +467,9 @@ impl ServerApi {
         if ContextFlag::NetworkLogConsole.is_enabled() {
             NetworkLogModel::handle(ctx).update(ctx, |model, model_ctx| {
                 model.install_on_clients(
-                    [&mut client, &mut external_client, &mut telemetry_api.client],
+                    [&mut client, &mut external_client]
+                        .into_iter()
+                        .chain(telemetry_api.client.iter_mut()),
                     model_ctx,
                 );
             });

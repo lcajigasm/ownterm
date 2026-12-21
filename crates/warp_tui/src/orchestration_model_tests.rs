@@ -73,7 +73,7 @@ fn local_dispatch_fails_after_window_team_change() {
                 workspaces.switch_window_to_team(fixture.window_id, team_b_uid, ctx);
             });
             orchestration.update(ctx, |model, ctx| {
-                model.dispatch_create_agent(
+                model.dispatch_hosted_agent(
                     parent_session_id,
                     StartAgentRequest {
                         delegated_github_coauthor_user_uid: None,
@@ -284,7 +284,7 @@ fn add_relayed_executor(
         ctx.subscribe_to_model(&executor, move |_, event, ctx| {
             orchestration.update(ctx, |orchestration, ctx| match event {
                 StartAgentExecutorEvent::CreateAgent(request) => {
-                    orchestration.dispatch_create_agent(
+                    orchestration.dispatch_hosted_agent(
                         parent_session_id,
                         (**request).clone(),
                         None,
@@ -429,7 +429,7 @@ fn remote_dispatch_uses_captured_scope_and_auth_secret() {
 
         app.update(|ctx| {
             TuiOrchestrationModel::handle(ctx).update(ctx, |model, ctx| {
-                model.dispatch_create_agent(parent_session_id, request, None, ctx);
+                model.dispatch_hosted_agent(parent_session_id, request, None, ctx);
             });
         });
 
@@ -1923,6 +1923,37 @@ fn restored_local_oz_child_materializes_terminal_session_without_relaunch() {
             assert_eq!(
                 history.resolved_parent_conversation_id_for_conversation(conversation),
                 Some(parent_conversation_id)
+            );
+        });
+    });
+}
+
+#[test]
+fn ownterm_rejects_direct_managed_child_requests() {
+    App::test((), |mut app| async move {
+        let fixture = orchestration_fixture_with_session_materialization(&mut app, false);
+        let parent = add_dispatching_session(&mut app, &fixture, true);
+        let conversation = read_active_conversation_id(&app, parent);
+        let mut request = remote_request(conversation);
+        request.execution_mode = StartAgentExecutionMode::Local {
+            harness_type: Some("claude".into()),
+            model_id: None,
+        };
+        app.update(|ctx| {
+            TuiOrchestrationModel::handle(ctx).update(ctx, |model, ctx| {
+                model.dispatch_create_agent(parent, request, None, ctx);
+            });
+        });
+        app.read(|ctx| {
+            let history = BlocklistAIHistoryModel::as_ref(ctx);
+            let [id] = history.child_conversation_ids_of(&conversation) else {
+                panic!("expected a single rejection");
+            };
+            let child = history.conversation(id).unwrap();
+            assert_eq!(child.status(), &ConversationStatus::Error);
+            assert_eq!(
+                child.status_error_message().as_deref(),
+                Some(StartAgentRequest::HOSTED_ONLY)
             );
         });
     });

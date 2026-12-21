@@ -7,12 +7,12 @@ use warp_core::send_telemetry_from_ctx;
 use warp_util::sync::Condition;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity, WindowId};
 
-use super::hoa_onboarding;
 use super::view::chatgpt_plan_modal::ChatGPTPlanModalTelemetryEvent;
 use super::view::feature_intro_modal::{FEATURE_INTROS, FeatureIntroId};
 use super::view::free_ai_removal_modal::{
     FreeAiRemovalModalTelemetryEvent, FreeAiRemovalModalVariant,
 };
+use super::{has_warp_services, hoa_onboarding};
 use crate::ai::blocklist::agent_view::toolbar_item::AgentToolbarItemKind;
 use crate::ai::{AIRequestUsageModel, AIRequestUsageModelEvent};
 use crate::auth::auth_manager::AuthManagerEvent;
@@ -85,6 +85,36 @@ pub struct OneTimeModalModel {
 
 impl OneTimeModalModel {
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
+        if has_warp_services() {
+            Self::subscribe_to_hosted_events(ctx);
+        }
+
+        // The auto-handoff sleep modal starts closed, so its close condition
+        // starts satisfied.
+        let auto_handoff_sleep_modal_closed = Condition::new();
+        auto_handoff_sleep_modal_closed.set();
+
+        Self {
+            is_build_plan_migration_modal_open: false,
+            is_oz_launch_modal_open: false,
+            is_openwarp_launch_modal_open: false,
+            is_orchestration_launch_modal_open: false,
+            is_agent_cli_launch_modal_open: false,
+            is_auto_handoff_sleep_modal_open: false,
+            auto_handoff_sleep_modal_closed,
+            is_free_ai_removal_modal_open: false,
+            is_hoa_onboarding_open: false,
+            is_chatgpt_plan_modal_open: false,
+            is_onboarding_tutorial_active: false,
+            active_feature_intro: None,
+            has_completed_initial_modal_checks: false,
+            has_fetched_workspaces: false,
+            cloud_preferences_loaded_for: None,
+            target_window_id: None,
+        }
+    }
+
+    fn subscribe_to_hosted_events(ctx: &mut ModelContext<Self>) {
         // Subscribe to UserWorkspaces to detect when sunsetted_to_build_ts changes
         ctx.subscribe_to_model(
             &crate::workspaces::user_workspaces::UserWorkspaces::handle(ctx),
@@ -203,30 +233,6 @@ impl OneTimeModalModel {
                 }
             }
         });
-
-        // The auto-handoff sleep modal starts closed, so its close condition
-        // starts satisfied.
-        let auto_handoff_sleep_modal_closed = Condition::new();
-        auto_handoff_sleep_modal_closed.set();
-
-        Self {
-            is_build_plan_migration_modal_open: false,
-            is_oz_launch_modal_open: false,
-            is_openwarp_launch_modal_open: false,
-            is_orchestration_launch_modal_open: false,
-            is_agent_cli_launch_modal_open: false,
-            is_auto_handoff_sleep_modal_open: false,
-            auto_handoff_sleep_modal_closed,
-            is_free_ai_removal_modal_open: false,
-            is_hoa_onboarding_open: false,
-            is_chatgpt_plan_modal_open: false,
-            is_onboarding_tutorial_active: false,
-            active_feature_intro: None,
-            has_completed_initial_modal_checks: false,
-            has_fetched_workspaces: false,
-            cloud_preferences_loaded_for: None,
-            target_window_id: None,
-        }
     }
 
     fn record_cloud_preferences_loaded(&mut self, ctx: &ModelContext<Self>) {
@@ -367,6 +373,9 @@ impl OneTimeModalModel {
         &mut self,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        if !has_warp_services() {
+            return false;
+        }
         let ai_settings = AISettings::as_ref(ctx);
         if *ai_settings.did_show_auto_handoff_sleep_modal {
             return false;
@@ -393,6 +402,9 @@ impl OneTimeModalModel {
         is_open: bool,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        if is_open && !has_warp_services() {
+            return false;
+        }
         if self.is_auto_handoff_sleep_modal_open != is_open {
             self.is_auto_handoff_sleep_modal_open = is_open;
             if is_open {
@@ -451,13 +463,21 @@ impl OneTimeModalModel {
         self.set_chatgpt_plan_modal_open(true, ctx);
     }
 
-    fn set_chatgpt_plan_modal_open(&mut self, is_open: bool, ctx: &mut ModelContext<Self>) -> bool {
-        if self.is_chatgpt_plan_modal_open != is_open {
-            self.is_chatgpt_plan_modal_open = is_open;
-            ctx.emit(OneTimeModalEvent::VisibilityChanged { is_open });
-            return true;
+    fn set_hosted_modal_open(
+        state: &mut bool,
+        is_open: bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> bool {
+        if *state == is_open || (is_open && !has_warp_services()) {
+            return false;
         }
-        false
+        *state = is_open;
+        ctx.emit(OneTimeModalEvent::VisibilityChanged { is_open });
+        true
+    }
+
+    fn set_chatgpt_plan_modal_open(&mut self, is_open: bool, ctx: &mut ModelContext<Self>) -> bool {
+        Self::set_hosted_modal_open(&mut self.is_chatgpt_plan_modal_open, is_open, ctx)
     }
 
     /// Records whether the guided onboarding tutorial is in progress. When it ends, the
@@ -472,7 +492,7 @@ impl OneTimeModalModel {
             return;
         }
         self.is_onboarding_tutorial_active = is_active;
-        if !is_active && FeatureFlag::ChatGPTSubscription.is_enabled() {
+        if !is_active && has_warp_services() && FeatureFlag::ChatGPTSubscription.is_enabled() {
             self.maybe_trigger_chatgpt_plan_modal(ctx);
         }
     }
@@ -481,7 +501,7 @@ impl OneTimeModalModel {
     /// visible, e.g. once onboarding finishes. Callers are expected to be inside a `RootView`
     /// update, so this trusts `window_id` rather than reading the root view back.
     pub fn on_workspace_shown(&mut self, window_id: WindowId, ctx: &mut ModelContext<Self>) {
-        if !FeatureFlag::ChatGPTSubscription.is_enabled() {
+        if !has_warp_services() || !FeatureFlag::ChatGPTSubscription.is_enabled() {
             return;
         }
         self.check_and_trigger_chatgpt_plan_modal(window_id, ctx);
@@ -491,6 +511,9 @@ impl OneTimeModalModel {
     /// workspace, since the connection status usually arrives while onboarding is still up.
     /// Returns true when the modal was opened.
     fn maybe_trigger_chatgpt_plan_modal(&mut self, ctx: &mut ModelContext<Self>) -> bool {
+        if !has_warp_services() {
+            return false;
+        }
         let Some(window_id) = self
             .target_window_id
             .or_else(|| ctx.windows().active_window())
@@ -511,7 +534,10 @@ impl OneTimeModalModel {
         window_id: WindowId,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        if cfg!(target_family = "wasm") || !FeatureFlag::ChatGPTSubscription.is_enabled() {
+        if !has_warp_services()
+            || cfg!(target_family = "wasm")
+            || !FeatureFlag::ChatGPTSubscription.is_enabled()
+        {
             return false;
         }
         if self.is_chatgpt_plan_modal_open
@@ -587,12 +613,7 @@ impl OneTimeModalModel {
     }
 
     fn set_oz_launch_modal_open(&mut self, is_open: bool, ctx: &mut ModelContext<Self>) -> bool {
-        if self.is_oz_launch_modal_open != is_open {
-            self.is_oz_launch_modal_open = is_open;
-            ctx.emit(OneTimeModalEvent::VisibilityChanged { is_open });
-            return true;
-        }
-        false
+        Self::set_hosted_modal_open(&mut self.is_oz_launch_modal_open, is_open, ctx)
     }
 
     fn set_openwarp_launch_modal_open(
@@ -600,12 +621,7 @@ impl OneTimeModalModel {
         is_open: bool,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        if self.is_openwarp_launch_modal_open != is_open {
-            self.is_openwarp_launch_modal_open = is_open;
-            ctx.emit(OneTimeModalEvent::VisibilityChanged { is_open });
-            return true;
-        }
-        false
+        Self::set_hosted_modal_open(&mut self.is_openwarp_launch_modal_open, is_open, ctx)
     }
 
     fn set_orchestration_launch_modal_open(
@@ -613,12 +629,7 @@ impl OneTimeModalModel {
         is_open: bool,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        if self.is_orchestration_launch_modal_open != is_open {
-            self.is_orchestration_launch_modal_open = is_open;
-            ctx.emit(OneTimeModalEvent::VisibilityChanged { is_open });
-            return true;
-        }
-        false
+        Self::set_hosted_modal_open(&mut self.is_orchestration_launch_modal_open, is_open, ctx)
     }
 
     fn set_agent_cli_launch_modal_open(
@@ -636,7 +647,7 @@ impl OneTimeModalModel {
 
     fn check_and_trigger_all_modals(&mut self, ctx: &mut ModelContext<Self>) {
         // Never show one-time modals on WASM.
-        if cfg!(target_family = "wasm") {
+        if !has_warp_services() || cfg!(target_family = "wasm") {
             return;
         }
 
@@ -709,18 +720,14 @@ impl OneTimeModalModel {
         is_open: bool,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        if self.is_free_ai_removal_modal_open != is_open {
-            self.is_free_ai_removal_modal_open = is_open;
-            ctx.emit(OneTimeModalEvent::VisibilityChanged { is_open });
-            return true;
-        }
-        false
+        Self::set_hosted_modal_open(&mut self.is_free_ai_removal_modal_open, is_open, ctx)
     }
 
     /// Re-evaluates the free-AI-removal notice outside the initial startup check, e.g.
     /// when workspace billing data arrives after startup.
     fn maybe_recheck_free_ai_removal_modal(&mut self, ctx: &mut ModelContext<Self>) {
-        if !self.has_completed_initial_modal_checks
+        if !has_warp_services()
+            || !self.has_completed_initial_modal_checks
             || self.is_any_modal_open()
             || self.active_feature_intro.is_some()
         {
@@ -734,7 +741,7 @@ impl OneTimeModalModel {
         // guards its own call, but `maybe_recheck_free_ai_removal_modal` and
         // `resume_modal_checks_after_feature_intro` call this directly (e.g. from an
         // async billing/usage update), so the guard belongs here too.
-        if cfg!(target_family = "wasm") {
+        if !has_warp_services() || cfg!(target_family = "wasm") {
             return false;
         }
 
@@ -828,7 +835,7 @@ impl OneTimeModalModel {
 
     fn check_and_trigger_oz_launch_modal(&mut self, ctx: &mut ModelContext<Self>) -> bool {
         // Only show if the feature flag is enabled.
-        if !FeatureFlag::OzLaunchModal.is_enabled() {
+        if !has_warp_services() || !FeatureFlag::OzLaunchModal.is_enabled() {
             return false;
         }
 
@@ -856,7 +863,7 @@ impl OneTimeModalModel {
 
     fn check_and_trigger_openwarp_launch_modal(&mut self, ctx: &mut ModelContext<Self>) -> bool {
         // Only show if the feature flag is enabled.
-        if !FeatureFlag::OpenWarpLaunchModal.is_enabled() {
+        if !has_warp_services() || !FeatureFlag::OpenWarpLaunchModal.is_enabled() {
             return false;
         }
 
@@ -887,7 +894,7 @@ impl OneTimeModalModel {
         &mut self,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        if !FeatureFlag::OrchestrationLaunchModal.is_enabled() {
+        if !has_warp_services() || !FeatureFlag::OrchestrationLaunchModal.is_enabled() {
             return false;
         }
 
@@ -978,20 +985,16 @@ impl OneTimeModalModel {
         is_open: bool,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        if self.is_build_plan_migration_modal_open != is_open {
-            self.is_build_plan_migration_modal_open = is_open;
-            ctx.emit(OneTimeModalEvent::VisibilityChanged { is_open });
-            return true;
-        }
-        false
+        Self::set_hosted_modal_open(&mut self.is_build_plan_migration_modal_open, is_open, ctx)
     }
 
     fn check_and_trigger_build_plan_migration_modal(
         &mut self,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        use crate::workspaces::user_workspaces::UserWorkspaces;
-
+        if !has_warp_services() {
+            return false;
+        }
         // Check if already dismissed
         let general_settings = GeneralSettings::as_ref(ctx);
         if *general_settings
@@ -1051,7 +1054,8 @@ impl OneTimeModalModel {
 ///
 /// Users on `Default` already see the chip via `AgentToolbarItemKind::default_right()`.
 fn maybe_ensure_handoff_chip_in_toolbar(ctx: &mut ModelContext<OneTimeModalModel>) {
-    if !FeatureFlag::OzHandoff.is_enabled()
+    if !has_warp_services()
+        || !FeatureFlag::OzHandoff.is_enabled()
         || !FeatureFlag::HandoffLocalCloud.is_enabled()
         || !cfg!(all(feature = "local_fs", not(target_family = "wasm")))
     {
@@ -1106,6 +1110,9 @@ fn is_workspace_shown_in_window(window_id: WindowId, app: &AppContext) -> bool {
 
 /// Marks the free-AI-removal notice as seen without showing it.
 pub fn mark_free_ai_removal_notice_seen(app: &mut AppContext) {
+    if !has_warp_services() {
+        return;
+    }
     AISettings::handle(app).update(app, |settings, ctx| {
         if let Err(e) = settings
             .did_check_to_trigger_free_ai_removal_modal

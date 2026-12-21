@@ -651,56 +651,59 @@ impl BackingView for TerminalView {
         &self,
         ctx: &AppContext,
     ) -> Vec<MenuItem<Self::PaneHeaderOverflowMenuAction>> {
-        let model = self.model.lock();
         let mut items = vec![];
-        let source = SharedSessionActionSource::PaneHeader;
+        if crate::workspace::has_warp_services() {
+            let source = SharedSessionActionSource::PaneHeader;
 
-        // Shared-session related items.
-        let shared_session_status = model.shared_session_status();
-        let is_ambient_agent = self.is_ambient_agent_session(ctx);
-        if shared_session_status.is_sharer_or_viewer() {
-            if !is_ambient_agent {
-                // Disable the item (rather than silently no-op) when the Manager does not yet
-                // have a session id (e.g. during ViewPending while the session is still setting up).
-                let has_session_link =
-                    Manager::as_ref(ctx).has_session_link(&self.view_id, shared_session_status);
-                items.push(
-                    MenuItemFields::new("Copy link")
-                        .with_on_select_action(TerminalAction::CopySharedSessionLink { source })
-                        .with_disabled(!has_session_link)
-                        .into_item(),
-                );
-            }
+            // Shared-session related items.
+            let shared_session_status = self.model.lock().shared_session_status().clone();
+            let is_ambient_agent = self.is_ambient_agent_session(ctx);
+            if shared_session_status.is_sharer_or_viewer() {
+                if !is_ambient_agent {
+                    // Disable the item (rather than silently no-op) when the Manager does not yet
+                    // have a session id (e.g. during ViewPending while the session is still setting up).
+                    let has_session_link = Manager::as_ref(ctx)
+                        .has_session_link(&self.view_id, &shared_session_status);
+                    items.push(
+                        MenuItemFields::new("Copy link")
+                            .with_on_select_action(TerminalAction::CopySharedSessionLink { source })
+                            .with_disabled(!has_session_link)
+                            .into_item(),
+                    );
+                }
 
-            if shared_session_status.is_sharer() {
-                items.push(
-                    MenuItemFields::new("Stop sharing session")
-                        .with_on_select_action(TerminalAction::StopSharingCurrentSession { source })
-                        .into_item(),
-                );
-            }
-            if !ContextFlag::HideOpenOnDesktopButton.is_enabled()
-                && *UserAppInstallDetectionSettings::as_ref(ctx)
-                    .user_app_installation_detected
-                    .value()
-                    == UserAppInstallStatus::Detected
+                if shared_session_status.is_sharer() {
+                    items.push(
+                        MenuItemFields::new("Stop sharing session")
+                            .with_on_select_action(TerminalAction::StopSharingCurrentSession {
+                                source,
+                            })
+                            .into_item(),
+                    );
+                }
+                if !ContextFlag::HideOpenOnDesktopButton.is_enabled()
+                    && *UserAppInstallDetectionSettings::as_ref(ctx)
+                        .user_app_installation_detected
+                        .value()
+                        == UserAppInstallStatus::Detected
+                {
+                    items.push(
+                        MenuItemFields::new("Open on Desktop")
+                            .with_on_select_action(TerminalAction::OpenSharedSessionOnDesktop {
+                                source,
+                            })
+                            .into_item(),
+                    );
+                }
+            } else if FeatureFlag::CreatingSharedSessions.is_enabled()
+                && ContextFlag::CreateSharedSession.is_enabled()
             {
                 items.push(
-                    MenuItemFields::new("Open on Desktop")
-                        .with_on_select_action(TerminalAction::OpenSharedSessionOnDesktop {
-                            source,
-                        })
+                    MenuItemFields::new("Share session")
+                        .with_on_select_action(TerminalAction::OpenShareSessionModal { source })
                         .into_item(),
                 );
             }
-        } else if FeatureFlag::CreatingSharedSessions.is_enabled()
-            && ContextFlag::CreateSharedSession.is_enabled()
-        {
-            items.push(
-                MenuItemFields::new("Share session")
-                    .with_on_select_action(TerminalAction::OpenShareSessionModal { source })
-                    .into_item(),
-            );
         }
 
         // Split-pane related items.

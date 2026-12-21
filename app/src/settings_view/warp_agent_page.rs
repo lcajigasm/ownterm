@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::ops::Not;
 #[cfg(feature = "local_fs")]
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use ::ai::api_keys::{
@@ -26,7 +25,7 @@ use pathfinder_geometry::vector::vec2f;
 use settings::{Setting, ToggleableSetting};
 use strum::IntoEnumIterator;
 use uuid::Uuid;
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::context_flag::ContextFlag;
 use warp_core::features::FeatureFlag;
 use warp_core::ui::theme::color::internal_colors;
@@ -127,11 +126,30 @@ const SHARED_BLOCK_TITLE_GENERATION_DESCRIPTION: &str =
     "Let AI generate a title for your shared block based on the command and output.";
 const GIT_OPERATIONS_AUTOGEN_DESCRIPTION: &str =
     "Let AI generate commit messages and pull request titles and descriptions.";
+const DETECTION_FEEDBACK_URL: &str = "https://warpdotdev.typeform.com/to/offrTIpq";
 const WISPR_FLOW_URL: &str = "https://wisprflow.ai/";
 const CUSTOM_INFERENCE_LEARN_MORE_URL: &str =
-    "https://docs.warp.dev/agents/inference/custom-inference-endpoint/";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#provider";
 const CUSTOM_INFERENCE_INFO_TOOLTIP_MAX_WIDTH: f32 = 320.;
 const CUSTOM_ENDPOINT_MODAL_MAX_HEIGHT_PERCENTAGE: f32 = 0.8;
+
+fn command_denylist_bypass_available() -> bool {
+    ChannelState::channel() != warp_core::channel::Channel::Oss
+}
+
+fn toggle_command_denylist_bypass(ctx: &mut AppContext) -> bool {
+    if !command_denylist_bypass_available() {
+        return false;
+    }
+    AISettings::handle(ctx).update(ctx, |settings, ctx| {
+        report_if_error!(
+            settings
+                .auto_approve_bypasses_command_denylist
+                .toggle_and_save_value(ctx)
+        );
+    });
+    true
+}
 
 pub fn init_actions_from_parent_view<T: Action + Clone>(
     app: &mut AppContext,
@@ -529,7 +547,8 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
                 ),
                 None,
             )
-            .with_group(bindings::BindingGroup::WarpAi),
+            .with_group(bindings::BindingGroup::WarpAi)
+            .is_supported_on_current_platform(command_denylist_bypass_available()),
             ToggleSettingActionPair::new(
                 "conversation history in tools panel",
                 builder(SettingsAction::WarpAgent(
@@ -692,6 +711,7 @@ pub struct WarpAgentPageView {
     /// Identifies the ChatGPT connect attempt this page started, if one is in
     /// flight, so a stale timeout can't cancel a newer attempt.
     chatgpt_oauth_attempt: Option<Uuid>,
+    project_review: ViewHandle<super::project_review::ProjectReviewView>,
     ownterm_provider_form: ViewHandle<super::ownterm_provider_form::OwnTermProviderFormView>,
 }
 
@@ -1178,7 +1198,8 @@ impl WarpAgentPageView {
             },
         );
 
-        if FeatureFlag::ChatGPTSubscription.is_enabled() {
+        if ChannelState::channel() != Channel::Oss && FeatureFlag::ChatGPTSubscription.is_enabled()
+        {
             // The connection lives on the server, so re-check it whenever the
             // page is opened rather than trusting whatever was last cached.
             ChatGPTSubscriptionModel::handle(ctx).update(ctx, |model, ctx| model.refresh(ctx));
@@ -1246,6 +1267,8 @@ impl WarpAgentPageView {
             #[cfg(not(target_family = "wasm"))]
             grok_code_editor,
             chatgpt_oauth_attempt: None,
+            project_review: ctx
+                .add_typed_action_view(super::project_review::ProjectReviewView::new),
             ownterm_provider_form,
         }
     }
@@ -2291,6 +2314,21 @@ impl WarpAgentPageView {
         );
     }
 
+    fn input_widgets() -> Vec<Box<dyn SettingsWidget<View = Self>>> {
+        let mut widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
+            Box::new(NaturalLanguageDetectionWidget::default()),
+            Box::new(ShowInputHintTextWidget::default()),
+            Box::new(AiCommandSearchHashTriggerWidget::default()),
+            Box::new(ShowAgentTipsWidget::default()),
+            Box::new(IncludeAgentCommandsInHistoryWidget::default()),
+        ];
+        if command_denylist_bypass_available() {
+            widgets.push(Box::new(AutoApproveBypassesCommandDenylistWidget::default()));
+        }
+        widgets.push(Box::new(PromptSubmissionModeWidget));
+        widgets
+    }
+
     fn build_page(ctx: &mut ViewContext<Self>) -> PageType<Self> {
         let ai_settings = AISettings::as_ref(ctx);
 
@@ -2332,18 +2370,7 @@ impl WarpAgentPageView {
             ));
         }
 
-        categories.push(Category::new(
-            "Input",
-            vec![
-                Box::new(NaturalLanguageDetectionWidget::default()),
-                Box::new(ShowInputHintTextWidget::default()),
-                Box::new(AiCommandSearchHashTriggerWidget::default()),
-                Box::new(ShowAgentTipsWidget::default()),
-                Box::new(IncludeAgentCommandsInHistoryWidget::default()),
-                Box::new(AutoApproveBypassesCommandDenylistWidget::default()),
-                Box::new(PromptSubmissionModeWidget),
-            ],
-        ));
+        categories.push(Category::new("Input", Self::input_widgets()));
 
         let voice_supported = cfg!(feature = "voice_input")
             && ai_settings
@@ -2434,6 +2461,10 @@ impl WarpAgentPageView {
             categories.insert(
                 0,
                 Category::new("Model provider", vec![Box::new(OwnTermProviderFormWidget)]),
+            );
+            categories.insert(
+                1,
+                Category::new("Project trust", vec![Box::new(ProjectReviewWidget)]),
             );
         }
 
@@ -2611,10 +2642,35 @@ pub enum WarpAgentPageAction {
     ToggleShowConversationHistory,
 }
 
+impl WarpAgentPageAction {
+    fn available_on(&self, channel: Channel) -> bool {
+        if channel != Channel::Oss {
+            return true;
+        }
+        match self {
+            Self::OpenUrl(url) | Self::HyperlinkClick(HyperlinkUrl { url }) => {
+                url == CUSTOM_INFERENCE_LEARN_MORE_URL
+            }
+            Self::SignupAnonymousUser
+            | Self::ToggleCanUseWarpCreditsForFallback
+            | Self::ConnectGrokSubscription
+            | Self::CancelGrokSubscriptionConnect
+            | Self::DisconnectGrokSubscription
+            | Self::ConnectChatGPTSubscription
+            | Self::CancelChatGPTSubscriptionConnect
+            | Self::DisconnectChatGPTSubscription => false,
+            _ => true,
+        }
+    }
+}
+
 impl TypedActionView for WarpAgentPageView {
     type Action = WarpAgentPageAction;
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
+        if !action.available_on(ChannelState::channel()) {
+            return;
+        }
         match action {
             WarpAgentPageAction::OpenUrl(url) => {
                 ctx.open_url(url.as_str());
@@ -3061,14 +3117,9 @@ impl TypedActionView for WarpAgentPageView {
                 ctx.notify();
             }
             WarpAgentPageAction::ToggleAutoApproveBypassesCommandDenylist => {
-                AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .auto_approve_bypasses_command_denylist
-                            .toggle_and_save_value(ctx)
-                    );
-                });
-                ctx.notify();
+                if toggle_command_denylist_bypass(ctx) {
+                    ctx.notify();
+                }
             }
             #[cfg(feature = "local_fs")]
             WarpAgentPageAction::SetConversationLayout(layout) => {
@@ -3426,13 +3477,32 @@ fn render_active_ai_toggle(toggle: &SwitchStateHandle, app: &AppContext) -> Box<
     .finish()
 }
 
+struct ProjectReviewWidget;
+
+impl SettingsWidget for ProjectReviewWidget {
+    type View = WarpAgentPageView;
+
+    fn search_terms(&self) -> &str {
+        "project trust rules hooks review permissions revoke agents.md cursor"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        _appearance: &Appearance,
+        _app: &AppContext,
+    ) -> Box<dyn Element> {
+        ChildView::new(&view.project_review).finish()
+    }
+}
+
 struct OwnTermProviderFormWidget;
 
 impl SettingsWidget for OwnTermProviderFormWidget {
     type View = WarpAgentPageView;
 
     fn search_terms(&self) -> &str {
-        "model provider local external anthropic claude token oauth openai gemini google openrouter xai grok groq deepseek mistral together fireworks perplexity azure ollama lmstudio llamacpp vllm mlx localai jan base url api key keychain environment variable ownterm"
+        "model provider local external anthropic claude token oauth openai gemini google openrouter xai grok groq deepseek mistral together fireworks perplexity azure ollama lmstudio llamacpp vllm mlx localai jan base url api key keychain secret service dpapi secure storage environment variable ownterm profiles templates import duplicate delete validate offline catalog"
     }
 
     fn render(
@@ -3998,6 +4068,27 @@ impl SettingsWidget for PromptSubmissionModeWidget {
 }
 
 impl NaturalLanguageDetectionWidget {
+    fn description(channel: Channel, agent_view: bool) -> Vec<FormattedTextFragment> {
+        let mut fragments = Vec::new();
+        if !agent_view {
+            fragments.push(FormattedTextFragment::plain_text(
+                "Automatically switch to Agent Mode when you type a natural language query in the terminal.",
+            ));
+        }
+        if channel != Channel::Oss {
+            fragments.push(FormattedTextFragment::plain_text(if agent_view {
+                "Encountered an incorrect detection? "
+            } else {
+                " Encountered an incorrect input detection? "
+            }));
+            fragments.push(FormattedTextFragment::hyperlink(
+                "Let us know",
+                DETECTION_FEEDBACK_URL,
+            ));
+        }
+        fragments
+    }
+
     fn render_natural_language_detection_section(
         incorrect_autodetection_highlight_index: HighlightedHyperlink,
         autodetection_toggle: SwitchStateHandle,
@@ -4029,42 +4120,38 @@ impl NaturalLanguageDetectionWidget {
 
         let mut section = Flex::column();
 
-        if FeatureFlag::AgentView.is_enabled() {
-            static AUTODETECTION_DESCRIPTION_FRAGMENTS: LazyLock<Vec<FormattedTextFragment>> =
-                LazyLock::new(|| {
-                    vec![
-                        FormattedTextFragment::plain_text("Encountered an incorrect detection? "),
-                        FormattedTextFragment::hyperlink(
-                            "Let us know",
-                            "https://warpdotdev.typeform.com/to/offrTIpq",
-                        ),
-                    ]
-                });
+        let agent_view = FeatureFlag::AgentView.is_enabled();
+        if agent_view {
+            section.add_child(render_ai_setting_toggle::<NLDInTerminalEnabled>(
+                "Autodetect agent prompts in terminal input",
+                WarpAgentPageAction::ToggleNLDInTerminal,
+                ai_settings.is_nld_in_terminal_enabled(app),
+                is_toggleable,
+                nld_in_terminal_toggle,
+                &view.local_only_icon_tooltip_states,
+                app,
+            ));
+        }
+        section.add_child(render_ai_setting_toggle::<AIAutoDetectionEnabled>(
+            if agent_view {
+                "Autodetect terminal commands in agent input"
+            } else {
+                "Natural language detection"
+            },
+            WarpAgentPageAction::ToggleAIInputAutoDetection,
+            is_nld_enabled,
+            is_toggleable,
+            autodetection_toggle,
+            &view.local_only_icon_tooltip_states,
+            app,
+        ));
 
-            section.add_children([
-                render_ai_setting_toggle::<NLDInTerminalEnabled>(
-                    "Autodetect agent prompts in terminal input",
-                    WarpAgentPageAction::ToggleNLDInTerminal,
-                    ai_settings.is_nld_in_terminal_enabled(app),
-                    is_toggleable,
-                    nld_in_terminal_toggle,
-                    &view.local_only_icon_tooltip_states,
-                    app,
-                ),
-                render_ai_setting_toggle::<AIAutoDetectionEnabled>(
-                    "Autodetect terminal commands in agent input",
-                    WarpAgentPageAction::ToggleAIInputAutoDetection,
-                    is_nld_enabled,
-                    is_toggleable,
-                    autodetection_toggle,
-                    &view.local_only_icon_tooltip_states,
-                    app,
-                ),
+        let description = Self::description(ChannelState::channel(), agent_view);
+        if !description.is_empty() {
+            section.add_child(
                 Container::new(
                     FormattedTextElement::new(
-                        FormattedText::new([FormattedTextLine::Line(
-                            (*AUTODETECTION_DESCRIPTION_FRAGMENTS).clone(),
-                        )]),
+                        FormattedText::new([FormattedTextLine::Line(description)]),
                         CONTENT_FONT_SIZE,
                         appearance.ui_font_family(),
                         appearance.ui_font_family(),
@@ -4081,57 +4168,7 @@ impl NaturalLanguageDetectionWidget {
                 .with_margin_bottom(styles::DESCRIPTION_MARGIN_BOTTOM)
                 .with_margin_right(styles::TOGGLE_WIDTH_MARGIN)
                 .finish(),
-            ])
-        } else {
-            static NATURAL_LANGUAGE_DETECTION_DESCRIPTION_FRAGMENTS: LazyLock<
-                Vec<FormattedTextFragment>,
-            > = LazyLock::new(|| {
-                vec![
-                    FormattedTextFragment::plain_text(
-                        "Enabling natural language detection will detect when natural language is written in the terminal input, and then automatically switch to Agent Mode for AI queries.",
-                    ),
-                    FormattedTextFragment::plain_text(
-                        " Encountered an incorrect input detection? ",
-                    ),
-                    FormattedTextFragment::hyperlink(
-                        "Let us know",
-                        "https://warpdotdev.typeform.com/to/offrTIpq",
-                    ),
-                ]
-            });
-
-            section.add_children([
-                render_ai_setting_toggle::<AIAutoDetectionEnabled>(
-                    "Natural language detection",
-                    WarpAgentPageAction::ToggleAIInputAutoDetection,
-                    is_nld_enabled,
-                    is_toggleable,
-                    autodetection_toggle,
-                    &view.local_only_icon_tooltip_states,
-                    app,
-                ),
-                Container::new(
-                    FormattedTextElement::new(
-                        FormattedText::new([FormattedTextLine::Line(
-                            (*NATURAL_LANGUAGE_DETECTION_DESCRIPTION_FRAGMENTS).clone(),
-                        )]),
-                        CONTENT_FONT_SIZE,
-                        appearance.ui_font_family(),
-                        appearance.ui_font_family(),
-                        styles::description_font_color(is_toggleable, app).into(),
-                        incorrect_autodetection_highlight_index,
-                    )
-                    .with_hyperlink_font_color(appearance.theme().accent().into_solid())
-                    .register_default_click_handlers(|url, ctx, _| {
-                        ctx.dispatch_typed_action(WarpAgentPageAction::HyperlinkClick(url));
-                    })
-                    .finish(),
-                )
-                .with_margin_top(styles::DESCRIPTION_NEGATIVE_MARGIN_OFFSET)
-                .with_margin_bottom(styles::DESCRIPTION_MARGIN_BOTTOM)
-                .with_margin_right(styles::TOGGLE_WIDTH_MARGIN)
-                .finish(),
-            ]);
+            );
         }
 
         section
@@ -6065,7 +6102,10 @@ impl SettingsWidget for ApiKeysWidget {
         }
 
         // Entrypoint for connecting a SuperGrok (xAI) subscription via OAuth.
-        if FeatureFlag::SuperGrok.is_enabled() && show_provider_keys {
+        if ChannelState::channel() != Channel::Oss
+            && FeatureFlag::SuperGrok.is_enabled()
+            && show_provider_keys
+        {
             #[cfg(not(target_family = "wasm"))]
             let grok_oauth_phase = view
                 .grok_oauth_attempt
@@ -6094,7 +6134,10 @@ impl SettingsWidget for ApiKeysWidget {
             }
         }
 
-        if FeatureFlag::ChatGPTSubscription.is_enabled() && show_provider_keys {
+        if ChannelState::channel() != Channel::Oss
+            && FeatureFlag::ChatGPTSubscription.is_enabled()
+            && show_provider_keys
+        {
             column.add_child(
                 Container::new(self.render_chatgpt_subscription_row(
                     appearance,
@@ -6119,7 +6162,7 @@ impl SettingsWidget for ApiKeysWidget {
         }
 
         // Upgrade CTA if BYOK not enabled
-        if !is_byo_enabled && show_provider_keys {
+        if !is_byo_enabled && show_provider_keys && ChannelState::channel() != Channel::Oss {
             let auth_state = AuthStateProvider::as_ref(app).get();
             let upgrade_text_fragments = if let Some(team) =
                 UserWorkspaces::as_ref(app).team_for_view_handle(&self.view_handle, app)

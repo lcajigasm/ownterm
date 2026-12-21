@@ -11646,3 +11646,183 @@ mod completion_sources_resolution_tests {
         );
     }
 }
+
+#[test]
+fn ownterm_unavailable_agent_command_keeps_draft_out_of_queue() {
+    App::test((), |mut app| async move {
+        let _agent_view = FeatureFlag::AgentView.override_enabled(false);
+        let _queue_flag = FeatureFlag::QueueSlashCommand.override_enabled(true);
+        initialize_app(&mut app);
+        let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
+        let conversation_id = simulate_agent_requested_lrc(&mut app, &terminal);
+        let input = terminal.read(&app, |view, _| view.input().clone());
+        input.update(&mut app, |input, ctx| {
+            input.set_input_mode_agent(false, ctx);
+            for text in [
+                "/handoff private draft",
+                "/upgrade",
+                "/remote-control\nprivate",
+                "/fork-from archived",
+            ] {
+                input.replace_buffer_content(text, ctx);
+                input.input_enter(ctx);
+                assert_eq!(input.buffer_text(ctx), text);
+                assert!(
+                    QueuedQueryModel::as_ref(ctx)
+                        .queue(conversation_id)
+                        .is_empty()
+                );
+            }
+            input.replace_buffer_content("/host/project/file", ctx);
+            assert!(!input.reject_unavailable_agent_command(ctx));
+        });
+    });
+}
+
+#[test]
+fn ownterm_queue_enter_and_send_now_preserve_unavailable_prompt_and_draft() {
+    App::test((), |mut app| async move {
+        let _queue_flag = FeatureFlag::QueueSlashCommand.override_enabled(true);
+        initialize_app(&mut app);
+        let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
+        let terminal_view_id = terminal.read(&app, |view, _| view.id());
+        let conversation_id = seed_active_conversation(&mut app, terminal_view_id);
+        let input = terminal.read(&app, |view, _| view.input().clone());
+        let text = "/handoff private";
+        let query_id = QueuedQueryModel::handle(&app).update(&mut app, |model, ctx| {
+            let id = model.append(
+                conversation_id,
+                QueuedQuery::new(text.to_owned(), QueuedQueryOrigin::QueueSlashCommand),
+                ctx,
+            );
+            model.append(
+                conversation_id,
+                QueuedQuery::new("next".to_owned(), QueuedQueryOrigin::QueueSlashCommand),
+                ctx,
+            );
+            id
+        });
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&input, |_, event: &super::Event, _| {
+                assert!(!matches!(
+                    event,
+                    super::Event::ExecuteAIQuery | super::Event::SendAgentPrompt { .. }
+                ));
+            });
+        });
+
+        let verify = |app: &App, draft: &str| {
+            input.read(app, |input, ctx| {
+                assert_eq!(input.buffer_text(ctx), draft);
+                let queue = QueuedQueryModel::as_ref(ctx).queue(conversation_id);
+                assert_eq!(queue.len(), 2);
+                assert_eq!(queue[0].id(), query_id);
+                assert_eq!(queue[0].text(), text);
+                assert_eq!(queue[1].text(), "next");
+            });
+        };
+        input.read(&app, |input, ctx| {
+            assert!(
+                input
+                    .queued_prompts_panel
+                    .as_ref()
+                    .unwrap()
+                    .as_ref(ctx)
+                    .enter_sends_queued_prompt(ctx)
+            );
+        });
+        input.update(&mut app, |input, ctx| input.input_enter(ctx));
+        verify(&app, "");
+
+        input.update(&mut app, |input, ctx| {
+            input.replace_buffer_content("local draft", ctx);
+            input.handle_queued_prompts_panel_event(
+                &QueuedPromptsPanelEvent::SendNow {
+                    conversation_id,
+                    query_id,
+                    text: text.to_owned(),
+                    is_command: false,
+                },
+                ctx,
+            );
+        });
+        verify(&app, "local draft");
+    });
+}
+
+#[test]
+fn ownterm_queue_nested_handoff_during_lrc_keeps_draft_without_enqueueing() {
+    App::test((), |mut app| async move {
+        let _agent_view = FeatureFlag::AgentView.override_enabled(false);
+        let _queue_flag = FeatureFlag::QueueSlashCommand.override_enabled(true);
+        initialize_app(&mut app);
+        let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
+        let conversation_id = simulate_agent_requested_lrc(&mut app, &terminal);
+        let input = terminal.read(&app, |view, _| view.input().clone());
+        let draft = "/queue /handoff private";
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&input, |_, event: &super::Event, _| {
+                assert!(!matches!(
+                    event,
+                    super::Event::ExecuteAIQuery | super::Event::SendAgentPrompt { .. }
+                ));
+            });
+        });
+        input.update(&mut app, |input, ctx| {
+            input.set_input_mode_agent(false, ctx);
+            input.replace_buffer_content(draft, ctx);
+            input.input_enter(ctx);
+        });
+        input.read(&app, |input, ctx| {
+            assert_eq!(input.buffer_text(ctx), draft);
+            assert!(
+                QueuedQueryModel::as_ref(ctx)
+                    .queue(conversation_id)
+                    .is_empty()
+            );
+        });
+    });
+}
+
+#[test]
+fn ownterm_queue_lrc_stops_before_reserved_prompt() {
+    App::test((), |mut app| async move {
+        let _agent_view = FeatureFlag::AgentView.override_enabled(false);
+        let _queue_flag = FeatureFlag::QueueSlashCommand.override_enabled(true);
+        initialize_app(&mut app);
+        let terminal = add_window_with_bootstrapped_terminal(&mut app, None, None).await;
+        let conversation_id = simulate_agent_requested_lrc(&mut app, &terminal);
+        let input = terminal.read(&app, |view, _| view.input().clone());
+        let prompts = ["/queue /queue /handoff private", "second"];
+        QueuedQueryModel::handle(&app).update(&mut app, |model, ctx| {
+            for prompt in prompts {
+                model.append(
+                    conversation_id,
+                    QueuedQuery::new(prompt.to_owned(), QueuedQueryOrigin::LrcAutoQueue),
+                    ctx,
+                );
+            }
+        });
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&input, |_, event: &super::Event, _| {
+                assert!(!matches!(
+                    event,
+                    super::Event::ExecuteAIQuery | super::Event::SendAgentPrompt { .. }
+                ));
+            });
+        });
+        terminal.update(&mut app, |view, ctx| {
+            view.send_lrc_queued_prompts(conversation_id, ctx);
+        });
+        QueuedQueryModel::handle(&app).read(&app, |model, _| {
+            assert_eq!(
+                model
+                    .queue(conversation_id)
+                    .iter()
+                    .map(|row| row.text())
+                    .collect::<Vec<_>>(),
+                prompts
+            );
+        });
+    });
+}

@@ -199,6 +199,17 @@ impl SshWarpifyCommand {
     }
 }
 
+/// A remote command can emit controls before login detection, even without an interactive shell.
+pub(crate) fn may_emit_remote_output(command: &str) -> bool {
+    lazy_static! {
+        static ref REMOTE: Regex = Regex::new(
+            r#"(?i)(?:^|[\s;|&('/"\\])(?:ssh(?:\.exe)?|mosh|sftp|scp|gcloud\s+compute\s+ssh|eb\s+ssh|doctl\s+compute\s+ssh|kubectl\s+exec|(?:docker|podman)\s+(?:exec|attach)|enter-pssession|invoke-command)(?:[\s'"]|$)"#,
+        )
+        .expect("remote output command regex");
+    }
+    REMOTE.is_match(command)
+}
+
 pub fn parse_interactive_ssh_command(command: &str) -> Option<InteractiveSshCommand> {
     match SshWarpifyCommand::matches(command) {
         Some(SshWarpifyCommand::Ssh) => InteractiveSshCommand::parse_ssh_command(command),

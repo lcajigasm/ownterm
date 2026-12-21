@@ -570,3 +570,31 @@ fn theme_command_is_registered_only_for_tui_mode() {
             .all(|command| command.kind != SlashCommandKind::Theme)
     );
 }
+
+#[test]
+fn ownterm_reserves_hosted_command_names_even_when_flags_hide_them() {
+    let registry = Registry::new();
+    for name in [
+        "/handoff",
+        "/remote-control",
+        "/fork-from",
+        "/changelog",
+        "/usage",
+        "/upgrade",
+        "/connect-grok",
+        "/host",
+        "/environment",
+        "/copy-debugging-id",
+    ] {
+        assert!(registry.unavailable_on_current_channel(name), "{name}");
+    }
+    for name in [
+        "/model",
+        "/api-keys",
+        "/host/config",
+        "/home/user",
+        "handoff",
+    ] {
+        assert!(!registry.unavailable_on_current_channel(name), "{name}");
+    }
+}

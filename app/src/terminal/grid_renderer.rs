@@ -32,6 +32,7 @@ use super::model::char_or_str::CharOrStr;
 use super::model::grid::RespectDisplayedOutput;
 use super::model::grid::grid_handler::{ContainsPoint, GridHandler, Link};
 use super::model::image_map::{ImagePlacementData, StoredImageMetadata};
+use super::model::image_store::TerminalImageStore;
 use super::model::terminal_model::RangeInModel;
 use crate::settings::EnforceMinimumContrast;
 use crate::terminal::grid_size_util::calculate_grid_baseline_position;
@@ -311,7 +312,7 @@ pub fn render_grid<'a>(
     use_ligature_rendering: bool,
     visible_cursor_shape: Option<CursorShape>,
     respect_displayed_output: RespectDisplayedOutput,
-    image_metadata: &HashMap<u32, StoredImageMetadata>,
+    image_metadata: &TerminalImageStore,
     bg_color_sampler: Option<&mut ColorSampler>,
     hide_cursor_cell: bool,
     ctx: &mut PaintContext,
@@ -489,7 +490,7 @@ fn render_grid_without_ligatures<'a>(
     obfuscate_secrets: ObfuscateSecrets,
     hovered_secret: Option<SecretHandle>,
     visible_cursor_shape: Option<CursorShape>,
-    image_metadata: &HashMap<u32, StoredImageMetadata>,
+    image_metadata: &TerminalImageStore,
     mut bg_color_sampler: Option<&mut ColorSampler>,
     hide_cursor_cell: bool,
     ctx: &mut PaintContext,
@@ -565,7 +566,7 @@ fn render_grid_without_ligatures<'a>(
             .partition(|image_placement| image_placement.z_index < 0);
 
         for image_placement in background_image_ids {
-            if let Some((image_metadata, image_placement_data)) = image_metadata
+            if let Some((metadata, image_placement_data)) = image_metadata
                 .get(&image_placement.image_id)
                 .zip(grid.get_image_placement_data(
                     image_placement.image_id,
@@ -579,8 +580,8 @@ fn render_grid_without_ligatures<'a>(
                     );
 
                 render_image(
-                    image_placement.image_id,
-                    image_metadata,
+                    image_metadata.namespace.asset_id(image_placement.image_id),
+                    metadata,
                     image_placement_data,
                     grid_origin,
                     glyph_offset,
@@ -593,7 +594,7 @@ fn render_grid_without_ligatures<'a>(
         if !foreground_image_ids.is_empty() {
             ctx.scene.start_layer(warpui::ClipBounds::ActiveLayer);
             for image_placement in foreground_image_ids {
-                if let Some((image_metadata, image_placement_data)) = image_metadata
+                if let Some((metadata, image_placement_data)) = image_metadata
                     .get(&image_placement.image_id)
                     .zip(grid.get_image_placement_data(
                         image_placement.image_id,
@@ -607,8 +608,8 @@ fn render_grid_without_ligatures<'a>(
                         );
 
                     render_image(
-                        image_placement.image_id,
-                        image_metadata,
+                        image_metadata.namespace.asset_id(image_placement.image_id),
+                        metadata,
                         image_placement_data,
                         grid_origin,
                         glyph_offset,
@@ -1002,7 +1003,7 @@ fn render_grid_with_ligatures<'a>(
     obfuscate_secrets: ObfuscateSecrets,
     hovered_secret: Option<SecretHandle>,
     visible_cursor_shape: Option<CursorShape>,
-    image_metadata: &HashMap<u32, StoredImageMetadata>,
+    image_metadata: &TerminalImageStore,
     mut bg_color_sampler: Option<&mut ColorSampler>,
     hide_cursor_cell: bool,
     ctx: &mut PaintContext,
@@ -1074,7 +1075,7 @@ fn render_grid_with_ligatures<'a>(
             .partition(|image_placement| image_placement.z_index < 0);
 
         for image_placement in background_image_ids {
-            if let Some((image_metadata, image_placement_data)) = image_metadata
+            if let Some((metadata, image_placement_data)) = image_metadata
                 .get(&image_placement.image_id)
                 .zip(grid.get_image_placement_data(
                     image_placement.image_id,
@@ -1088,8 +1089,8 @@ fn render_grid_with_ligatures<'a>(
                     );
 
                 render_image(
-                    image_placement.image_id,
-                    image_metadata,
+                    image_metadata.namespace.asset_id(image_placement.image_id),
+                    metadata,
                     image_placement_data,
                     grid_origin,
                     glyph_offset,
@@ -1102,7 +1103,7 @@ fn render_grid_with_ligatures<'a>(
         if !foreground_image_ids.is_empty() {
             ctx.scene.start_layer(warpui::ClipBounds::ActiveLayer);
             for image_placement in foreground_image_ids {
-                if let Some((image_metadata, image_placement_data)) = image_metadata
+                if let Some((metadata, image_placement_data)) = image_metadata
                     .get(&image_placement.image_id)
                     .zip(grid.get_image_placement_data(
                         image_placement.image_id,
@@ -1116,8 +1117,8 @@ fn render_grid_with_ligatures<'a>(
                         );
 
                     render_image(
-                        image_placement.image_id,
-                        image_metadata,
+                        image_metadata.namespace.asset_id(image_placement.image_id),
+                        metadata,
                         image_placement_data,
                         grid_origin,
                         glyph_offset,
@@ -1851,7 +1852,7 @@ fn render_glyph_svg(
 
 #[allow(clippy::too_many_arguments)]
 fn render_image(
-    image_id: u32,
+    asset_id: String,
     image_metadata: &StoredImageMetadata,
     image_placement_data: &ImagePlacementData,
     grid_origin: Vector2F,
@@ -1863,9 +1864,7 @@ fn render_image(
 
     let asset_cache = AssetCache::as_ref(app);
     let image = ImageCache::as_ref(app).image(
-        AssetSource::Raw {
-            id: image_id.to_string(),
-        },
+        AssetSource::Raw { id: asset_id },
         bounds,
         if image_metadata.preserve_aspect_ratio() {
             FitType::Contain
@@ -1885,7 +1884,7 @@ fn render_image(
             return;
         }
         _ => {
-            log::warn!("Could not load image to render (image id = {image_id})");
+            log::warn!("Could not load terminal image to render");
             return;
         }
     };

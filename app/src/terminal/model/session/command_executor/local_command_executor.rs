@@ -3,10 +3,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use command::r#async::Command;
+#[cfg(windows)]
+use command::r#async::JobGuard;
 use parking_lot::Mutex;
 
 use super::{CommandExecutor, CommandOutput, ExecuteCommandOptions};
@@ -44,27 +47,26 @@ fn terminate_process_group(process_group_id: u32) {
         }
     }
 }
-#[cfg(not(unix))]
-fn terminate_process_group(_: u32) {}
 
 #[derive(Debug, Default)]
 struct ActiveProcessGroups {
     process_groups: Mutex<HashMap<u32, Arc<ActiveProcessGroup>>>,
+    cancel_generation: AtomicUsize,
 }
 
 #[derive(Debug)]
 struct ActiveProcessGroup {
     id: u32,
+    #[cfg(windows)]
+    job: Mutex<Option<JobGuard>>,
 }
 
 impl ActiveProcessGroups {
-    fn register(&self, process_group_id: u32) -> Arc<ActiveProcessGroup> {
-        let process_group = Arc::new(ActiveProcessGroup {
-            id: process_group_id,
-        });
+    fn register(&self, group: ActiveProcessGroup) -> Arc<ActiveProcessGroup> {
+        let process_group = Arc::new(group);
         self.process_groups
             .lock()
-            .insert(process_group_id, process_group.clone());
+            .insert(process_group.id, process_group.clone());
         process_group
     }
 
@@ -86,17 +88,22 @@ impl ActiveProcessGroups {
 
     fn cancel(&self, process_group: &Arc<ActiveProcessGroup>) {
         if self.remove(process_group) {
+            #[cfg(unix)]
             terminate_process_group(process_group.id);
+            #[cfg(windows)]
+            if let Some(job) = process_group.job.lock().take() {
+                // Close the kill-on-close handle even if explicit termination fails.
+                job.terminate();
+            }
         }
     }
 
     fn cancel_all(&self) {
-        let process_groups = self
-            .process_groups
-            .lock()
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
+        let process_groups = {
+            let groups = self.process_groups.lock();
+            self.cancel_generation.fetch_add(1, Ordering::SeqCst);
+            groups.values().cloned().collect::<Vec<_>>()
+        };
         for process_group in process_groups {
             self.cancel(&process_group);
         }
@@ -109,12 +116,24 @@ struct SpawnedChildCleanup {
 }
 
 impl SpawnedChildCleanup {
-    fn new(process_group_id: u32, active_process_groups: Arc<ActiveProcessGroups>) -> Self {
-        let process_group = active_process_groups.register(process_group_id);
-        Self {
-            process_group: Some(process_group),
-            active_process_groups,
+    fn register(
+        group: ActiveProcessGroup,
+        groups: &Arc<ActiveProcessGroups>,
+        generation: usize,
+    ) -> std::io::Result<Self> {
+        let cleanup = Self {
+            process_group: Some(groups.register(group)),
+            active_process_groups: groups.clone(),
+        };
+        // A concurrent cancellation either sees the registered command or changes
+        // the generation while spawn is in progress. Dropping cleanup stops the latter.
+        if groups.cancel_generation.load(Ordering::SeqCst) != generation {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Command cancelled during startup",
+            ));
         }
+        Ok(cleanup)
     }
 
     fn complete(mut self) {
@@ -147,7 +166,7 @@ impl CommandBuilder<'_> {
             #[cfg(windows)]
             CommandBuilder::CmdExe => {
                 use command::windows::CommandExt as _;
-                let mut command = Command::new_with_process_group("cmd.exe");
+                let mut command = Command::new_in_job("cmd.exe");
                 command.args(["/Q", "/C"]);
                 command.raw_arg(command_string);
                 command
@@ -163,7 +182,7 @@ impl CommandBuilder<'_> {
                         log::warn!("local_shell_path was None for a local session");
                         shell_type.name()
                     });
-                let mut command = Command::new_with_process_group(program_to_execute);
+                let mut command = Command::new_in_job(program_to_execute);
                 if let Some(shell_config_flag) = shell_config_flag {
                     command.arg(shell_config_flag);
                 }
@@ -315,15 +334,31 @@ impl LocalCommandExecutor {
         // The purpose of the executor is to produce output. If the child
         // has been dropped, there's no way to get the output anymore,
         // so there's no need for the process itself to stick around.
-        let child = command_process
+        command_process
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
 
-        let child_cleanup =
-            SpawnedChildCleanup::new(child.id(), self.active_process_groups.clone());
+        let groups = &self.active_process_groups;
+        let generation = groups.cancel_generation.load(Ordering::SeqCst);
+        #[cfg(unix)]
+        let (child, child_cleanup) = {
+            let child = command_process.spawn()?;
+            let group = ActiveProcessGroup { id: child.id() };
+            (
+                child,
+                SpawnedChildCleanup::register(group, groups, generation)?,
+            )
+        };
+        #[cfg(windows)]
+        let (child, child_cleanup) = command_process.spawn_in_job_with(|id, job| {
+            let group = ActiveProcessGroup {
+                id,
+                job: Mutex::new(Some(job)),
+            };
+            SpawnedChildCleanup::register(group, groups, generation)
+        })?;
 
         let output = child
             .output()

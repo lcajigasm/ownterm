@@ -64,6 +64,24 @@ pub enum CommandSearchItemAction {
     TranslateUsingWarpAI,
 }
 
+impl CommandSearchItemAction {
+    pub(crate) fn requires_warp_services(&self) -> bool {
+        match self {
+            Self::AcceptHistory(_)
+            | Self::ExecuteHistory(_)
+            | Self::AcceptAIQuery(_)
+            | Self::RunAIQuery(_) => false,
+            Self::AcceptWorkflow(AcceptedWorkflow::Local { workflow, source }) => {
+                crate::workspace::workflow_requires_warp_services(workflow, *source)
+            }
+            Self::AcceptWorkflow(AcceptedWorkflow::Cloud { .. })
+            | Self::AcceptEnvVarCollection(_)
+            | Self::OpenWarpAI
+            | Self::TranslateUsingWarpAI => true,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "searcher_tests.rs"]
 mod tests;

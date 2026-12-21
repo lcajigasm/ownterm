@@ -2452,10 +2452,14 @@ impl AIConversation {
                     cost_in_cents: 0.0,
                 });
 
-            entry.total_input += usage.total_input;
-            entry.output += usage.output;
-            entry.input_cache_read += usage.input_cache_read;
-            entry.input_cache_write += usage.input_cache_write;
+            entry.total_input = entry.total_input.saturating_add(usage.total_input);
+            entry.output = entry.output.saturating_add(usage.output);
+            entry.input_cache_read = entry
+                .input_cache_read
+                .saturating_add(usage.input_cache_read);
+            entry.input_cache_write = entry
+                .input_cache_write
+                .saturating_add(usage.input_cache_write);
             entry.cost_in_cents += usage.cost_in_cents;
         }
 

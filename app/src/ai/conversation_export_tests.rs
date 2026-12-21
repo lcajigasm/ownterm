@@ -39,9 +39,14 @@ fn export_writes_markdown_and_reports_overwrites() {
     let directory = tempdir().unwrap();
     let directory_path = directory.path().to_string_lossy();
 
-    let first =
-        export_conversation_markdown(Some(&directory_path), Some("conversation"), None, "# First")
-            .unwrap();
+    let first = export_conversation_markdown(
+        Some(&directory_path),
+        Some("conversation"),
+        None,
+        "# First",
+        &CredentialRedactor::default(),
+    )
+    .unwrap();
     assert_eq!(first.path(), directory.path().join("conversation.md"));
     assert!(!first.overwrote_existing());
     assert_eq!(std::fs::read_to_string(first.path()).unwrap(), "# First");
@@ -51,6 +56,7 @@ fn export_writes_markdown_and_reports_overwrites() {
         Some("conversation.md"),
         None,
         "# Second",
+        &CredentialRedactor::default(),
     )
     .unwrap();
     assert!(second.overwrote_existing());
@@ -66,6 +72,7 @@ fn missing_subdirectory_returns_a_friendly_error() {
         Some("missing/conversation.md"),
         None,
         "content",
+        &CredentialRedactor::default(),
     )
     .unwrap_err();
 
@@ -80,4 +87,34 @@ fn missing_subdirectory_returns_a_friendly_error() {
             directory.path().join("missing").display()
         )
     );
+}
+
+#[test]
+fn ownterm_export_protects_contents_filenames_and_errors() {
+    let directory = tempdir().unwrap();
+    let root = directory.path().to_str();
+    let key = "fixture-test-credential";
+    let redactor = CredentialRedactor::with_credentials([key]);
+    let export = export_conversation_markdown(
+        root,
+        None,
+        Some(key),
+        &format!("before {key} after"),
+        &redactor,
+    )
+    .unwrap();
+    assert!(!export.path().to_string_lossy().contains(key));
+    assert_eq!(
+        std::fs::read_to_string(export.path()).unwrap(),
+        "before [REDACTED] after"
+    );
+    let error = export_conversation_markdown(root, Some(key), None, key, &redactor).unwrap_err();
+    assert!(!format!("{error:?} {error} {}", error.user_message()).contains(key));
+    let cwd = directory.path().join(key);
+    std::fs::create_dir(&cwd).unwrap();
+    let error = export_conversation_markdown(cwd.to_str(), Some("export"), None, key, &redactor)
+        .unwrap_err();
+    assert!(!format!("{error:?} {error} {}", error.user_message()).contains(key));
+    assert_eq!(cwd.read_dir().unwrap().count(), 0);
+    assert_eq!(directory.path().read_dir().unwrap().count(), 2);
 }

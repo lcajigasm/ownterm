@@ -3,6 +3,7 @@ use warp::tui_export::{
     ImageContext, ParsedSlashCommandInput, PendingAttachment, SlashCommandDataSource as _,
     register_tui_session_view_test_singletons, slash_commands,
 };
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_core::settings::Setting as _;
 use warp_editor::model::CoreEditorModel;
@@ -66,7 +67,7 @@ fn dispatch(
     .expect("keystroke dispatch succeeds")
 }
 
-fn submit_handoff(app: &mut App, fixture: &Fixture, text: &str) -> ViewHandle<TuiHandoffBlock> {
+fn submit_input(app: &mut App, fixture: &Fixture, text: &str) {
     fixture.view.update(app, |view, ctx| {
         view.input_view.update(ctx, |input, ctx| {
             input.set_text(text, ctx);
@@ -80,6 +81,10 @@ fn submit_handoff(app: &mut App, fixture: &Fixture, text: &str) -> ViewHandle<Tu
         &[fixture.view.id(), input_id],
         "enter",
     ));
+}
+
+fn submit_handoff(app: &mut App, fixture: &Fixture, text: &str) -> ViewHandle<TuiHandoffBlock> {
+    submit_input(app, fixture, text);
     fixture.view.read(app, |view, ctx| {
         view.active_handoff(ctx).expect("handoff card is installed")
     })
@@ -127,9 +132,16 @@ fn slash_menu_selection_inserts_handoff_for_optional_prompt_composition() {
     App::test((), |mut app| async move {
         let fixture = fixture(&mut app);
         fixture.view.update(&mut app, |view, ctx| {
+            view.input_view
+                .update(ctx, |input, ctx| input.set_text("draft", ctx));
             view.select_tui_slash_command(&slash_commands::MOVE_TO_CLOUD, ctx);
         });
-        assert_eq!(input_text(&app, &fixture), "/handoff ");
+        let expected = if ChannelState::channel() == Channel::Oss {
+            "draft"
+        } else {
+            "/handoff "
+        };
+        assert_eq!(input_text(&app, &fixture), expected);
     });
 }
 
@@ -152,6 +164,24 @@ fn no_environment_card_has_top_padding_and_ctrl_c_restores_prompt_and_images() {
                 );
             });
         });
+        if ChannelState::channel() == Channel::Oss {
+            for draft in [
+                "/handoff finish the task",
+                "/handoff",
+                "/cloud-agent finish",
+                "/voice transcribe this",
+            ] {
+                submit_input(&mut app, &fixture, draft);
+                assert_eq!(input_text(&app, &fixture), draft);
+                fixture.view.read(&app, |view, ctx| {
+                    assert!(view.active_handoff(ctx).is_none());
+                    assert!(view.transient_hint.current().is_some_and(|(message, _)| message.contains("unavailable")), "draft={draft}, hint={:?}, editor={}, shell={}", view.transient_hint.current().map(|(message, _)| message),view.input_target().agent_editor_owns_input(), view.is_shell_mode(ctx));
+                    assert!(matches!(view.ai_context_model.as_ref(ctx).pending_attachments(),
+                        [PendingAttachment::Image(image)] if image.data == "aW1hZ2U=" && image.file_name == "context.png"));
+                });
+            }
+            return;
+        }
         let handoff = submit_handoff(&mut app, &fixture, "/handoff finish the task");
 
         assert_eq!(input_text(&app, &fixture), "");
@@ -246,6 +276,19 @@ fn settings_invalidation_restores_the_draft_and_repeated_submission_keeps_one_ca
     let _local_cloud = FeatureFlag::HandoffLocalCloud.override_enabled(true);
     App::test((), |mut app| async move {
         let fixture = fixture(&mut app);
+        if ChannelState::channel() == Channel::Oss {
+            fixture.view.update(&mut app, |view, ctx| {
+                view.input_view.update(ctx, |input, ctx| {
+                    input.set_text("/handoff preserve me", ctx)
+                });
+                for prompt in ["preserve me", "second"] {
+                    view.start_handoff(Some(&prompt.to_owned()), ctx);
+                    assert!(view.active_handoff(ctx).is_none());
+                }
+            });
+            assert_eq!(input_text(&app, &fixture), "/handoff preserve me");
+            return;
+        }
         let handoff = submit_handoff(&mut app, &fixture, "/handoff preserve me");
         fixture.view.update(&mut app, |view, ctx| {
             view.execute_tui_slash_command(
@@ -280,7 +323,13 @@ fn privacy_invalidation_restores_the_draft_and_removes_handoff_from_commands() {
     let _local_cloud = FeatureFlag::HandoffLocalCloud.override_enabled(true);
     App::test((), |mut app| async move {
         let fixture = fixture(&mut app);
-        submit_handoff(&mut app, &fixture, "/handoff preserve privacy draft");
+        let draft = "/handoff preserve privacy draft";
+        let oss = ChannelState::channel() == Channel::Oss;
+        if oss {
+            submit_input(&mut app, &fixture, draft);
+        } else {
+            submit_handoff(&mut app, &fixture, draft);
+        }
 
         warp::settings::PrivacySettings::handle(&app).update(&mut app, |privacy_settings, ctx| {
             privacy_settings.is_cloud_conversation_storage_enabled = false;
@@ -292,7 +341,10 @@ fn privacy_invalidation_restores_the_draft_and_removes_handoff_from_commands() {
             );
         });
 
-        assert_eq!(input_text(&app, &fixture), "preserve privacy draft");
+        assert_eq!(
+            input_text(&app, &fixture),
+            if oss { draft } else { "preserve privacy draft" }
+        );
         fixture.view.read(&app, |view, ctx| {
             assert!(view.active_handoff(ctx).is_none());
             assert!(!matches!(
@@ -327,6 +379,16 @@ fn long_running_command_rejection_preserves_the_full_local_draft() {
         assert_eq!(input_text(&app, &fixture), "/handoff keep this prompt");
         fixture.view.read(&app, |view, ctx| {
             assert!(view.active_handoff(ctx).is_none());
+            if ChannelState::channel() == Channel::Oss {
+                assert!(
+                    view.terminal_model
+                        .lock()
+                        .block_list()
+                        .active_block()
+                        .is_active_and_long_running()
+                );
+                return;
+            }
             assert!(
                 view.transient_hint
                     .current()

@@ -6,14 +6,15 @@
 //! allowing authentication to complete in the background.
 
 use std::io::{self, IsTerminal as _, Read as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ai::LLMProvider;
 use ai::api_keys::ApiKeyManager;
 use anyhow::{Context, Result, anyhow};
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
-use inquire::{InquireError, Password, PasswordDisplayMode};
+use inquire::{Confirm, InquireError, Password, PasswordDisplayMode};
+use ownterm_provider::{ENV_API_KEY, ModelCatalog, ProviderForm, profiles};
 use sha2::{Digest, Sha256};
 use warp::settings::{TuiThemeSettings, TuiZeroStateSettings, TuiZeroStateSettingsChangedEvent};
 #[cfg(feature = "voice_input")]
@@ -23,7 +24,7 @@ use warp::tui_export::{
     ServerApiProvider, ServerConversationToken, authenticate_then_execute,
 };
 use warp::{TuiLoginEvent, TuiLoginModel, TuiLoginPhase};
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::settings::Setting as _;
 use warp_core::telemetry::TelemetryEvent as _;
 use warp_errors::report_error;
@@ -68,7 +69,7 @@ struct TuiArgs {
     auto_approve: bool,
 
     /// API key for non-interactive authentication.
-    #[arg(long, env = "WARP_API_KEY", hide = true)]
+    #[arg(long, hide = true)]
     api_key: Option<String>,
 
     /// Securely store a model-provider API key for OwnTerm Agent CLI.
@@ -90,6 +91,24 @@ struct TuiArgs {
     clear_provider_api_key: Option<LLMProvider>,
 }
 
+impl TuiArgs {
+    fn for_channel(mut self, channel: Channel) -> Result<Self> {
+        if channel == Channel::Oss {
+            if self.api_key.is_some()
+                || self.resume.is_some()
+                || matches!(self.command, Some(TuiCommand::GetGitAccessJwt { .. }))
+            {
+                return Err(anyhow!(
+                    "Hosted sessions and account credentials are unavailable in OwnTerm. Use configure-provider for model settings."
+                ));
+            }
+        } else if self.api_key.is_none() {
+            self.api_key = std::env::var("WARP_API_KEY").ok();
+        }
+        Ok(self)
+    }
+}
+
 enum ProviderApiKeyCommand {
     Set {
         provider: LLMProvider,
@@ -107,7 +126,7 @@ enum ProviderApiKeyCommand {
 // about to run, without building the full GUI app binary just for that.
 #[derive(Debug, Subcommand)]
 enum TuiCommand {
-    /// Print the JSON schema for the current Warp channel's settings and exit.
+    /// Print the JSON schema for the current settings and exit.
     DumpSettingsSchema {
         /// Write the schema to this path instead of standard output.
         output_path: Option<PathBuf>,
@@ -121,9 +140,17 @@ enum TuiCommand {
         /// Override the preset endpoint. HTTP is accepted only on loopback.
         #[arg(long)]
         base_url: Option<String>,
+        /// Credential variable name. Omit to keep the current one for the same provider and endpoint.
+        #[arg(long)]
+        api_key_env: Option<String>,
         /// Destination file. Defaults to `~/.ownterm/provider.env`.
         #[arg(long)]
         file: Option<PathBuf>,
+    },
+    /// Manage local provider configurations under ~/.ownterm/profiles.
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
     },
     /// Rank available models for a prompt. Probes loopback servers only.
     Auto {
@@ -133,6 +160,9 @@ enum TuiCommand {
     },
     /// Pin `provider/model` for this session. `auto` clears the pin.
     PinModel {
+        /// Numeric ID from the target shell ($WARP_SESSION_ID).
+        #[arg(long)]
+        session: u64,
         /// `provider/model`, a unique model id, or `auto` to clear.
         model: String,
     },
@@ -148,15 +178,42 @@ enum TuiCommand {
         #[arg(long)]
         live: bool,
     },
+    /// Review local project instructions before sharing them with a model.
+    Rules {
+        /// Absolute working directory of the agent session. Defaults to the current directory.
+        #[arg(long, global = true)]
+        root: Option<PathBuf>,
+        #[command(subcommand)]
+        action: RuleAction,
+    },
     /// Save or list command workflows in `~/.ownterm/workflows`.
     Workflow {
         #[command(subcommand)]
         action: WorkflowAction,
     },
-    /// Generate a new Git access token for warp-hosted factory definitions
-    /// for the current user.
     #[command(hide = true)]
     GetGitAccessJwt { factory_id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum RuleAction {
+    /// Review a rule, or list common project files and their approval status.
+    List {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Confirm the displayed contents and digest in an interactive terminal.
+    Trust {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        sha256: String,
+    },
+    /// Remove a grant even if the file no longer exists.
+    Revoke {
+        #[arg(long)]
+        file: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -184,23 +241,280 @@ enum WorkflowAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum ProfileAction {
+    /// List local profile names.
+    List,
+    /// Save a new profile without storing a credential.
+    Create {
+        name: String,
+        #[arg(long)]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Environment variable name, never the API key itself.
+        #[arg(long)]
+        api_key_env: Option<String>,
+    },
+    /// Describe a saved template without applying environment overrides or checking credentials.
+    Show { name: String },
+    /// Explain active process settings and credential source offline, excluding per-terminal pins.
+    Diagnose,
+    /// Test the saved profile without selecting it. Use "profile show" for an offline summary.
+    #[command(group(clap::ArgGroup::new("probe").required(true).args(["catalog", "inference"])))]
+    Test {
+        name: String,
+        /// Fetch only the model catalog. Does not send a prompt.
+        #[arg(long)]
+        catalog: bool,
+        /// Send only "Reply with OK." to the saved model. May incur a charge.
+        #[arg(long, requires = "confirm_cost")]
+        inference: bool,
+        /// Allow the potentially billable inference request.
+        #[arg(long, conflicts_with = "catalog")]
+        confirm_cost: bool,
+    },
+    /// Print the file path for use as OWNTERM_PROVIDER_FILE.
+    Path { name: String },
+    /// Copy an existing profile under a new name.
+    Duplicate { source: String, destination: String },
+    /// Import provider.env or the current OWNTERM_PROVIDER_FILE if no path is supplied.
+    Import { name: String, path: Option<PathBuf> },
+    /// Remove only the named profile. Leaves the credential untouched.
+    Delete {
+        name: String,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+}
+
+mod profile_diagnostics;
+
+fn run_profile_command(action: ProfileAction) -> Result<()> {
+    match action {
+        ProfileAction::List => {
+            for name in profiles::list().map_err(anyhow::Error::msg)? {
+                println!("{name}");
+            }
+        }
+        ProfileAction::Create {
+            name,
+            provider,
+            model,
+            base_url,
+            api_key_env,
+        } => {
+            let form = ProviderForm {
+                provider,
+                model,
+                base_url: base_url.unwrap_or_default(),
+                api_key_env: api_key_env.unwrap_or_else(|| ENV_API_KEY.to_owned()),
+            };
+            profiles::create(&name, &form).map_err(anyhow::Error::msg)?;
+        }
+        ProfileAction::Show { name } => {
+            let form = profiles::load(&name).map_err(anyhow::Error::msg)?;
+            println!("Saved template (overrides not applied, credentials not checked)");
+            println!("{}", profiles::describe(&form).map_err(anyhow::Error::msg)?);
+        }
+        ProfileAction::Diagnose => return profile_diagnostics::run(),
+        ProfileAction::Test {
+            name,
+            catalog,
+            inference,
+            confirm_cost,
+        } => {
+            let mode = match (catalog, inference, confirm_cost) {
+                (true, false, false) => ProfileProbe::Catalog,
+                (false, true, true) => ProfileProbe::Inference,
+                _ => anyhow::bail!("Choose --catalog or --inference --confirm-cost."),
+            };
+            return test_named_profile(&name, mode);
+        }
+        ProfileAction::Path { name } => {
+            profiles::load(&name).map_err(anyhow::Error::msg)?;
+            let path = profiles::path(&name).map_err(anyhow::Error::msg)?;
+            let path = path
+                .to_str()
+                .filter(|value| !value.chars().any(char::is_control))
+                .context("The profile path cannot be printed safely.")?;
+            println!("{path}");
+        }
+        ProfileAction::Duplicate {
+            source,
+            destination,
+        } => {
+            profiles::duplicate(&source, &destination).map_err(anyhow::Error::msg)?;
+        }
+        ProfileAction::Import { name, path } => {
+            let path = match path {
+                Some(path) => path,
+                None => ownterm_provider::default_provider_file_path()?,
+            };
+            profiles::import(&name, &path).map_err(anyhow::Error::msg)?;
+        }
+        ProfileAction::Delete { name, yes } => {
+            anyhow::ensure!(yes, "Use --yes to delete this profile.");
+            profiles::delete(&name).map_err(anyhow::Error::msg)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ProfileProbe {
+    Catalog,
+    Inference,
+}
+
+fn test_named_profile(name: &str, mode: ProfileProbe) -> Result<()> {
+    let form = profiles::load(name).map_err(anyhow::Error::msg)?;
+    let path = profiles::path(name).map_err(anyhow::Error::msg)?;
+    let catalog = ModelCatalog::for_profile(
+        &form.provider,
+        Some(&form.base_url),
+        Some(&form.api_key_env),
+        &path,
+    )
+    .map_err(|_| anyhow!("Invalid profile endpoint or credential configuration."))?;
+    let model = form.model;
+    if matches!(mode, ProfileProbe::Inference) {
+        anyhow::ensure!(
+            !model.eq_ignore_ascii_case(ownterm_provider::AUTO_MODEL)
+                && !model.eq_ignore_ascii_case("cli-agent-auto"),
+            "Choose a specific model before testing inference."
+        );
+    }
+    if let Some((_, key)) = catalog.env_key() {
+        return run_profile_probe(mode, &catalog, &model, Some(&key));
+    }
+    warp::run_tui_cli_command(Box::new(move |ctx| {
+        let key = warp::tui_export::stored_catalog_key(&catalog, ctx);
+        let result = run_profile_probe(mode, &catalog, &model, key.as_deref());
+        ctx.terminate_app(TerminationMode::ForceTerminate, result.err().map(Err));
+    }))
+}
+
+fn run_profile_probe(
+    mode: ProfileProbe,
+    catalog: &ModelCatalog,
+    model: &str,
+    key: Option<&str>,
+) -> Result<()> {
+    // The secure-storage entry point can already be running inside an async runtime.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("Cannot start the provider test runtime.")?;
+            match mode {
+                ProfileProbe::Catalog => {
+                    let ids = runtime.block_on(catalog.fetch(key))
+                        .map_err(|_| anyhow!("Catalog test failed. Check the endpoint and credentials."))?;
+                    let listed = if ids.iter().any(|id| id == model) { "listed" } else { "not listed" };
+                    let unit = if ids.len() == 1 { "model" } else { "models" };
+                    println!("Catalog OK. {} {unit} returned. Configured model {listed}.", ids.len());
+                }
+                ProfileProbe::Inference => {
+                    runtime.block_on(catalog.probe_inference(model, key))
+                        .map_err(|_| anyhow!("Inference test failed. Check the endpoint, model and credentials."))?;
+                    println!("Inference OK.");
+                }
+            }
+            Ok(())
+        })
+        .join()
+        .map_err(|_| anyhow!("Provider test stopped unexpectedly."))?
+    })
+}
+
+fn check_cli_path(path: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !path.as_os_str().is_empty() && !path.to_string_lossy().chars().any(char::is_control),
+        "Use a nonempty path without control characters."
+    );
+    Ok(())
+}
+
+fn check_cli_directory(dir: &Path) -> Result<()> {
+    match dir.symlink_metadata() {
+        Ok(info) => anyhow::ensure!(info.is_dir(), "Expected a directory, not a link or file."),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+fn previous_key_env(path: &Path, provider: &str, base_url: &str) -> Result<Option<String>> {
+    match path.symlink_metadata() {
+        Ok(info) => anyhow::ensure!(info.is_file(), "Expected a regular provider file."),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let Some(previous) = ownterm_provider::load_provider_form(path)
+        .map_err(|_| anyhow!("Cannot preserve the credential variable from the existing provider file. Check its contents or set --api-key-env explicitly."))?
+    else {
+        return Ok(None);
+    };
+    let Some(preset) = ownterm_provider::find_preset(provider) else {
+        return Ok(None);
+    };
+    if ownterm_provider::find_preset(&previous.provider) != Some(preset) {
+        return Ok(None);
+    }
+    let endpoint = |url: &str| {
+        let base = match url.trim() {
+            "" => preset.default_base_url?,
+            base => base,
+        };
+        ownterm_provider::endpoint_url_for_protocol(base, preset.protocol).ok()
+    };
+    let Some(target) = endpoint(base_url) else {
+        return Ok(None);
+    };
+    Ok((endpoint(&previous.base_url) == Some(target)).then_some(previous.api_key_env))
+}
+
 fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()> {
     match command {
         TuiCommand::DumpSettingsSchema { output_path } => {
             warp::features::init_feature_flags();
             warp::settings::dump_settings_schema(output_path.as_deref())
         }
+        TuiCommand::Profile { action } => run_profile_command(action),
         TuiCommand::ConfigureProvider {
             provider,
             model,
             base_url,
+            api_key_env,
             file,
         } => {
             let path = match file {
                 Some(path) => path,
                 None => ownterm_provider::default_provider_file_path()?,
             };
-            ownterm_provider::write_provider_file(&path, &provider, &model, base_url.as_deref())?;
+            check_cli_path(&path)?;
+            if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                // Check before reading a previous credential variable from the destination.
+                check_cli_directory(parent)?;
+            }
+            let base_url = base_url.unwrap_or_default();
+            let api_key_env = match api_key_env {
+                Some(name) => name,
+                None => previous_key_env(&path, &provider, &base_url)?
+                    .unwrap_or_else(|| ENV_API_KEY.to_owned()),
+            };
+            let form = ProviderForm {
+                provider,
+                model,
+                base_url,
+                api_key_env,
+            };
+            ownterm_provider::save_provider_form(&path, &form)
+                .map_err(|message| anyhow!(message))?;
             println!("{}", path.display());
             Ok(())
         }
@@ -211,13 +525,13 @@ fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()
             }
             Ok(())
         }
-        TuiCommand::PinModel { model } => {
-            ownterm_provider::write_session_pin(&model).map_err(|message| anyhow!(message))?;
-            let pin = ownterm_provider::read_session_pin_text();
-            if pin.is_empty() {
-                println!("Cleared the session pin.");
-            } else {
-                println!("{pin}");
+        TuiCommand::PinModel { model, session } => {
+            // Reading back a cleared pin reports the environment fallback or a concurrent writer.
+            let pin = ownterm_provider::normalize_pin(&model).map_err(anyhow::Error::msg)?;
+            ownterm_provider::write_session_pin(session, &model).map_err(anyhow::Error::msg)?;
+            match pin {
+                Some((provider, model)) => println!("{provider}/{model}"),
+                None => println!("Cleared the session pin."),
             }
             Ok(())
         }
@@ -226,22 +540,33 @@ fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()
             base_url,
             live,
         } => {
-            let url =
-                ownterm_provider::models_list_url_for_provider(&provider, base_url.as_deref())?;
-            if live {
-                let ids = fetch_live_model_ids(&provider, &url)?;
-                ownterm_provider::store_cached_models(&provider, &ids)?;
-                for id in &ids {
-                    println!("{id}");
+            let catalog =
+                ownterm_provider::ModelCatalog::configured(&provider, base_url.as_deref())?;
+            if !live {
+                if let Some(snapshot) = catalog.snapshot() {
+                    for id in snapshot.ids {
+                        println!("{id}");
+                    }
+                    println!("# Cached {}s ago", snapshot.age_seconds);
+                } else {
+                    for id in ownterm_provider::suggested_models(&provider) {
+                        println!("{id}");
+                    }
+                    println!("# Built-in suggestions");
                 }
-            } else {
-                for id in ownterm_provider::available_models(&provider) {
-                    println!("{id}");
-                }
+                println!("# {}", catalog.url);
+                return Ok(());
             }
-            println!("# {url}");
-            Ok(())
+            if let Some((_, key)) = catalog.env_key() {
+                return print_live_catalog(&catalog, Some(key));
+            }
+            warp::run_tui_cli_command(Box::new(move |ctx| {
+                let key = warp::tui_export::stored_catalog_key(&catalog, ctx);
+                let result = print_live_catalog(&catalog, key);
+                ctx.terminate_app(TerminationMode::ForceTerminate, result.err().map(Err));
+            }))
         }
+        TuiCommand::Rules { root, action } => run_rule_command(root, action),
         TuiCommand::Workflow { action } => run_workflow_command(action),
         TuiCommand::GetGitAccessJwt { factory_id } => {
             if ChannelState::channel() == warp_core::channel::Channel::Oss {
@@ -297,47 +622,136 @@ fn run_provider_command(command: TuiCommand, api_key: Option<&str>) -> Result<()
     }
 }
 
-fn fetch_live_model_ids(provider: &str, url: &ownterm_provider::Url) -> Result<Vec<String>> {
-    let preset = ownterm_provider::find_preset(provider);
-    let provider_id = preset.map(|preset| preset.id).unwrap_or(provider);
-    let protocol = preset
-        .map(|preset| preset.protocol)
-        .unwrap_or(ownterm_provider::ApiProtocol::OpenAiChatCompletions);
-    let api_key =
-        ownterm_provider::resolve_provider_env_key(provider_id, None).map(|(_, value)| value);
-    let headers =
-        ownterm_provider::request_headers_for(provider_id, protocol, url, api_key.as_deref());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("failed to initialize async runtime for /models request")?;
-    let body = runtime.block_on(async {
-        let client = http_client::Client::new_external();
-        let mut req = client.get(url.as_str());
-        for (name, value) in headers {
-            req = req.header(name, value);
-        }
-        let response = req
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await
-            .with_context(|| format!("failed to reach {url}"))?;
-        if !response.status().is_success() {
-            anyhow::bail!("{url} returned HTTP {}", response.status());
-        }
-        response
-            .text()
-            .await
-            .with_context(|| format!("failed to read {url}"))
+fn print_live_catalog(catalog: &ownterm_provider::ModelCatalog, key: Option<String>) -> Result<()> {
+    let ids = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .context("failed to initialize async runtime for /models request")?
+                    .block_on(catalog.fetch(key.as_deref()))
+            })
+            .join()
+            .map_err(|_| anyhow!("Model discovery stopped unexpectedly"))?
     })?;
-    ownterm_provider::parse_model_ids(&body)
+    catalog.store(&ids)?;
+    for id in ids {
+        println!("{id}");
+    }
+    println!("# Live {}", catalog.url);
+    Ok(())
+}
+
+const PROJECT_HOOKS: &str = ".cursor/hooks.json";
+
+fn is_project_hook(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("hooks.json"))
+        && file
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case(".cursor"))
+}
+
+fn show_rule(root: &Path, file: &Path) -> Result<String> {
+    let preview = ownterm_provider::preview_rule(root, file)?;
+    let status = if is_project_hook(&preview.path) {
+        "project hooks · preview only · not activated"
+    } else if preview.trusted {
+        "trusted"
+    } else {
+        "untrusted"
+    };
+    println!("{:?} ({status})", preview.path);
+    for line in preview.content.split('\n') {
+        println!("| {line:?}");
+    }
+    println!("SHA-256 {}", preview.sha256);
+    Ok(preview.sha256)
+}
+
+fn run_rule_command(root: Option<PathBuf>, action: RuleAction) -> Result<()> {
+    let root = match root {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
+    match action {
+        RuleAction::List { file: Some(file) } => {
+            show_rule(&root, &file)?;
+        }
+        RuleAction::List { file: None } => {
+            if root
+                .join(".cursor")
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_dir())
+                && root.join(PROJECT_HOOKS).symlink_metadata().is_ok()
+            {
+                println!(
+                    "Project hooks are inactive. Review locally with ownterm-tui rules list --file {PROJECT_HOOKS}"
+                );
+            }
+            let mut count = 0;
+            for name in [
+                ".ownterm/rules.md",
+                "AGENTS.md",
+                "CLAUDE.md",
+                "WARP.md",
+                ".cursorrules",
+            ] {
+                if root.join(name).try_exists()? {
+                    show_rule(&root, Path::new(name))?;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                println!(
+                    "No standard project rule files found. Use --file to review another path."
+                );
+            }
+        }
+        RuleAction::Trust { file, sha256 } => {
+            if is_project_hook(&root.join(&file)) {
+                return Err(anyhow!(
+                    "Project hooks are preview only and cannot be approved as rules."
+                ));
+            }
+            if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                return Err(anyhow!(
+                    "Review and approve rules in an interactive terminal."
+                ));
+            }
+            let digest = show_rule(&root, &file)?;
+            if !digest.eq_ignore_ascii_case(&sha256) {
+                return Err(anyhow!(
+                    "Rule digest changed. Review it again before approving."
+                ));
+            }
+            if !Confirm::new("Allow this exact rule as model instructions for this directory?")
+                .with_default(false)
+                .prompt()?
+            {
+                return Err(anyhow!("Rule approval cancelled."));
+            }
+            ownterm_provider::trust_rule(&root, &file, &digest)?;
+            println!("Approved this version of the rule.");
+        }
+        RuleAction::Revoke { file } => {
+            ownterm_provider::revoke_rule(&root, &file)?;
+            println!("Rule approval removed.");
+        }
+    }
+    Ok(())
 }
 
 fn workflow_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
-    match dir {
-        Some(dir) => Ok(dir),
-        None => ownterm_provider::default_workflows_dir().map_err(|error| anyhow!(error)),
-    }
+    let dir = match dir {
+        Some(dir) => dir,
+        None => ownterm_provider::default_workflows_dir()?,
+    };
+    check_cli_path(&dir)?;
+    check_cli_directory(&dir)?;
+    Ok(dir)
 }
 
 fn run_workflow_command(action: WorkflowAction) -> Result<()> {
@@ -461,7 +875,11 @@ fn cache_git_jwt_response(
 pub fn run() -> Result<()> {
     // Protect this managed version before any worker dispatch or resource
     // access. The guard stays alive until this process exits.
-    let _version_lease = crate::autoupdate::VersionLease::acquire_for_current_process()?;
+    let _version_lease = if ChannelState::channel() == Channel::Oss {
+        None
+    } else {
+        Some(crate::autoupdate::VersionLease::acquire_for_current_process()?)
+    };
     // If this process was re-exec'd as a Warp worker (e.g. the terminal
     // server), dispatch that instead of starting another TUI — otherwise the
     // worker re-exec would recursively launch TUIs.
@@ -481,6 +899,7 @@ pub fn run() -> Result<()> {
         }
         Err(error) => return Err(anyhow::Error::new(error)),
     };
+    let args = args.for_channel(ChannelState::channel())?;
     if let Some(command) = args.command {
         return run_provider_command(command, args.api_key.as_deref());
     }
@@ -548,7 +967,8 @@ pub fn run() -> Result<()> {
             )
         }),
     );
-    if result.is_ok()
+    if ChannelState::channel() != Channel::Oss
+        && result.is_ok()
         && let Some(token) = exit_summary.token()
     {
         let token = token.as_str();
@@ -707,7 +1127,8 @@ fn ensure_terminal_session(
 
     let resume_token = sessions.update(ctx, |sessions, _| sessions.take_resume_token());
     let window_id = root.window_id(ctx);
-    let handles_first_run_onboarding = resume_token.is_none();
+    let handles_first_run_onboarding =
+        ChannelState::channel() != Channel::Oss && resume_token.is_none();
     let (_, surface) = TuiSessions::create_local_terminal_session(
         sessions,
         window_id,

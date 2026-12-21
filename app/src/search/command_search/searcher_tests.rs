@@ -1007,3 +1007,36 @@ fn test_sync_and_async_data_sources() {
         });
     });
 }
+
+#[test]
+fn ownterm_oss_command_search_keeps_local_prompts_and_rejects_drive_sources() {
+    let workflow = WorkflowType::Local(Workflow::AgentMode {
+        name: "Review".to_owned(),
+        query: "Review changes".to_owned(),
+        description: None,
+        arguments: vec![],
+    });
+    let accepted = |source| {
+        CommandSearchItemAction::AcceptWorkflow(AcceptedWorkflow::Local {
+            workflow: Box::new(workflow.clone()),
+            source,
+        })
+    };
+    for source in [
+        WorkflowSource::Project,
+        WorkflowSource::Local,
+        WorkflowSource::Global,
+    ] {
+        assert!(!accepted(source).requires_warp_services());
+    }
+    assert!(accepted(WorkflowSource::PersonalCloud).requires_warp_services());
+    assert!(
+        CommandSearchItemAction::AcceptWorkflow(AcceptedWorkflow::Cloud {
+            id: SyncId::ServerId(crate::workflows::WorkflowId::from(1).into()),
+            source: WorkflowSource::Local,
+        })
+        .requires_warp_services()
+    );
+    assert!(!CommandSearchItemAction::ExecuteHistory("pwd".into()).requires_warp_services());
+    assert!(!CommandSearchItemAction::RunAIQuery("Explain".into()).requires_warp_services());
+}

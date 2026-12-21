@@ -873,6 +873,16 @@ fn new_ambient_agent_task_id() -> AmbientAgentTaskId {
 }
 #[test]
 fn local_child_dispatch_fails_after_window_team_change() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
+    assert_managed_child_denied(true, TEAM_CHANGED_DURING_CHILD_LAUNCH_ERROR);
+}
+
+#[test]
+fn ownterm_rejects_direct_managed_child_requests() {
+    assert_managed_child_denied(false, StartAgentRequest::HOSTED_ONLY);
+}
+
+fn assert_managed_child_denied(change_team: bool, expected: &'static str) {
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         app.read(|ctx| {
@@ -973,12 +983,13 @@ fn local_child_dispatch_fails_after_window_team_change() {
                 .expect(0)
                 .create()
         };
-        app.update(|ctx| {
-            UserWorkspaces::handle(ctx).update(ctx, |workspaces, ctx| {
-                workspaces.switch_window_to_team(window_id, team_b_uid, ctx);
+        if change_team {
+            app.update(|ctx| {
+                UserWorkspaces::handle(ctx).update(ctx, |workspaces, ctx| {
+                    workspaces.switch_window_to_team(window_id, team_b_uid, ctx);
+                });
             });
-        });
-
+        }
         pane_group.update(&mut app, |_, ctx| {
             terminal_view.update(ctx, |_, ctx| {
                 ctx.emit(TerminalViewEvent::StartAgentConversation(
@@ -1012,10 +1023,7 @@ fn local_child_dispatch_fails_after_window_team_change() {
                 .conversation(child_conversation_id)
                 .expect("failed child conversation should exist");
             assert_eq!(child.status(), &ConversationStatus::Error);
-            assert_eq!(
-                child.status_error_message().as_deref(),
-                Some(TEAM_CHANGED_DURING_CHILD_LAUNCH_ERROR)
-            );
+            assert_eq!(child.status_error_message().as_deref(), Some(expected));
         });
     });
 }
@@ -4066,6 +4074,7 @@ fn test_number_of_shared_panes() {
 
 #[test]
 fn test_start_shared_session_from_modal() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -4145,6 +4154,7 @@ fn test_start_shared_session_from_modal() {
 /// the terminal manager, which in turn owns the Network model for the share.
 #[test]
 fn test_stop_shared_session() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
 
     App::test((), |mut app| async move {
@@ -4725,3 +4735,22 @@ fn test_undo_close_keeps_a_file_pane_watching_its_file() {
 
 #[path = "local_child_restoration_tests.rs"]
 mod local_child_restoration;
+
+#[test]
+fn ownterm_oss_rejects_direct_share_modals_even_with_feature_enabled() {
+    let _guard = FeatureFlag::CreatingSharedSessions.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let pane_group = mock_pane_group(&mut app, Default::default());
+        pane_group.update(&mut app, |panes, ctx| {
+            let id = panes
+                .terminal_session_by_pane_index(0)
+                .unwrap()
+                .terminal_pane_id();
+            panes.open_share_session_modal(id, SharedSessionActionSource::PaneHeader, ctx);
+            assert!(!panes.is_share_session_modal_open());
+            panes.open_share_session_denied_modal(id, ctx);
+            assert!(!panes.is_share_session_modal_open());
+        });
+    });
+}

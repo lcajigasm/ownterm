@@ -112,6 +112,18 @@ impl ActiveSession {
 
         if window_state.working_directory != working_directory {
             window_state.working_directory = working_directory;
+            if let Some(root) = window_state
+                .working_directory
+                .as_ref()
+                .and_then(LocalOrRemotePath::to_local_path)
+                && window_state
+                    .session
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_some_and(|session| session.is_local() && !session.is_wsl())
+            {
+                crate::settings_view::project_review::notify_if_present(root, window_id, ctx);
+            }
             ctx.notify();
         }
 

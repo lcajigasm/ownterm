@@ -37,11 +37,12 @@ pub fn learn_more_url_for_harness(harness: Harness) -> &'static str {
     }
 }
 
-const DEFAULT_LEARN_MORE_URL: &str = "https://docs.warp.dev/platform/harnesses/authentication/";
+const DEFAULT_LEARN_MORE_URL: &str =
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services";
 const CODEX_LEARN_MORE_URL: &str =
-    "https://docs.warp.dev/platform/harnesses/authentication/#connecting-codex-credentials";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services";
 const CLAUDE_LEARN_MORE_URL: &str =
-    "https://docs.warp.dev/platform/harnesses/authentication/#connecting-claude-code-credentials";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services";
 
 pub fn build_managed_secret_value(
     info: &AuthSecretTypeInfo,

@@ -5,6 +5,7 @@ use async_channel::Sender;
 pub use cloud_object_client::ObjectUpdateMessage;
 use futures_util::stream::AbortHandle;
 use instant::Instant;
+use warp_core::channel::Channel;
 use warp_errors::report_error;
 use warpui::r#async::Timer;
 use warpui::{Entity, ModelContext, ModelHandle, RequestState, SingletonEntity};
@@ -54,7 +55,7 @@ pub enum ListenerEvent {}
 /// the server for cloud-object related things (e.g. a notebook was changed,
 /// or edit access was taken for a workflow, etc.)
 pub struct Listener {
-    cloud_objects_client: Arc<dyn ObjectClient>,
+    cloud_objects_client: Option<Arc<dyn ObjectClient>>,
     /// Since we only want to start websocket connections if we know the user is
     /// on a team or has access to cloud objects, we keep track of whether
     /// or not we should be subscribing for updates. Once we start websockets, we don't stop
@@ -73,7 +74,12 @@ pub struct Listener {
 }
 
 impl Listener {
-    pub fn new(cloud_objects_client: Arc<dyn ObjectClient>, ctx: &mut ModelContext<Self>) -> Self {
+    pub fn new(
+        channel: Channel,
+        get_client: impl FnOnce(&ModelContext<Self>) -> Arc<dyn ObjectClient>,
+        ctx: &mut ModelContext<Self>,
+    ) -> Self {
+        let cloud_objects_client = (channel != Channel::Oss).then(|| get_client(ctx));
         let (subscription_ready_tx, subscription_ready_rx) = async_channel::unbounded();
         let mut listener = Self {
             cloud_objects_client,
@@ -83,6 +89,10 @@ impl Listener {
             last_disconnected_at: None,
             pending_refresh_abort_handle: None,
         };
+
+        if listener.cloud_objects_client.is_none() {
+            return listener;
+        }
 
         // When the websocket signals readiness, decide whether to refresh cloud objects
         // based on how long the connection was down.
@@ -127,7 +137,11 @@ impl Listener {
     pub fn mock(ctx: &mut ModelContext<Self>) -> Self {
         use crate::server::server_api::ServerApiProvider;
 
-        Self::new(ServerApiProvider::new_for_test().get(), ctx)
+        Self::new(
+            Channel::Integration,
+            |_| ServerApiProvider::new_for_test().get(),
+            ctx,
+        )
     }
 
     fn is_part_of_some_team(&self, ctx: &ModelContext<Self>) -> bool {
@@ -301,7 +315,9 @@ impl Listener {
     }
 
     fn get_warp_drive_updates(&mut self, ctx: &mut ModelContext<Self>) {
-        let object_client = self.cloud_objects_client.clone();
+        let Some(object_client) = self.cloud_objects_client.clone() else {
+            return;
+        };
         let (message_sender, message_receiver) = async_channel::unbounded();
         let subscription_ready_tx = self.subscription_ready_tx.clone();
 
@@ -388,3 +404,7 @@ impl Entity for Listener {
 }
 
 impl SingletonEntity for Listener {}
+
+#[cfg(test)]
+#[path = "listener_tests.rs"]
+mod tests;

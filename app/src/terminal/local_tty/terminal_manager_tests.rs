@@ -76,3 +76,103 @@ fn replacement_join_returns_the_original_channel() {
         Ok(Message::ShutdownForReplacement)
     ));
 }
+
+#[test]
+fn pty_shutdown_does_not_wait_for_a_locked_panel_or_delay_another_panel() {
+    let shutdowns = Arc::new(PtyShutdowns::default());
+    let (release, stalled) = std::sync::mpsc::channel();
+    let (stalled_tx, stalled_rx) = mio_channel::channel();
+    let handle = std::thread::spawn(move || {
+        stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+        stalled_rx
+    });
+    let started = Instant::now();
+    shutdowns.enqueue(handle);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(!shutdowns.wait(Duration::ZERO));
+
+    let (other_tx, other_rx) = mio_channel::channel();
+    shutdowns.enqueue(std::thread::spawn(move || other_rx));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while other_tx.send(Message::Shutdown).is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "second panel receiver was retained"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(stalled_tx.send(Message::Shutdown).is_ok());
+    release.send(()).unwrap();
+    assert!(shutdowns.wait(Duration::from_secs(2)));
+    assert!(stalled_tx.send(Message::Shutdown).is_err());
+}
+
+#[test]
+fn pty_shutdown_barrier_covers_repeated_and_concurrent_closes() {
+    let shutdowns = Arc::new(PtyShutdowns::default());
+    assert!(shutdowns.wait(Duration::ZERO));
+    for _ in 0..3 {
+        let senders = std::thread::scope(|scope| {
+            let closers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let (sender, receiver) = mio_channel::channel();
+                        shutdowns.enqueue(std::thread::spawn(move || receiver));
+                        sender
+                    })
+                })
+                .collect();
+            closers
+                .into_iter()
+                .map(|closer| closer.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert!(shutdowns.wait(Duration::from_secs(2)));
+        assert!(
+            senders
+                .iter()
+                .all(|sender| sender.send(Message::Shutdown).is_err())
+        );
+    }
+}
+
+#[test]
+fn pty_shutdown_tui_requests_all_live_panels_before_waiting() {
+    struct LivePanel {
+        requests: Rc<RefCell<usize>>,
+    }
+
+    impl TerminalManagerTrait for LivePanel {
+        fn model(&self) -> Arc<FairMutex<TerminalModel>> {
+            panic!("shutdown must not acquire the terminal model")
+        }
+
+        fn request_pty_shutdown(&mut self) {
+            *self.requests.borrow_mut() += 1;
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    warpui::App::test((), |mut app| async move {
+        app.update(|ctx| {
+            let requests = Rc::new(RefCell::new(0));
+            let panels: Vec<ModelHandle<Box<dyn TerminalManagerTrait>>> = (0..2)
+                .map(|_| {
+                    let panel = LivePanel {
+                        requests: requests.clone(),
+                    };
+                    ctx.add_model(|_| Box::new(panel) as Box<dyn TerminalManagerTrait>)
+                })
+                .collect();
+            shutdown_tui_pty_event_loops(ctx);
+            assert_eq!(*requests.borrow(), panels.len());
+        });
+    });
+}

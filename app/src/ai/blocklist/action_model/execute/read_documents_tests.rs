@@ -79,6 +79,7 @@ fn add_saved_plan_notebook(app: &mut App, document_id: AIDocumentId, content: &s
 
 #[test]
 fn execute_lazily_hydrates_missing_plan_for_remote_child_without_local_parent() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let executor = app.add_model(|_| ReadDocumentsExecutor::new());

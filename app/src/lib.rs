@@ -445,6 +445,7 @@ enum TuiEntryPoint {
 }
 
 enum AuthInitialization {
+    Local,
     Persisted,
     PendingApiKey(String),
 }
@@ -495,7 +496,10 @@ impl LaunchMode {
         }
     }
 
-    fn auth_initialization(&self) -> AuthInitialization {
+    fn auth_initialization(&self, channel: channel::Channel) -> AuthInitialization {
+        if channel == channel::Channel::Oss {
+            return AuthInitialization::Local;
+        }
         match self.api_key() {
             Some(api_key) => AuthInitialization::PendingApiKey(api_key),
             None => AuthInitialization::Persisted,
@@ -652,6 +656,15 @@ impl LaunchMode {
             // `PersistedWorkspace::new`.
             LaunchMode::Tui { .. } => false,
         }
+    }
+
+    // Local symbol outlines share the launch-mode gate but never need the hosted embedding store.
+    fn supports_hosted_embeddings(&self, channel: channel::Channel) -> bool {
+        channel != channel::Channel::Oss && self.supports_indexing()
+    }
+
+    fn manages_update_artifacts(&self, channel: channel::Channel) -> bool {
+        matches!(self, Self::App { .. }) && channel != channel::Channel::Oss
     }
 
     /// Whether or not to start a crash recovery process (on platforms that support it).
@@ -867,9 +880,10 @@ pub fn run() -> Result<()> {
 
     // If running as a standalone CLI binary or invoked as "oz", print help
     // instead of launching the GUI app.
-    let is_cli_binary = cfg!(feature = "standalone")
-        || warp_cli::binary_name().is_some_and(|name| name.starts_with("oz"))
-        || std::env::var_os("WARP_CLI_MODE").is_some();
+    let is_cli_binary = ChannelState::channel() != channel::Channel::Oss
+        && (cfg!(feature = "standalone")
+            || warp_cli::binary_name().is_some_and(|name| name.starts_with("oz"))
+            || std::env::var_os("WARP_CLI_MODE").is_some());
     if is_cli_binary {
         warp_cli::Args::clap_command().print_help()?;
         return Ok(());
@@ -892,6 +906,10 @@ fn run_worker_command(worker: &warp_cli::WorkerCommand) -> Result<()> {
         }
         #[cfg(feature = "local_tty")]
         warp_cli::WorkerCommand::MinidumpServer { socket_name } => {
+            anyhow::ensure!(
+                ChannelState::is_crash_reporting_available(),
+                "Crash reporting is disabled"
+            );
             cfg_if::cfg_if! {
                 if #[cfg(all(linux_or_windows, feature = "crash_reporting"))] {
                     crate::crash_reporting::run_minidump_server(socket_name)
@@ -1097,7 +1115,7 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
     features::init_feature_flags();
 
     #[cfg(feature = "crash_reporting")]
-    if launch_mode.needs_crash_reporting() {
+    if ChannelState::is_crash_reporting_available() && launch_mode.needs_crash_reporting() {
         // Ensure that the main/root Sentry hub is initialized on the main
         // thread.  PtySpawner creates a background thread to receive logs from
         // the terminal server process, and we don't want it to be the host of
@@ -1293,6 +1311,9 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
         let mut tracing_initialization = tracing_initialization.take();
         warpui::platform::AppCallbacks {
             on_will_terminate: Some(Box::new(move |ctx| {
+                #[cfg(feature = "local_tty")]
+                terminal::local_tty::terminal_manager::shutdown_tui_pty_event_loops(ctx);
+
                 TelemetryCollector::handle(ctx).update(ctx, |telemetry_collector, ctx| {
                     telemetry_collector.flush_telemetry_events_for_shutdown(ctx);
                 });
@@ -1423,7 +1444,9 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
         #[cfg(feature = "local_tty")]
         ctx.add_singleton_model(move |_| initial_process_environment);
         #[cfg(feature = "crash_reporting")]
-        crate::crash_reporting::set_client_type_tag(launch_mode.execution_mode().client_id());
+        if ChannelState::is_crash_reporting_available() {
+            crate::crash_reporting::set_client_type_tag(launch_mode.execution_mode().client_id());
+        }
 
         // Add the terminal server singleton to the application.
         #[cfg(feature = "local_tty")]
@@ -1610,7 +1633,11 @@ pub(crate) fn initialize_app(
             if #[cfg(feature = "integration_tests")] {
                 warpui_extras::secure_storage::register_noop(&secure_storage_service_name, ctx);
             } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-                warpui_extras::secure_storage::register_with_fallback(&secure_storage_service_name, warp_core::paths::state_dir(), ctx)
+                if ChannelState::channel() == channel::Channel::Oss {
+                    warpui_extras::secure_storage::register(&secure_storage_service_name, ctx)
+                } else {
+                    warpui_extras::secure_storage::register_with_fallback(&secure_storage_service_name, warp_core::paths::state_dir(), ctx)
+                }
             } else if #[cfg(target_os = "windows")] {
                 warpui_extras::secure_storage::register_with_dir(&secure_storage_service_name, warp_core::paths::state_dir(), ctx)
             } else {
@@ -1638,13 +1665,15 @@ pub(crate) fn initialize_app(
         ctx.set_zoom_factor(WindowSettings::as_ref(ctx).zoom_level.as_zoom_factor());
     }
 
-    let (auth_state, pending_api_key) = match launch_mode.auth_initialization() {
-        AuthInitialization::Persisted => (AuthState::initialize(ctx), None),
-        AuthInitialization::PendingApiKey(api_key) => (
-            AuthState::initialize_for_credential_validation(ctx),
-            Some(api_key),
-        ),
-    };
+    let (auth_state, pending_api_key) =
+        match launch_mode.auth_initialization(ChannelState::channel()) {
+            AuthInitialization::Local => (AuthState::local_session(), None),
+            AuthInitialization::Persisted => (AuthState::initialize(ctx), None),
+            AuthInitialization::PendingApiKey(api_key) => (
+                AuthState::initialize_for_credential_validation(ctx),
+                Some(api_key),
+            ),
+        };
     let auth_state = Arc::new(auth_state);
     timer.mark_interval_end("AUTH_MANAGER_SET_USER");
 
@@ -1684,8 +1713,10 @@ pub(crate) fn initialize_app(
     // treated as absent everywhere: it identifies no task and must not enable the
     // runner-context IAP WIF mint below.
     #[cfg(not(target_family = "wasm"))]
-    let ambient_agent_task_id: Option<AmbientAgentTaskId> = std::env::var(warp_cli::OZ_RUN_ID_ENV)
-        .ok()
+    let ambient_agent_task_id: Option<AmbientAgentTaskId> = (ChannelState::channel()
+        != channel::Channel::Oss)
+        .then(|| std::env::var(warp_cli::OZ_RUN_ID_ENV).ok())
+        .flatten()
         .and_then(|run_id| match run_id.parse() {
             Ok(task_id) => Some(task_id),
             Err(err) => {
@@ -1973,19 +2004,22 @@ pub(crate) fn initialize_app(
 
     cfg_if::cfg_if! {
         if #[cfg(feature = "crash_reporting")] {
-            let is_crash_reporting_enabled = crash_reporting::init(ctx);
+            let is_crash_reporting_enabled = ChannelState::is_crash_reporting_available() && crash_reporting::init(ctx);
         } else {
             let is_crash_reporting_enabled = false;
         }
     }
     // Send buffered pre-init errors to Sentry now that the client is ready.
     #[cfg(feature = "crash_reporting")]
-    for err in _pre_sentry_errors {
-        sentry::integrations::anyhow::capture_anyhow(&err);
+    if is_crash_reporting_enabled {
+        for err in _pre_sentry_errors {
+            sentry::integrations::anyhow::capture_anyhow(&err);
+        }
     }
     timer.mark_interval_end("INIT_CRASH_REPORTING");
 
-    if let LaunchMode::App { .. } = launch_mode {
+    let manages_update_artifacts = launch_mode.manages_update_artifacts(ChannelState::channel());
+    if manages_update_artifacts {
         autoupdate::check_and_report_update_errors(ctx);
     }
 
@@ -2003,7 +2037,8 @@ pub(crate) fn initialize_app(
     // not mutate that bundle. The bundled CLI runs the GUI executable from
     // inside `Warp.app`, so without this it would rewrite a bundle it does not
     // own. See APP-2946.
-    if FeatureFlag::Autoupdate.is_enabled()
+    if manages_update_artifacts
+        && FeatureFlag::Autoupdate.is_enabled()
         && AppExecutionMode::as_ref(ctx).can_autoupdate()
         && let Err(e) = autoupdate::remove_old_executable()
     {
@@ -2134,7 +2169,7 @@ pub(crate) fn initialize_app(
                 crash_recovery.on_frame_drawn(window_id, ctx);
             });
         })
-    } else {
+    } else if ChannelState::may_transmit_telemetry() {
         // If the app was opened while logged out, record an event for measuring new users.
         // This is sent immediately in case they quit the app on the signup screen.
         send_telemetry_sync_from_app_ctx!(TelemetryEvent::LoggedOutStartup, ctx);
@@ -2484,11 +2519,20 @@ pub(crate) fn initialize_app(
             ctx,
         )
     });
-    ctx.subscribe_to_model(&cloud_preferences_syncer, |_, event, ctx| {
-        if let CloudPreferencesSyncerEvent::InitialLoadCompleted = event {
+    if cloud_preferences_syncer
+        .as_ref(ctx)
+        .has_completed_initial_load()
+    {
+        if ::settings::settings_mode().should_migrate_native_settings() {
             window_settings::migrate_legacy_background_backdrop(ctx);
         }
-    });
+    } else {
+        ctx.subscribe_to_model(&cloud_preferences_syncer, |_, event, ctx| {
+            if let CloudPreferencesSyncerEvent::InitialLoadCompleted = event {
+                window_settings::migrate_legacy_background_backdrop(ctx);
+            }
+        });
+    }
     ai::custom_endpoints::init(launch_mode, ctx);
 
     // LogManager must be registered before any subsystem (e.g. MCP, LSP) that creates file-based loggers.
@@ -2543,7 +2587,8 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(|_| ActiveSession::default());
     ctx.add_singleton_model(|ctx| {
         Listener::new(
-            server_api_provider.as_ref(ctx).get_cloud_objects_client(),
+            ChannelState::channel(),
+            |ctx| server_api_provider.as_ref(ctx).get_cloud_objects_client(),
             ctx,
         )
     });
@@ -2711,7 +2756,9 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(DefaultTerminal::new);
 
     ctx.add_singleton_model(|ctx| {
-        let should_restore_indices = launch_mode.supports_indexing()
+        let embeddings_enabled =
+            launch_mode.supports_hosted_embeddings(channel::ChannelState::channel());
+        let should_restore_indices = embeddings_enabled
             && (matches!(launch_mode, LaunchMode::RemoteServerDaemon { .. })
                 || UserWorkspaces::as_ref(ctx).is_codebase_context_enabled(ctx));
         let indices_to_restore = if should_restore_indices {
@@ -2727,7 +2774,7 @@ pub(crate) fn initialize_app(
             codebase_limits.max_files_per_repo,
             codebase_limits.embedding_generation_batch_size,
             server_api_provider.as_ref(ctx).get(),
-            launch_mode.supports_indexing(),
+            embeddings_enabled,
         );
         if matches!(launch_mode, LaunchMode::RemoteServerDaemon { .. }) {
             codebase_index_config = codebase_index_config.defer_persisted_index_restore();
@@ -2781,7 +2828,9 @@ pub(crate) fn initialize_app(
     });
 
     #[cfg(not(target_family = "wasm"))]
-    if launch_mode.should_start_local_http_server() {
+    if ChannelState::channel() != channel::Channel::Oss
+        && launch_mode.should_start_local_http_server()
+    {
         ctx.add_singleton_model(move |ctx| {
             let routers = vec![
                 app_installation_detection::make_router(),
@@ -2812,13 +2861,7 @@ pub(crate) fn app_callbacks(
             NetworkStatus::handle(ctx)
                 .update(ctx, move |me, ctx| me.reachability_changed(reachable, ctx));
         })),
-        on_become_active: Some(Box::new(move |ctx| {
-            let auth_state = AuthStateProvider::as_ref(ctx).get();
-            ctx.record_app_focus(
-                auth_state.user_id().map(|uid| uid.as_string()),
-                auth_state.anonymous_id(),
-            );
-        })),
+        on_become_active: None,
         on_screen_changed: Some(Box::new(move |ctx| {
             ctx.dispatch_global_action(
                 "root_view:move_quake_mode_window_from_screen_change",
@@ -2866,12 +2909,6 @@ pub(crate) fn app_callbacks(
                 }
             }
             ctx.dispatch_global_action("root_view:update_quake_mode_state", &update_quake_mode_arg);
-
-            let auth_state = AuthStateProvider::as_ref(ctx).get();
-            ctx.record_app_blur(
-                auth_state.user_id().map(|uid| uid.as_string()),
-                auth_state.anonymous_id(),
-            );
         })),
         on_will_terminate: Some(Box::new(move |ctx| {
             NotebookManager::handle(ctx).update(ctx, |manager, ctx| {
@@ -2884,11 +2921,6 @@ pub(crate) fn app_callbacks(
                 writer.terminate();
             });
 
-            let auth_state = AuthStateProvider::as_ref(ctx).get();
-            ctx.try_record_daily_app_focus_duration(
-                auth_state.user_id().map(|uid| uid.as_string()),
-                auth_state.anonymous_id(),
-            );
             TelemetryCollector::handle(ctx).update(ctx, |telemetry_collector, ctx| {
                 telemetry_collector.flush_telemetry_events_for_shutdown(ctx);
             });
@@ -2897,6 +2929,9 @@ pub(crate) fn app_callbacks(
             lsp::LspManagerModel::handle(ctx).update(ctx, |manager, ctx| {
                 manager.terminate(ctx);
             });
+
+            #[cfg(feature = "local_tty")]
+            terminal::local_tty::terminal_manager::finish_pending_pty_shutdowns();
 
             // We want to tear down the terminal server before relaunching for
             // autoupdate, to ensure we're not running any extra Warp processes

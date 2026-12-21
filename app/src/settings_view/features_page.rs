@@ -851,7 +851,8 @@ lazy_static! {
 const NOTIFICATION_CHECKBOX_MARGIN_RIGHT: f32 = 5.;
 const NOTIFICATION_EDITOR_MARGIN: f32 = 5.;
 
-const NOTIFICATIONS_DOCS_URL: &str = "https://docs.warp.dev/terminal/more-features/notifications";
+const NOTIFICATIONS_DOCS_URL: &str =
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#appearance-and-notifications";
 
 /// WARNING: this constant was computed manually by determining the pixel width
 /// of the quake mode dropdowns based on the number of expanded items in the flex row.
@@ -4669,7 +4670,7 @@ impl SettingsWidget for SessionRestorationWidget {
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_link.clone(),
                 on_click_action: Some(FeaturesPageAction::OpenUrl(
-                    "https://docs.warp.dev/terminal/sessions/session-restoration".into(),
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#sessions".into(),
                 )),
                 secondary_text: None,
                 tooltip_override_text: None,
@@ -4701,7 +4702,10 @@ impl SettingsWidget for SessionRestorationWidget {
             let link = ui_builder
                 .link(
                     "See docs.".to_owned(),
-                    Some("https://docs.warp.dev/terminal/sessions/session-restoration".to_owned()),
+                    Some(
+                        "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#sessions"
+                            .to_owned(),
+                    ),
                     None,
                     self.docs_link.clone(),
                 )
@@ -4754,7 +4758,7 @@ impl SettingsWidget for SnackbarHeaderWidget {
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_link.clone(),
                 on_click_action: Some(FeaturesPageAction::OpenUrl(
-                    "https://docs.warp.dev/terminal/blocks/sticky-command-header".into(),
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#input-and-blocks".into(),
                 )),
                 secondary_text: None,
                 tooltip_override_text: None,
@@ -5658,7 +5662,7 @@ impl SettingsWidget for GlobalHotkeyWidget {
                             .link(
                                 "See docs.".to_owned(),
                                 Some(
-                                    "https://docs.warp.dev/terminal/windows/global-hotkey"
+                                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#input-and-blocks"
                                         .to_owned(),
                                 ),
                                 None,
@@ -6964,7 +6968,7 @@ impl SettingsWidget for MouseReportingWidget {
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_link.clone(),
                 on_click_action: Some(FeaturesPageAction::OpenUrl(
-                    "https://docs.warp.dev/terminal/more-features/full-screen-apps#mouse-and-scroll-reporting"
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#input-and-blocks"
                         .into(),
                 )),
                 secondary_text: None,
@@ -7229,7 +7233,7 @@ impl SettingsWidget for SmartSelectWidget {
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_link.clone(),
                 on_click_action: Some(FeaturesPageAction::OpenUrl(
-                    "https://docs.warp.dev/terminal/more-features/text-selection".into(),
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#input-and-blocks".into(),
                 )),
                 secondary_text: None,
                 tooltip_override_text: None,
@@ -7518,7 +7522,7 @@ impl SettingsWidget for WorkflowsInCommandSearch {
             Some(AdditionalInfo {
                 mouse_state: self.additional_info_link.clone(),
                 on_click_action: Some(FeaturesPageAction::OpenUrl(
-                    "https://docs.warp.dev/terminal/entry/yaml-workflows".into(),
+                    "https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#local-workflows".into(),
                 )),
                 secondary_text: None,
                 tooltip_override_text: None,

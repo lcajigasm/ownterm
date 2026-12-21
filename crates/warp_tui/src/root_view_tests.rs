@@ -7,6 +7,7 @@ use warp::tui_export::{
     set_tui_workspace_teams_for_test,
 };
 use warp::{TuiLoginModel, TuiLoginPhase};
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::user_preferences::GetUserPreferences as _;
 use warpui::platform::WindowStyle;
 use warpui::{AddWindowOptions, SingletonEntity, UpdateModel};
@@ -147,6 +148,15 @@ fn start_device_login_action_retries_from_failure() {
         });
 
         app.read(|ctx| {
+            if ChannelState::channel() == Channel::Oss {
+                assert!(matches!(
+                    TuiLoginModel::as_ref(ctx).phase(),
+                    TuiLoginPhase::Failed { .. }
+                ));
+                assert!(!root.as_ref(ctx).copy_login_url_when_available);
+                assert!(root.as_ref(ctx).login_copy_hint.current().is_none());
+                return;
+            }
             assert!(matches!(
                 TuiLoginModel::as_ref(ctx).phase(),
                 TuiLoginPhase::AwaitingLogin { browser_url: None }
@@ -232,6 +242,15 @@ fn start_and_copy_action_waits_for_generated_url() {
         });
 
         app.read(|ctx| {
+            if ChannelState::channel() == Channel::Oss {
+                assert!(matches!(
+                    TuiLoginModel::as_ref(ctx).phase(),
+                    TuiLoginPhase::SignedOutWelcome
+                ));
+                assert!(!root.as_ref(ctx).copy_login_url_when_available);
+                assert!(root.as_ref(ctx).login_copy_hint.current().is_none());
+                return;
+            }
             assert!(matches!(
                 TuiLoginModel::as_ref(ctx).phase(),
                 TuiLoginPhase::AwaitingLogin { browser_url: None }
@@ -263,7 +282,11 @@ fn pending_copy_consumes_exact_generated_url_once() {
             });
         });
 
-        assert_eq!(copied.borrow().as_deref(), Some(browser_url.as_str()));
+        let hosted = ChannelState::channel() != Channel::Oss;
+        assert_eq!(
+            copied.borrow().as_deref(),
+            hosted.then_some(browser_url.as_str())
+        );
         app.read(|ctx| {
             assert!(!root.as_ref(ctx).copy_login_url_when_available);
         });
@@ -289,7 +312,10 @@ fn pending_copy_waits_without_url() {
             });
         });
         app.read(|ctx| {
-            assert!(root.as_ref(ctx).copy_login_url_when_available);
+            assert_eq!(
+                root.as_ref(ctx).copy_login_url_when_available,
+                ChannelState::channel() != Channel::Oss
+            );
         });
     });
 }
@@ -306,6 +332,15 @@ fn start_device_login_action_transitions_from_welcome() {
         });
 
         app.read(|ctx| {
+            if ChannelState::channel() == Channel::Oss {
+                assert!(matches!(
+                    TuiLoginModel::as_ref(ctx).phase(),
+                    TuiLoginPhase::SignedOutWelcome
+                ));
+                assert!(!root.as_ref(ctx).copy_login_url_when_available);
+                assert!(root.as_ref(ctx).login_copy_hint.current().is_none());
+                return;
+            }
             assert!(matches!(
                 TuiLoginModel::as_ref(ctx).phase(),
                 TuiLoginPhase::AwaitingLogin { browser_url: None }
@@ -387,6 +422,11 @@ fn root_projects_only_the_focused_retained_session_view() {
         });
         root.update(&mut app, |root, ctx| root.show_auth(ctx));
         app.read(|ctx| {
+            if ChannelState::channel() == Channel::Oss {
+                assert_eq!(root.as_ref(ctx).child_view_ids(ctx), vec![cloud_view.id()]);
+                assert!(ctx.check_view_or_child_focused(window_id, &cloud_view.id()));
+                return;
+            }
             assert!(root.as_ref(ctx).child_view_ids(ctx).is_empty());
             assert!(ctx.check_view_or_child_focused(window_id, &root.id()));
         });

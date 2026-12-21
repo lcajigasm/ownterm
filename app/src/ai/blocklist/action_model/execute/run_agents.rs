@@ -24,7 +24,7 @@ use warp_core::telemetry::TelemetryEvent as _;
 use warp_core::{send_telemetry_from_app_ctx, send_telemetry_from_ctx};
 use warpui::{Entity, EntityId, ModelContext, ModelHandle, SingletonEntity};
 
-use super::start_agent::{StartAgentExecutor, StartAgentOutcome};
+use super::start_agent::{StartAgentExecutor, StartAgentOutcome, StartAgentRequest};
 use super::{ActionExecution, AnyActionExecution, ExecuteActionInput, PreprocessActionInput};
 use crate::ai::agent::conversation::AIConversationId;
 use crate::ai::agent::{
@@ -502,6 +502,14 @@ impl RunAgentsExecutor {
         let AIAgentActionType::RunAgents(request) = action else {
             return ActionExecution::InvalidAction;
         };
+        // Even a "local" child allocates a hosted task before it opens a hidden pane.
+        if !crate::workspace::has_warp_services() {
+            return ActionExecution::Sync(AIAgentActionResultType::RunAgents(
+                RunAgentsResult::Denied {
+                    reason: StartAgentRequest::HOSTED_ONLY.into(),
+                },
+            ));
+        }
         let mut request = request.as_ref().clone();
         let action_id = id.clone();
         let parent_conversation_id = input.conversation_id;

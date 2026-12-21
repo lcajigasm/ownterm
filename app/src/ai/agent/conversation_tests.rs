@@ -887,6 +887,30 @@ fn credits_usage_metadata(
 }
 
 #[test]
+fn ownterm_usage_totals_saturate_without_wrapping_across_requests() {
+    App::test((), |app| async move {
+        let mut conversation = AIConversation::new(false, false);
+        app.read(|ctx| {
+            for count in [u32::MAX - 1, 2] {
+                let mut usage = stream_token_usage("test-model", count, count, 0.0);
+                usage.input_cache_read = count;
+                usage.input_cache_write = count;
+                conversation
+                    .update_cost_and_usage_for_request(None, None, vec![usage], None, true, ctx)
+                    .unwrap();
+            }
+        });
+        let usage = conversation.total_token_usage();
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].total_input, u32::MAX);
+        assert_eq!(usage[0].output, u32::MAX);
+        assert_eq!(usage[0].input_cache_read, u32::MAX);
+        assert_eq!(usage[0].input_cache_write, u32::MAX);
+        assert_eq!(conversation.usage_totals().billed_cost_in_cents, None);
+    });
+}
+
+#[test]
 fn usage_totals_reads_gui_credits_without_a_dollar_total() {
     App::test((), |mut app| async move {
         initialize_custom_endpoint_usage_test_app(&mut app);

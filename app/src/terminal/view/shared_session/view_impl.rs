@@ -531,6 +531,9 @@ impl TerminalView {
         open_source: SharedSessionActionSource,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !crate::workspace::has_warp_services() {
+            return;
+        }
         if !matches!(
             open_source,
             SharedSessionActionSource::BlocklistContextMenu { .. }
@@ -583,6 +586,9 @@ impl TerminalView {
         bypass_conversation_guard: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !crate::workspace::has_warp_services() {
+            return;
+        }
         // We should only be attempting to share a session
         // if it is bootstrapped.
         //
@@ -1953,6 +1959,9 @@ impl TerminalView {
         is_share_session_disabled: bool,
         has_session_link: bool,
     ) -> Vec<MenuItem<TerminalAction>> {
+        if !crate::workspace::has_warp_services() {
+            return Vec::new();
+        }
         let mut items = Vec::new();
 
         if !model.shared_session_status().is_sharer_or_viewer() {

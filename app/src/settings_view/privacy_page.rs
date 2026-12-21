@@ -65,9 +65,8 @@ const FONT_SIZE: f32 = 12.;
 const SAFE_MODE_TITLE: &str = "Secret redaction";
 static SAFE_MODE_DESCRIPTION: LazyLock<&'static str> = LazyLock::new(|| {
     if ChannelState::channel() == Channel::Oss {
-        "When this setting is enabled, OwnTerm scans terminal blocks and agent prompts for \
-         potentially sensitive secrets before sending requests to external model providers. \
-         You can customize this list via regexes."
+        "Choose patterns to detect secrets in terminal blocks. Select Asterisks to hide matches. \
+         Strikethrough leaves the text readable."
     } else {
         "When this setting is enabled, Warp will scan blocks, the contents of \
          Warp Drive objects, and Oz prompts for potential sensitive \
@@ -84,7 +83,8 @@ const TELEMETRY_DESCRIPTION_OLD: &str = "App analytics help us make the product 
 const TELEMETRY_TITLE: &str = "Help improve OwnTerm";
 const TELEMETRY_DESCRIPTION: &str = "App analytics help us make the product better for you. We may collect \
     certain console interactions to improve Warp's AI capabilities.";
-const TELEMETRY_DOCS_URL: &str = "https://docs.warp.dev/support-and-community/privacy-and-security/privacy#what-telemetry-data-does-warp-collect-and-why";
+const TELEMETRY_DOCS_URL: &str =
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#what-stays-on-this-machine";
 
 const DATA_MANAGEMENT_TITLE: &str = "Manage your data";
 const DATA_MANAGEMENT_DESCRIPTION: &str = "At any time, you may choose to delete your Warp account permanently. \
@@ -1154,11 +1154,20 @@ impl SecretRedactionWidget {
     }
 }
 
+fn missing_redaction_patterns(
+    enabled: bool,
+    personal_count: usize,
+    enterprise_count: usize,
+    pending_removals: &HashSet<usize>,
+) -> bool {
+    enabled && enterprise_count == 0 && (0..personal_count).all(|i| pending_removals.contains(&i))
+}
+
 impl SettingsWidget for SecretRedactionWidget {
     type View = PrivacyPageView;
 
     fn search_terms(&self) -> &str {
-        "secret redaction safe mode hide"
+        "secret redaction safe mode hide regex patterns recommended asterisks strikethrough"
     }
 
     fn render(
@@ -1179,6 +1188,21 @@ impl SettingsWidget for SecretRedactionWidget {
             &mut view.local_only_icon_tooltip_states.borrow_mut(),
             app,
         );
+
+        let missing_patterns = missing_redaction_patterns(
+            *safe_mode_settings.safe_mode_enabled.value(),
+            privacy_settings.user_secret_regex_list.len(),
+            privacy_settings.enterprise_secret_regex_list.len(),
+            &view.pending_regex_removals,
+        );
+        let (description, color) = if missing_patterns {
+            (
+                "No patterns selected. Terminal secrets remain visible. Add a regex or choose Add all under Recommended.",
+                appearance.theme().ui_warning_color(),
+            )
+        } else {
+            (*SAFE_MODE_DESCRIPTION, description_text_color)
+        };
 
         let secret_redaction_title_row = Container::new(
             Flex::row()
@@ -1220,9 +1244,9 @@ impl SettingsWidget for SecretRedactionWidget {
             .with_child(secret_redaction_title_row)
             .with_child(
                 ui_builder
-                    .paragraph((*SAFE_MODE_DESCRIPTION).to_owned())
+                    .paragraph(description)
                     .with_style(UiComponentStyles {
-                        font_color: Some(description_text_color),
+                        font_color: Some(color),
                         font_size: Some(FONT_SIZE + 1.), // One size up from current 12px to 13px
                         margin: Some(
                             Coords::default()
@@ -2042,3 +2066,7 @@ mod styles {
 fn description_text_color(theme: &WarpTheme) -> warp_core::ui::theme::Fill {
     theme.sub_text_color(theme.surface_2())
 }
+
+#[cfg(test)]
+#[path = "privacy_page_tests.rs"]
+mod tests;

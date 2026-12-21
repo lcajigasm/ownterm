@@ -259,12 +259,14 @@ impl TemplatableMCPServerManager {
         installation_uuid: Uuid,
         result_tx: ReconnectResultSender,
     ) -> bool {
-        let should_start_reconnect = !self.pending_reconnections.contains_key(&installation_uuid)
-            && !self.spawned_servers.contains_key(&installation_uuid);
-        self.pending_reconnections
+        let waiters = self
+            .pending_reconnections
             .entry(installation_uuid)
-            .or_default()
-            .push(result_tx);
+            .or_default();
+        waiters.retain(|tx| !tx.is_closed());
+        let should_start_reconnect =
+            waiters.is_empty() && !self.spawned_servers.contains_key(&installation_uuid);
+        waiters.push(result_tx);
         should_start_reconnect
     }
 
@@ -303,21 +305,22 @@ impl TemplatableMCPServerManager {
             .flat_map(|server| server.tools().iter())
     }
 
-    /// Returns a reconnecting peer for a server that has the given resource.
-    ///
-    /// The returned peer will automatically reconnect if the underlying transport is closed.
     #[cfg(not(target_family = "wasm"))]
-    pub fn server_with_resource(
+    pub fn resolve_resource(
         &self,
-        resource: &rmcp::model::Resource,
-    ) -> Option<super::reconnecting_peer::ReconnectingPeer> {
-        let spawner = self.spawner.as_ref()?;
-        self.active_servers
-            .iter()
-            .find(|(_, server)| server.has_resource(resource))
-            .map(|(installation_uuid, _)| {
-                super::reconnecting_peer::ReconnectingPeer::new(*installation_uuid, spawner.clone())
-            })
+        installation_id: Option<Uuid>,
+        name: &str,
+        uri: Option<&str>,
+    ) -> Option<(String, super::reconnecting_peer::ReconnectingPeer)> {
+        let id = installation_id.or_else(|| self.server_from_resource(name, uri).copied())?;
+        let server = self.active_servers.get(&id)?;
+        let resource = unique_match(server.resources().iter().filter(|resource| match uri {
+            Some(uri) => resource.uri == uri,
+            None => resource.name == name,
+        }))?;
+        let peer =
+            super::reconnecting_peer::ReconnectingPeer::new(id, self.spawner.as_ref()?.clone());
+        Some((resource.uri.clone(), peer))
     }
 
     pub fn tools_for_server(&self, uuid: Uuid) -> Vec<rmcp::model::Tool> {
@@ -358,8 +361,7 @@ impl TemplatableMCPServerManager {
     /// Returns the JSON Schema `input_schema` for a named tool across active MCP servers.
     ///
     /// If `installation_id` is `Some`, only that server is considered; otherwise, the
-    /// first active server providing a matching tool name wins (matching the existing
-    /// `server_with_tool_name` lookup behavior).
+    /// tool name must identify a single active server.
     ///
     /// Used by the MCP tool executor to coerce integer-typed args before dispatch, since
     /// `structpb.NumberValue` on the wire cannot preserve the integer/float distinction.
@@ -369,32 +371,36 @@ impl TemplatableMCPServerManager {
         installation_id: Option<Uuid>,
         tool_name: &str,
     ) -> Option<std::sync::Arc<rmcp::model::JsonObject>> {
-        let mut candidates: Box<dyn Iterator<Item = &TemplatableMCPServerInfo>> =
+        let candidates: Box<dyn Iterator<Item = &TemplatableMCPServerInfo>> =
             if let Some(uuid) = installation_id {
                 Box::new(self.active_servers.get(&uuid).into_iter())
             } else {
                 Box::new(self.active_servers.values())
             };
 
-        candidates.find_map(|server| server.tool_input_schema(tool_name))
+        unique_match(candidates.filter_map(|server| server.tool_input_schema(tool_name)))
     }
 
     #[cfg(not(target_family = "wasm"))]
     pub fn server_from_tool(&self, tool: String) -> Option<&Uuid> {
-        self.active_servers
-            .iter()
-            .find(|(_, server)| server.has_tool(&tool))
-            .map(|(uuid, _)| uuid)
+        unique_match(
+            self.active_servers
+                .iter()
+                .filter(|(_, server)| server.has_tool(&tool))
+                .map(|(uuid, _)| uuid),
+        )
     }
 
     /// Returns the installation UUID of the server that provides a resource matching the given
     /// name or URI.
     #[cfg(not(target_family = "wasm"))]
     pub fn server_from_resource(&self, name: &str, uri: Option<&str>) -> Option<&Uuid> {
-        self.active_servers
-            .iter()
-            .find(|(_, server)| server.has_resource_name_or_uri(name, uri))
-            .map(|(uuid, _)| uuid)
+        unique_match(
+            self.active_servers
+                .iter()
+                .filter(|(_, server)| server.has_resource_name_or_uri(name, uri))
+                .map(|(uuid, _)| uuid),
+        )
     }
 
     /// Returns installed templatable servers that are currently active.
@@ -466,6 +472,11 @@ pub enum TemplatableMCPServerManagerEvent {
     ServerInstallationDeleted(Uuid),
     TemplatableMCPServersUpdated,
     LegacyServerConverted,
+}
+
+fn unique_match<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let candidate = matches.next()?;
+    matches.next().is_none().then_some(candidate)
 }
 
 impl Entity for TemplatableMCPServerManager {

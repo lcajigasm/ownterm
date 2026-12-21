@@ -32,7 +32,7 @@ use crate::workspaces::user_workspaces::{TeamScope, UserWorkspaces};
 
 const OZ_AGENTS_URL: &str = "https://oz.warp.dev/agents?new=true";
 const API_KEY_DOCS_URL: &str =
-    "https://docs.warp.dev/reference/cli/api-keys/#personal-vs-agent-keys";
+    "https://github.com/lcajigasm/ownterm/blob/master/docs/usage.md#provider";
 
 const LABEL_FONT_SIZE: f32 = 14.;
 const INPUT_WIDTH: f32 = 428.; // 460px - (2 * 16px) padding

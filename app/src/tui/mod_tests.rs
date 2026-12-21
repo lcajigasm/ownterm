@@ -133,6 +133,16 @@ fn explicit_start_device_login_preserves_pending_logout_on_retry() {
         app.update(start_tui_device_login);
         app.update(start_tui_device_login);
 
+        if ChannelState::channel() == Channel::Oss {
+            assert_eq!(phase_changed_events.get(), 0);
+            app.read(|ctx| {
+                assert!(matches!(
+                    TuiLoginModel::as_ref(ctx).phase(),
+                    TuiLoginPhase::SignedOutWelcome
+                ))
+            });
+            return;
+        }
         assert_eq!(phase_changed_events.get(), 1);
         app.read(|ctx| {
             assert!(matches!(

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use warp_completer::parsers::simple::{command_without_leading_env_vars, decompose_command};
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::execution_mode::AppExecutionMode;
 use warp_core::features::FeatureFlag;
 use warp_core::settings::Setting;
@@ -13,6 +14,7 @@ use warp_util::path::EscapeChar;
 use warpui::{AppContext, Entity, EntityId, ModelContext, SingletonEntity};
 
 use super::BlocklistAIHistoryModel;
+use super::permission_paths::{agent_configuration, covered_by_grant, requires_path_review};
 use crate::ai::agent::conversation::AIConversationId;
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::execution_profiles::{
@@ -27,6 +29,21 @@ use crate::settings::{
 };
 use crate::workspaces::user_workspaces::{TeamScope, UserWorkspaces};
 use crate::workspaces::workspace::AiAutonomySettings;
+
+// Older TUI profiles were seeded with AgentDecides. A model's own risk assessment
+// does not grant permission to execute commands, edit files or invoke tools.
+fn effective_action_permission(permission: ActionPermission) -> ActionPermission {
+    if ChannelState::channel() == Channel::Oss
+        && matches!(
+            permission,
+            ActionPermission::AgentDecides | ActionPermission::Unknown
+        )
+    {
+        ActionPermission::AlwaysAsk
+    } else {
+        permission
+    }
+}
 
 /// Whether or not a command can be auto-executed, along with a detailed reason.
 #[derive(Copy, Clone, Debug, Deserialize, Serialize)]
@@ -251,14 +268,14 @@ impl BlocklistAIPermissions {
         let autonomy_settings = Self::team_autonomy_settings(scope, ctx);
         let apply_code_diffs_workspace_setting = autonomy_settings.apply_code_diffs_setting;
 
-        apply_code_diffs_workspace_setting.unwrap_or_else(|| {
+        effective_action_permission(apply_code_diffs_workspace_setting.unwrap_or_else(|| {
             let profiles_model = AIExecutionProfilesModel::as_ref(ctx);
             profiles_model
                 .get_profile_by_id(profile_id, ctx)
                 .unwrap_or_else(|| profiles_model.default_profile(ctx))
                 .data()
                 .apply_code_diffs
-        })
+        }))
     }
 
     /// Returns what the current setting is for applying code diffs,
@@ -284,14 +301,14 @@ impl BlocklistAIPermissions {
         let autonomy_settings = Self::team_autonomy_settings(scope, ctx);
         let read_files_workspace_setting = autonomy_settings.read_files_setting;
 
-        read_files_workspace_setting.unwrap_or_else(|| {
+        effective_action_permission(read_files_workspace_setting.unwrap_or_else(|| {
             let profiles_model = AIExecutionProfilesModel::as_ref(ctx);
             profiles_model
                 .get_profile_by_id(profile_id, ctx)
                 .unwrap_or_else(|| profiles_model.default_profile(ctx))
                 .data()
                 .read_files
-        })
+        }))
     }
 
     /// Returns what the current setting is for reading files,
@@ -350,14 +367,14 @@ impl BlocklistAIPermissions {
         let autonomy_settings = Self::team_autonomy_settings(scope, ctx);
         let execute_commands_workspace_setting = autonomy_settings.execute_commands_setting;
 
-        execute_commands_workspace_setting.unwrap_or_else(|| {
+        effective_action_permission(execute_commands_workspace_setting.unwrap_or_else(|| {
             let profiles_model = AIExecutionProfilesModel::as_ref(ctx);
             profiles_model
                 .get_profile_by_id(profile_id, ctx)
                 .unwrap_or_else(|| profiles_model.default_profile(ctx))
                 .data()
                 .execute_commands
-        })
+        }))
     }
 
     /// Returns what the current setting is for executing commands,
@@ -514,11 +531,13 @@ impl BlocklistAIPermissions {
         // TODO: allow a workspace override on MCP permissions.
 
         let profiles_model = AIExecutionProfilesModel::as_ref(ctx);
-        profiles_model
-            .get_profile_by_id(profile_id, ctx)
-            .unwrap_or_else(|| profiles_model.default_profile(ctx))
-            .data()
-            .mcp_permissions
+        effective_action_permission(
+            profiles_model
+                .get_profile_by_id(profile_id, ctx)
+                .unwrap_or_else(|| profiles_model.default_profile(ctx))
+                .data()
+                .mcp_permissions,
+        )
     }
 
     pub fn get_mcp_permissions_setting(
@@ -762,7 +781,7 @@ impl BlocklistAIPermissions {
             && paths.iter().all(|path| {
                 temp_permissions
                     .iter()
-                    .any(|allowed| path.starts_with(allowed))
+                    .any(|allowed| covered_by_grant(path, allowed))
             })
         {
             return FileReadPermission::Allowed(
@@ -782,7 +801,7 @@ impl BlocklistAIPermissions {
                 let allowlisted_paths = self.get_read_files_allowlist(terminal_view_id, scope, ctx);
                 if paths
                     .iter()
-                    .all(|p| allowlisted_paths.iter().any(|dir| p.starts_with(dir)))
+                    .all(|p| allowlisted_paths.iter().any(|dir| covered_by_grant(p, dir)))
                 {
                     FileReadPermission::Allowed(
                         FileReadPermissionAllowedReason::ExplicitlyAllowlisted,
@@ -830,22 +849,14 @@ impl BlocklistAIPermissions {
     ) -> bool {
         let templatable_manager = TemplatableMCPServerManager::as_ref(ctx);
 
-        // Try resolving via server UUID first, then fall back to tool-name lookup.
-        // On recent clients, the server UUID should always be set - we should eventually
-        // require the server UUID.
-        let mut uuid_of_mcp_server =
-            server_id.and_then(|id| templatable_manager.get_template_uuid(*id));
-
-        // Prefer templatable MCP servers over legacy when a tool name exists in both.
-        // Fall back to legacy behavior if templatable lookup fails or is disabled.
-        if uuid_of_mcp_server.is_none() {
-            uuid_of_mcp_server = templatable_manager
-                .server_from_tool(name.to_string())
-                .copied()
-                .and_then(|installation_uuid| {
-                    templatable_manager.get_template_uuid(installation_uuid)
-                });
-        }
+        let uuid_of_mcp_server = server_id
+            .copied()
+            .or_else(|| {
+                templatable_manager
+                    .server_from_tool(name.to_string())
+                    .copied()
+            })
+            .and_then(|id| templatable_manager.get_template_uuid(id));
 
         self.can_use_mcp_server(conversation_id, uuid_of_mcp_server, terminal_view_id, ctx)
     }
@@ -863,22 +874,10 @@ impl BlocklistAIPermissions {
     ) -> bool {
         let templatable_manager = TemplatableMCPServerManager::as_ref(ctx);
 
-        // Try resolving via server UUID first, then fall back to resource name/URI lookup.
-        // On recent clients, the server UUID should always be set - we should eventually
-        // require the server UUID.
-        let mut uuid_of_mcp_server =
-            server_id.and_then(|id| templatable_manager.get_template_uuid(*id));
-
-        // Prefer templatable MCP servers over legacy when a resource name exists in both.
-        // Fall back to legacy behavior if templatable lookup fails or is disabled.
-        if uuid_of_mcp_server.is_none() {
-            uuid_of_mcp_server = templatable_manager
-                .server_from_resource(name, uri)
-                .copied()
-                .and_then(|installation_uuid| {
-                    templatable_manager.get_template_uuid(installation_uuid)
-                });
-        }
+        let uuid_of_mcp_server = server_id
+            .copied()
+            .or_else(|| templatable_manager.server_from_resource(name, uri).copied())
+            .and_then(|id| templatable_manager.get_template_uuid(id));
 
         self.can_use_mcp_server(conversation_id, uuid_of_mcp_server, terminal_view_id, ctx)
     }
@@ -893,6 +892,12 @@ impl BlocklistAIPermissions {
         terminal_view_id: Option<EntityId>,
         ctx: &AppContext,
     ) -> bool {
+        let Some(uuid) = uuid_of_mcp_server else {
+            return false;
+        };
+        if self.get_mcp_denylist(ctx, terminal_view_id).contains(&uuid) {
+            return false;
+        }
         if BlocklistAIHistoryModel::as_ref(ctx)
             .conversation(conversation_id)
             .is_some_and(|convo| convo.autoexecute_any_action())
@@ -900,17 +905,13 @@ impl BlocklistAIPermissions {
             return true;
         }
 
-        let allowlisted = uuid_of_mcp_server
-            .is_some_and(|uid| self.get_mcp_allowlist(ctx, terminal_view_id).contains(&uid));
-        let denylisted = uuid_of_mcp_server
-            .is_some_and(|uid| self.get_mcp_denylist(ctx, terminal_view_id).contains(&uid));
-
         match self.get_mcp_permissions_setting(ctx, terminal_view_id) {
-            ActionPermission::AgentDecides | ActionPermission::Unknown => {
-                allowlisted && !denylisted
-            }
-            ActionPermission::AlwaysAllow => !denylisted,
-            ActionPermission::AlwaysAsk => allowlisted && !denylisted,
+            ActionPermission::AgentDecides
+            | ActionPermission::Unknown
+            | ActionPermission::AlwaysAsk => self
+                .get_mcp_allowlist(ctx, terminal_view_id)
+                .contains(&uuid),
+            ActionPermission::AlwaysAllow => true,
         }
     }
 
@@ -947,11 +948,12 @@ impl BlocklistAIPermissions {
         scope: &impl TeamScope,
         ctx: &AppContext,
     ) -> CommandExecutionPermission {
-        // Normalize line continuations based on shell type.
-        // POSIX shells (bash/zsh/fish) use backslash, PowerShell uses backtick.
+        let ownterm = ChannelState::channel() == Channel::Oss;
+        // A continuation can split the executable name itself. The shell joins both sides.
+        let separator = if ownterm { "" } else { " " };
         let normalized_command = match escape_char {
-            EscapeChar::Backslash => command.replace("\\\n", " "),
-            EscapeChar::Backtick => command.replace("`\n", " "),
+            EscapeChar::Backslash => command.replace("\\\n", separator),
+            EscapeChar::Backtick => command.replace("`\n", separator),
         };
 
         // The command string might be composed of multiple commands so let's
@@ -962,13 +964,12 @@ impl BlocklistAIPermissions {
             .map(|command| command_for_execution_predicates(command, escape_char))
             .collect::<Vec<_>>();
 
-        // Local auto-approve may bypass the user-configured denylist, but workspace policy must
-        // always be evaluated. Sandboxed processes use a separate organization-managed denylist
-        // that cannot be bypassed.
+        // OwnTerm always honors both lists, even for migrated auto-approval preferences.
         let auto_approve_enabled = BlocklistAIHistoryModel::as_ref(ctx)
             .conversation(conversation_id)
             .is_some_and(|convo| convo.autoexecute_any_action());
-        let bypass_user_denylist = auto_approve_enabled
+        let bypass_user_denylist = !ownterm
+            && auto_approve_enabled
             && !AppExecutionMode::as_ref(ctx).is_sandboxed()
             && *AISettings::as_ref(ctx).auto_approve_bypasses_command_denylist;
 
@@ -981,12 +982,22 @@ impl BlocklistAIPermissions {
             // Without the bypass, enforce both the organization and user denylists.
             self.get_execute_commands_denylist(terminal_view_id, scope, ctx)
         };
-        if commands_for_denylist
-            .iter()
-            .any(|c| denylist.iter().any(|d| d.matches(c)))
+        if (ownterm
+            && denylist.iter().any(|entry| {
+                entry.matches(command.trim()) || entry.matches(normalized_command.trim())
+            }))
+            || commands_for_denylist
+                .iter()
+                .any(|c| denylist.iter().any(|d| d.matches(c)))
         {
             return CommandExecutionPermission::Denied(
                 CommandExecutionPermissionDeniedReason::ExplicitlyDenylisted,
+            );
+        }
+
+        if ownterm && commands.is_empty() {
+            return CommandExecutionPermission::Denied(
+                CommandExecutionPermissionDeniedReason::AlwaysAskEnabled,
             );
         }
 
@@ -1038,6 +1049,11 @@ impl BlocklistAIPermissions {
                 CommandExecutionPermissionAllowedReason::AlwaysAllowed,
             ),
             ActionPermission::AlwaysAsk => {
+                if ownterm && contains_redirection {
+                    return CommandExecutionPermission::Denied(
+                        CommandExecutionPermissionDeniedReason::AlwaysAskEnabled,
+                    );
+                }
                 let allowlist = self.get_execute_commands_allowlist(terminal_view_id, scope, ctx);
 
                 if commands.iter().all(|command| {
@@ -1270,11 +1286,12 @@ fn command_for_execution_predicates(command: &str, escape_char: EscapeChar) -> S
 /// Returns `Some(Denied(ProtectedPath))` if any of the given paths are system-protected.
 /// Returns `None` if no paths are protected.
 fn check_protected_write_paths(paths: &[PathBuf]) -> Option<FileWritePermission> {
-    // MCP configs can inject arbitrary context into the agent, so local edits require approval.
-    if paths
-        .iter()
-        .any(|p| mcp_provider_from_file_path(p).is_some())
-    {
+    // Agent configuration can affect later commands, context and credential routing.
+    if paths.iter().any(|p| {
+        agent_configuration(p)
+            || mcp_provider_from_file_path(p).is_some()
+            || requires_path_review(p)
+    }) {
         Some(FileWritePermission::Denied(
             FileWritePermissionDeniedReason::ProtectedPath,
         ))

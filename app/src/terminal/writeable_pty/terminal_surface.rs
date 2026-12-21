@@ -8,6 +8,8 @@ use warpui::AppContext;
 use warpui::{Entity, ViewContext};
 
 use crate::ai::agent::AIAgentPtyWriteMode;
+#[cfg(not(target_family = "wasm"))]
+use crate::ai::blocklist::ShellCommandExecutorEvent;
 use crate::server::telemetry::CloudAgentShellRecoveryFailureClass;
 #[cfg(unix)]
 use crate::terminal::event::AfterBlockCompletedEvent;
@@ -27,6 +29,8 @@ pub enum PtyIntent {
     CtrlD,
     #[cfg(not(target_family = "wasm"))]
     Interrupt,
+    #[cfg(not(target_family = "wasm"))]
+    InterruptAgent(Box<ShellCommandExecutorEvent>),
     ShutdownPty,
     WriteBytes(Cow<'static, [u8]>),
     WriteAgentInput {
@@ -57,6 +61,9 @@ pub trait TerminalSurface: Entity + 'static
 where
     <Self as Entity>::Event: PtyIntentEvent,
 {
+    /// Report a whole input rejected before submission, preserving any local command draft.
+    fn on_pty_input_rejected(&mut self, draft: Option<&str>, ctx: &mut ViewContext<Self>);
+
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     fn on_shell_replaced(
         &mut self,

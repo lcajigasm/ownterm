@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::send_telemetry_from_ctx;
 use warpui::{
     AppContext, Entity, EntityId, ModelContext, SingletonEntity, TypedActionView, ViewHandle,
@@ -434,6 +435,13 @@ impl Entity for AutoCloudHandoffController {
 impl SingletonEntity for AutoCloudHandoffController {}
 
 pub(crate) fn init(app: &mut AppContext) {
+    init_for_channel(ChannelState::channel(), app);
+}
+
+fn init_for_channel(channel: Channel, app: &mut AppContext) {
+    if channel == Channel::Oss {
+        return;
+    }
     let controller = app.add_singleton_model(AutoCloudHandoffController::new);
     app.subscribe_to_model(&controller, |_, request, ctx| {
         request.dispatch(ctx);
@@ -452,6 +460,9 @@ pub(crate) fn trigger_auto_handoff_to_cloud(
     trigger: AutoCloudHandoffTrigger,
     ctx: &mut AppContext,
 ) {
+    if !ctx.has_singleton_model::<AutoCloudHandoffController>() {
+        return;
+    }
     AutoCloudHandoffController::handle(ctx).update(ctx, |controller, ctx| {
         controller.trigger(trigger, ctx);
     });

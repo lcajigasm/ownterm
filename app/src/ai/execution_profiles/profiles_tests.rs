@@ -159,7 +159,7 @@ fn collection_with_profile(
 }
 
 #[test]
-fn tui_missing_collection_seeds_agent_decides_for_execute_commands() {
+fn tui_missing_collection_requires_user_approval() {
     App::test((), |mut app| async move {
         install_singletons(&mut app, AuthStateProvider::new_for_test());
 
@@ -181,25 +181,16 @@ fn tui_missing_collection_seeds_agent_decides_for_execute_commands() {
             let profile_info = model.default_profile(ctx);
             let profile = profile_info.data();
             assert_eq!(profile, &expected_tui_seed);
-            assert_eq!(
-                profile.execute_commands,
-                ActionPermission::AgentDecides,
-                "a fresh TUI profile should let the agent decide whether to execute commands"
-            );
-            assert_eq!(
-                expected_tui_seed,
-                AIExecutionProfile {
-                    execute_commands: ActionPermission::AgentDecides,
-                    ..expected_legacy_seed
-                },
-                "the TUI default should change no other legacy-seeded fields"
-            );
+            assert_eq!(profile.execute_commands, ActionPermission::AlwaysAsk);
+            assert_eq!(profile.apply_code_diffs, ActionPermission::AlwaysAsk);
+            assert_eq!(profile.mcp_permissions, ActionPermission::AlwaysAsk);
+            assert_eq!(expected_tui_seed, expected_legacy_seed);
         });
     })
 }
 
 #[test]
-fn tui_default_denylist_overrides_agent_decides_command_execution() {
+fn tui_default_denylist_overrides_model_risk_assessment() {
     App::test((), |mut app| async move {
         install_singletons(&mut app, AuthStateProvider::new_for_test());
         let profile_model = app.add_singleton_model(|ctx| {
@@ -230,7 +221,7 @@ fn tui_default_denylist_overrides_agent_decides_command_execution() {
         profile_model.read(&app, |model, ctx| {
             assert_eq!(
                 model.default_profile(ctx).data().execute_commands,
-                ActionPermission::AgentDecides
+                ActionPermission::AlwaysAsk
             );
         });
 
@@ -248,7 +239,7 @@ fn tui_default_denylist_overrides_agent_decides_command_execution() {
             assert!(!result.is_allowed());
             assert!(
                 format!("{result:?}").contains("ExplicitlyDenylisted"),
-                "TUI denylist should take precedence over AgentDecides: {result:?}"
+                "TUI denylist should take precedence over model risk hints: {result:?}"
             );
         });
     })
@@ -261,7 +252,7 @@ fn tui_explicit_collection_preserves_execute_commands() {
         let explicit_profile = AIExecutionProfile {
             name: "Explicit TUI profile".to_string(),
             is_default_profile: true,
-            execute_commands: ActionPermission::AlwaysAsk,
+            execute_commands: ActionPermission::AlwaysAllow,
             ..Default::default()
         };
         app.update(|ctx| {
@@ -289,7 +280,7 @@ fn tui_explicit_collection_preserves_execute_commands() {
         profile_model.read(&app, |model, ctx| {
             assert_eq!(
                 model.default_profile(ctx).data().execute_commands,
-                ActionPermission::AlwaysAsk
+                ActionPermission::AlwaysAllow
             );
         });
     })
@@ -332,13 +323,11 @@ fn edits_persist_on_unsynced_default_profile_when_logged_out() {
 
         let default_profile_id = profile_model.read(&app, |model, _ctx| model.default_profile_id());
 
-        // Sanity-check the precondition: the baseline `apply_code_diffs`
-        // on a fresh default profile is the enum default (`AgentDecides`).
         profile_model.read(&app, |model, ctx| {
             assert!(
                 matches!(
                     model.default_profile(ctx).data().apply_code_diffs,
-                    ActionPermission::AgentDecides
+                    ActionPermission::AlwaysAsk
                 ),
                 "unexpected baseline apply_code_diffs"
             );

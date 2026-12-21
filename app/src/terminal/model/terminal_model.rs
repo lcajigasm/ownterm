@@ -41,10 +41,12 @@ use super::grid::grid_handler::{
     ContainsPoint, FragmentBoundary, GridHandler, Link, PossiblePath, TermMode,
 };
 use super::image_map::StoredImageMetadata;
+use super::image_store::TerminalImageStore;
 use super::index::Point;
 use super::kitty::{
-    DeletionType, KittyAction, KittyChunk, KittyMessage, KittyResponse, PendingKittyMessage,
-    create_kitty_error_reply, create_kitty_ok_reply,
+    DeletionType, KittyAction, KittyChunk, KittyMessage, KittyResponse, MAX_IMAGE_BYTES,
+    MAX_IMAGE_CHUNKS, PendingKittyMessage, bitmap_fits_limits, create_kitty_error_reply,
+    create_kitty_ok_reply,
 };
 use super::lifecycle::{
     BlockLifecycleCoordinator, CommandStartKind, IgnoreReason, LifecycleAction, LifecycleInput,
@@ -343,7 +345,11 @@ enum IsReceivingITermImageData {
 /// Represents whether or not bytes read from the PTY should be considered Kitty action data.
 enum IsReceivingKittyActionData {
     /// We're currently expecting chunks of action data to come over the PTY to form the entire action.
-    Yes { pending: PendingKittyMessage },
+    Yes {
+        pending: PendingKittyMessage,
+        bytes: usize,
+    },
+    Discard,
 
     /// PTY output should be handled normally.
     No,
@@ -521,7 +527,7 @@ pub struct TerminalModel {
     /// event is emitted either as the initial check or the confirmation check.
     notify_on_end_of_ssh_login: Option<SshLogin>,
 
-    pub image_id_to_metadata: HashMap<u32, StoredImageMetadata>,
+    pub image_id_to_metadata: TerminalImageStore,
 
     /// Next ID to use for images where the ID is not explicitly specified
     /// by the Kitty protocol
@@ -531,6 +537,10 @@ pub struct TerminalModel {
     /// bootstrap init scripts. Used to validate DCS hook integrity: hooks
     /// carrying an unrecognized session_id are rejected.
     registered_session_ids: HashSet<SessionId>,
+
+    remote_output_block: Option<BlockId>,
+    /// Bootstrapped local sessions eligible for terminal-controlled desktop effects.
+    local_osc_sessions: HashSet<SessionId>,
 
     /// The shell process backing this terminal, once it has been spawned.
     /// Cleared on exit so that nothing reads a descriptor the pty has closed.
@@ -1125,10 +1135,12 @@ impl TerminalModel {
             is_receiving_agent_conversation_replay: false,
             notify_on_end_of_ssh_login: None,
             is_receiving_hook: IsReceivingHook::No,
-            image_id_to_metadata: HashMap::new(),
+            image_id_to_metadata: TerminalImageStore::default(),
             // Start mid-way through the u32 range to avoid collisions
             next_kitty_image_id: 2147483647,
             registered_session_ids: HashSet::new(),
+            remote_output_block: None,
+            local_osc_sessions: HashSet::new(),
             shell_process_info: None,
         }
     }
@@ -2490,6 +2502,9 @@ impl TerminalModel {
     }
 
     fn apply_preexec(&mut self, data: PreexecValue) {
+        if ssh::util::may_emit_remote_output(&data.command) {
+            self.remote_output_block = Some(self.active_block_id().clone());
+        }
         self.block_list.apply_preexec_to_active(data);
         self.emit_handler_event(HandlerEvent::Preexec);
     }
@@ -2664,6 +2679,20 @@ pub enum HandlerEvent {
 }
 
 impl ansi::Handler for TerminalModel {
+    fn allows_local_osc(&self) -> bool {
+        !self.shared_session_status().is_sharer_or_viewer()
+            && !self.is_conversation_transcript_viewer()
+            && self.remote_output_block.as_ref() != Some(self.active_block_id())
+            && !self.is_ssh_block()
+            && !self.has_pending_ssh_session()
+            && self.pending_session_info.is_none()
+            && self
+                .block_list()
+                .active_block()
+                .session_id()
+                .is_some_and(|id| self.local_osc_sessions.contains(&id))
+    }
+
     fn is_registered_session(&self, session_id: SessionId) -> bool {
         self.registered_session_ids.contains(&session_id)
     }
@@ -3148,6 +3177,21 @@ impl ansi::Handler for TerminalModel {
         let fully_populated_session_info =
             pending_session_info.merge_from_bootstrapped_value(value);
 
+        let id = fully_populated_session_info.session_id;
+        if fully_populated_session_info.session_type == BootstrapSessionType::Local
+            && self.registered_session_ids.contains(&id)
+            && super::session::get_local_hostname().is_ok_and(|hostname| {
+                !hostname.is_empty() && hostname == fully_populated_session_info.hostname
+            })
+            && fully_populated_session_info
+                .spawning_session_id
+                .is_none_or(|parent| self.local_osc_sessions.contains(&parent))
+        {
+            self.local_osc_sessions.insert(id);
+        } else {
+            self.local_osc_sessions.remove(&id);
+        }
+
         self.block_list
             .early_output_mut()
             .init_session(&fully_populated_session_info);
@@ -3198,6 +3242,7 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn exit_shell(&mut self, data: ExitShellValue) {
+        self.local_osc_sessions.remove(&data.session_id);
         log::info!(
             "Received ExitShell hook from shell for session_id: {:?}",
             data.session_id
@@ -3517,6 +3562,9 @@ impl ansi::Handler for TerminalModel {
                     return;
                 }
 
+                if !bitmap_fits_limits(&pending.data) {
+                    return;
+                }
                 let Ok(image_type) = ImageType::try_from_bytes(&pending.data[..]) else {
                     return;
                 };
@@ -3539,6 +3587,10 @@ impl ansi::Handler for TerminalModel {
     fn on_iterm_image_data_received(&mut self, image_data: &[u8]) {
         match &mut self.is_receiving_iterm_image_data {
             IsReceivingITermImageData::Yes { pending } => {
+                if pending.data.len().saturating_add(image_data.len()) > MAX_IMAGE_BYTES {
+                    self.is_receiving_iterm_image_data = IsReceivingITermImageData::No;
+                    return;
+                }
                 pending.data.extend_from_slice(image_data);
             }
             IsReceivingITermImageData::No => {
@@ -3597,7 +3649,8 @@ impl ansi::Handler for TerminalModel {
             IsReceivingKittyActionData::No,
         );
 
-        let IsReceivingKittyActionData::Yes { mut pending } = is_receiving_kitty_image_data else {
+        let IsReceivingKittyActionData::Yes { mut pending, .. } = is_receiving_kitty_image_data
+        else {
             log::warn!(
                 "Received 'end_kitty_action_receiving' while not expecting to read kitty image chunks."
             );
@@ -3725,11 +3778,22 @@ impl ansi::Handler for TerminalModel {
 
     fn on_kitty_image_chunk_received(&mut self, chunk: KittyChunk) {
         match &mut self.is_receiving_kitty_image_data {
-            IsReceivingKittyActionData::Yes { pending } => {
+            IsReceivingKittyActionData::Discard => {}
+            IsReceivingKittyActionData::Yes { pending, bytes } => {
+                *bytes = bytes.saturating_add(chunk.payload.len());
+                if *bytes > MAX_IMAGE_BYTES || pending.payload.len() >= MAX_IMAGE_CHUNKS {
+                    self.is_receiving_kitty_image_data = IsReceivingKittyActionData::Discard;
+                    return;
+                }
                 pending.payload.push(chunk.payload);
             }
             IsReceivingKittyActionData::No => {
+                if chunk.payload.len() > MAX_IMAGE_BYTES {
+                    self.is_receiving_kitty_image_data = IsReceivingKittyActionData::Discard;
+                    return;
+                }
                 self.is_receiving_kitty_image_data = IsReceivingKittyActionData::Yes {
+                    bytes: chunk.payload.len(),
                     pending: PendingKittyMessage {
                         control_data: chunk.control_data,
                         payload: vec![chunk.payload],
@@ -3744,7 +3808,9 @@ impl ansi::Handler for TerminalModel {
         action: KittyAction,
         _metadata: &mut HashMap<u32, StoredImageMetadata>,
     ) -> Option<KittyResponse> {
-        delegate!(self.handle_completed_kitty_action(action, &mut self.image_id_to_metadata))
+        delegate!(
+            self.handle_completed_kitty_action(action, &mut self.image_id_to_metadata.metadata)
+        )
     }
 
     fn pluggable_notification(&mut self, title: Option<String>, body: String) {

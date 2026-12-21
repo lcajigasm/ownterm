@@ -14,6 +14,7 @@ use lsp::{LspManagerModel, LspManagerModelEvent, LspServerModel, LspState};
 use pathfinder_color::ColorU;
 #[cfg(not(target_family = "wasm"))]
 use remote_server::codebase_index_proto::{RemoteCodebaseIndexState, RemoteCodebaseIndexStatus};
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
 use warp_core::settings::ToggleableSetting as _;
 use warp_core::ui::theme::{AnsiColorIdentifier, Fill as ThemeFill};
@@ -87,7 +88,21 @@ const CODEBASE_INDEX_LIMIT_REACHED: &str = "You have reached the maximum number 
 const REMOTE_CODEBASE_INDEX_LIMIT_REACHED_FAILURE: &str =
     "maximum number of codebase indexes has been reached";
 
-const PAGE_TITLE: &str = "Codebase Indexing";
+fn page_title(channel: Channel) -> &'static str {
+    if channel == Channel::Oss {
+        "Projects and language servers"
+    } else {
+        "Codebase Indexing"
+    }
+}
+
+fn page_search_terms(channel: Channel) -> &'static str {
+    if channel == Channel::Oss {
+        "code repository projects folders rules AGENTS.md lsp language servers"
+    } else {
+        "codebase index indexing repository code context embedding auto-index lsp language server"
+    }
+}
 
 #[cfg(not(target_family = "wasm"))]
 fn remote_codebase_index_limit_reached(status: &RemoteCodebaseIndexStatus) -> bool {
@@ -152,18 +167,6 @@ struct LspServerRowMouseStates {
 }
 
 #[derive(Clone)]
-struct InitializedFoldersMouseStates {
-    codebase_manual_resync: Vec<MouseStateHandle>,
-    codebase_delete: Vec<MouseStateHandle>,
-    #[cfg(not(target_family = "wasm"))]
-    remote_codebase_manual_resync: Vec<MouseStateHandle>,
-    #[cfg(not(target_family = "wasm"))]
-    remote_codebase_delete: Vec<MouseStateHandle>,
-    lsp_rows: Vec<LspServerRowMouseStates>,
-    open_project_rules: Vec<MouseStateHandle>,
-}
-
-#[derive(Clone)]
 struct IndexingStatusPresentation {
     text: Cow<'static, str>,
     color: ColorU,
@@ -205,37 +208,45 @@ pub struct CodeIndexingPageView {
 
 impl CodeIndexingPageView {
     pub fn new(ctx: &mut ViewContext<CodeIndexingPageView>) -> Self {
-        let index_manager = CodebaseIndexManager::handle(ctx);
-        let codebase_count = index_manager
-            .as_ref(ctx)
-            .get_codebase_index_statuses(ctx)
-            .count();
+        let codebase_count = if ChannelState::channel() == Channel::Oss {
+            0
+        } else {
+            let index_manager = CodebaseIndexManager::handle(ctx);
+            let codebase_count = index_manager
+                .as_ref(ctx)
+                .get_codebase_index_statuses(ctx)
+                .count();
 
-        ctx.subscribe_to_model(&index_manager, |me, index, event, ctx| {
-            if matches!(
-                event,
-                CodebaseIndexManagerEvent::SyncStateUpdated { .. }
-                    | CodebaseIndexManagerEvent::NewIndexCreated { .. }
-            ) {
-                let codebase_count = index.as_ref(ctx).get_codebase_index_statuses(ctx).count();
+            ctx.subscribe_to_model(&index_manager, |me, index, event, ctx| {
+                if matches!(
+                    event,
+                    CodebaseIndexManagerEvent::SyncStateUpdated { .. }
+                        | CodebaseIndexManagerEvent::NewIndexCreated { .. }
+                ) {
+                    let codebase_count = index.as_ref(ctx).get_codebase_index_statuses(ctx).count();
 
-                // Only update mouse states if the number of codebases changed
-                if me.codebase_manual_resync_mouse_states.len() != codebase_count {
-                    // Resize the vector to match the new codebase count, but preserve the existing mouse states
-                    me.codebase_manual_resync_mouse_states
-                        .resize_with(codebase_count, Default::default);
-                    me.codebase_delete_mouse_states
-                        .resize_with(codebase_count, Default::default);
+                    // Only update mouse states if the number of codebases changed
+                    if me.codebase_manual_resync_mouse_states.len() != codebase_count {
+                        // Resize the vector to match the new codebase count, but preserve the existing mouse states
+                        me.codebase_manual_resync_mouse_states
+                            .resize_with(codebase_count, Default::default);
+                        me.codebase_delete_mouse_states
+                            .resize_with(codebase_count, Default::default);
+                    }
+
+                    me.resize_workspace_mouse_states(ctx);
+
+                    ctx.notify();
                 }
+            });
 
-                me.resize_workspace_mouse_states(ctx);
-
-                ctx.notify();
-            }
-        });
+            codebase_count
+        };
 
         #[cfg(not(target_family = "wasm"))]
-        let remote_codebase_count = {
+        let remote_codebase_count = if ChannelState::channel() == Channel::Oss {
+            0
+        } else {
             let remote_index_model = RemoteCodebaseIndexModel::handle(ctx);
             let remote_codebase_count = remote_index_model.as_ref(ctx).entries_for_settings().len();
             ctx.subscribe_to_model(&remote_index_model, |me, model, event, ctx| match event {
@@ -323,8 +334,11 @@ impl CodeIndexingPageView {
                 ctx.notify();
             }
             PersistedWorkspaceEvent::InstallationSucceeded
-            | PersistedWorkspaceEvent::InstallationFailed
-            | PersistedWorkspaceEvent::WorkspaceAdded { .. } => {
+            | PersistedWorkspaceEvent::InstallationFailed => {
+                ctx.notify();
+            }
+            PersistedWorkspaceEvent::WorkspaceAdded { .. } => {
+                me.resize_workspace_mouse_states(ctx);
                 ctx.notify();
             }
         });
@@ -363,12 +377,15 @@ impl CodeIndexingPageView {
     }
 
     fn build_page(ctx: &mut ViewContext<Self>) -> PageType<Self> {
-        let manual_add_directory_button = ctx.add_typed_action_view(|_| {
-            ActionButton::new("Index new folder", SecondaryTheme)
-                .with_icon(Icon::FindAll)
-                .on_click(|ctx| {
-                    ctx.dispatch_typed_action(CodeIndexingPageAction::ManualAddDirectory);
-                })
+        let channel = ChannelState::channel();
+        let manual_add_directory_button = (channel != Channel::Oss).then(|| {
+            ctx.add_typed_action_view(|_| {
+                ActionButton::new("Index new folder", SecondaryTheme)
+                    .with_icon(Icon::FindAll)
+                    .on_click(|ctx| {
+                        ctx.dispatch_typed_action(CodeIndexingPageAction::ManualAddDirectory);
+                    })
+            })
         });
         let widget = CodeIndexingPageWidget {
             inner: CodePageWidget {
@@ -377,7 +394,7 @@ impl CodeIndexingPageView {
                 manual_add_directory_button,
             },
         };
-        PageType::new_monolith(widget, Some(PAGE_TITLE), true)
+        PageType::new_monolith(widget, Some(page_title(channel)), true)
     }
 
     /// Resize `open_project_rules_mouse_states` to match the current workspace count.
@@ -396,7 +413,9 @@ impl CodeIndexingPageView {
         ctx.open_file_picker(
             move |result, ctx| match result {
                 Ok(paths) => {
-                    if let Some(directory_path) = paths.first() {
+                    if ChannelState::channel() != Channel::Oss
+                        && let Some(directory_path) = paths.first()
+                    {
                         let path = PathBuf::from(directory_path);
 
                         CodebaseIndexManager::handle(ctx).update(ctx, |manager, ctx| {
@@ -482,10 +501,36 @@ pub enum CodeIndexingPageAction {
     },
 }
 
+impl CodeIndexingPageAction {
+    fn available_on(&self, channel: Channel) -> bool {
+        match self {
+            Self::ToggleCodebaseContext
+            | Self::ToggleAutoIndexing
+            | Self::ManualResync(_)
+            | Self::DeleteIndex(_)
+            | Self::ManualAddDirectory
+            | Self::SignupAnonymousUser => channel != Channel::Oss,
+            #[cfg(not(target_family = "wasm"))]
+            Self::RequestRemoteIndex(_)
+            | Self::ManualResyncRemote(_)
+            | Self::DeleteRemoteIndex(_) => channel != Channel::Oss,
+            Self::ToggleLspServer { .. }
+            | Self::RestartLspServer { .. }
+            | Self::OpenLspLogs { .. }
+            | Self::OpenProjectRules { .. }
+            | Self::InstallAndEnableLspServer { .. }
+            | Self::EnableSuggestedLspServer { .. } => true,
+        }
+    }
+}
+
 impl TypedActionView for CodeIndexingPageView {
     type Action = CodeIndexingPageAction;
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
+        if !action.available_on(ChannelState::channel()) {
+            return;
+        }
         match action {
             CodeIndexingPageAction::ToggleCodebaseContext => {
                 // If the organization has an explicit setting (on or off), ignore user toggles.
@@ -710,7 +755,8 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     context: &ContextPredicate,
     builder: fn(SettingsAction) -> T,
 ) {
-    if FeatureFlag::FullSourceCodeEmbedding.is_enabled() {
+    if ChannelState::channel() != Channel::Oss && FeatureFlag::FullSourceCodeEmbedding.is_enabled()
+    {
         ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
             vec![ToggleSettingActionPair::new(
                 "codebase index",
@@ -740,14 +786,14 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
 struct CodePageWidget {
     switch_state: SwitchStateHandle,
     auto_index_switch_state: SwitchStateHandle,
-    manual_add_directory_button: ViewHandle<ActionButton>,
+    manual_add_directory_button: Option<ViewHandle<ActionButton>>,
 }
 
 impl SettingsWidget for CodePageWidget {
     type View = CodeIndexingPageView;
 
     fn search_terms(&self) -> &str {
-        "code coding codebase repository index indexing indices context path lsp language server"
+        page_search_terms(ChannelState::channel())
     }
 
     fn render(
@@ -756,6 +802,9 @@ impl SettingsWidget for CodePageWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
+        if ChannelState::channel() == Channel::Oss {
+            return self.render_initialized_folders(view, appearance, app);
+        }
         let mut content = Flex::column();
 
         let global_ai_enabled = AISettings::as_ref(app).is_any_ai_enabled(app);
@@ -790,23 +839,7 @@ impl SettingsWidget for CodePageWidget {
 
         // Initialized / indexed folders section
         content.add_child(render_separator(appearance));
-        let mouse_states = InitializedFoldersMouseStates {
-            codebase_manual_resync: view.codebase_manual_resync_mouse_states.clone(),
-            codebase_delete: view.codebase_delete_mouse_states.clone(),
-            #[cfg(not(target_family = "wasm"))]
-            remote_codebase_manual_resync: view.remote_codebase_manual_resync_mouse_states.clone(),
-            #[cfg(not(target_family = "wasm"))]
-            remote_codebase_delete: view.remote_codebase_delete_mouse_states.clone(),
-            lsp_rows: view.lsp_row_mouse_states.clone(),
-            open_project_rules: view.open_project_rules_mouse_states.clone(),
-        };
-
-        content.add_child(self.render_initialized_folders(
-            mouse_states,
-            &view.suggested_server_statuses,
-            appearance,
-            app,
-        ));
+        content.add_child(self.render_initialized_folders(view, appearance, app));
 
         Container::new(content.finish())
             .with_uniform_padding(24.0)
@@ -1036,25 +1069,15 @@ impl CodePageWidget {
     /// Renders the "Initialized / indexed folders" section.
     fn render_initialized_folders(
         &self,
-        mouse_states: InitializedFoldersMouseStates,
-        suggested_server_statuses: &HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+        view: &CodeIndexingPageView,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
         let ui_builder = appearance.ui_builder();
         let theme = appearance.theme();
 
-        let InitializedFoldersMouseStates {
-            codebase_manual_resync: codebase_manual_resync_mouse_states,
-            codebase_delete: codebase_delete_mouse_states,
-            #[cfg(not(target_family = "wasm"))]
-                remote_codebase_manual_resync: remote_codebase_manual_resync_mouse_states,
-            #[cfg(not(target_family = "wasm"))]
-                remote_codebase_delete: remote_codebase_delete_mouse_states,
-            lsp_rows: lsp_row_mouse_states,
-            open_project_rules: open_project_rules_mouse_states,
-        } = mouse_states;
-
+        let indexing = ChannelState::channel() != Channel::Oss;
+        let suggested_server_statuses = &view.suggested_server_statuses;
         let mut content = Flex::column();
 
         // Section header with "Index folder" button
@@ -1066,7 +1089,11 @@ impl CodePageWidget {
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
                     .with_child(
                         ui_builder
-                            .span("Initialized / indexed folders")
+                            .span(if indexing {
+                                "Initialized / indexed folders"
+                            } else {
+                                "Project folders"
+                            })
                             .with_style(UiComponentStyles {
                                 font_size: Some(16.0),
                                 font_weight: Some(Weight::Semibold),
@@ -1076,7 +1103,10 @@ impl CodePageWidget {
                             .build()
                             .finish(),
                     )
-                    .with_child(ChildView::new(&self.manual_add_directory_button).finish())
+                    .with_child(match &self.manual_add_directory_button {
+                        Some(button) if indexing => ChildView::new(button).finish(),
+                        _ => Empty::new().finish(),
+                    })
                     .finish(),
             )
             .with_margin_top(8.)
@@ -1088,13 +1118,13 @@ impl CodePageWidget {
         let workspaces: Vec<WorkspaceMetadata> =
             PersistedWorkspace::as_ref(app).workspaces().collect();
         #[cfg(not(target_family = "wasm"))]
-        let remote_entries = if FeatureFlag::RemoteCodebaseIndexing.is_enabled() {
+        let remote_entries = if indexing && FeatureFlag::RemoteCodebaseIndexing.is_enabled() {
             RemoteCodebaseIndexModel::as_ref(app).entries_for_settings()
         } else {
             Vec::new()
         };
 
-        let codebase_manager = CodebaseIndexManager::as_ref(app);
+        let codebase_manager = indexing.then(|| CodebaseIndexManager::as_ref(app));
         let lsp_manager = LspManagerModel::as_ref(app);
         let persisted_workspace = PersistedWorkspace::as_ref(app);
 
@@ -1105,8 +1135,9 @@ impl CodePageWidget {
             let workspace_path = &workspace.path;
 
             // Get codebase index status if it exists
-            let index_status =
-                codebase_manager.get_codebase_index_status_for_path(workspace_path, app);
+            let index_status = codebase_manager.and_then(|manager| {
+                manager.get_codebase_index_status_for_path(workspace_path, app)
+            });
 
             // Get all LSP servers (enabled + disabled + suggested) for this workspace
             let all_servers: Vec<(LSPServerType, EnablementState)> = persisted_workspace
@@ -1115,17 +1146,18 @@ impl CodePageWidget {
                 .unwrap_or_default();
 
             // Get mouse states for this workspace
-            let resync_mouse = codebase_manual_resync_mouse_states
+            let resync_mouse = view
+                .codebase_manual_resync_mouse_states
                 .get(workspace_idx)
                 .cloned()
                 .unwrap_or_default();
-            let delete_mouse = codebase_delete_mouse_states
+            let delete_mouse = view
+                .codebase_delete_mouse_states
                 .get(workspace_idx)
                 .cloned()
                 .unwrap_or_default();
 
-            // Skip workspaces that have neither an index nor any LSP servers
-            if index_status.is_none() && all_servers.is_empty() {
+            if indexing && index_status.is_none() && all_servers.is_empty() {
                 continue;
             }
 
@@ -1135,7 +1167,8 @@ impl CodePageWidget {
             let lsp_mouse_states: Vec<LspServerRowMouseStates> = all_servers
                 .iter()
                 .map(|_| {
-                    let state = lsp_row_mouse_states
+                    let state = view
+                        .lsp_row_mouse_states
                         .get(lsp_mouse_index)
                         .cloned()
                         .unwrap_or_default();
@@ -1146,7 +1179,8 @@ impl CodePageWidget {
                 })
                 .collect();
 
-            let open_rules_mouse = open_project_rules_mouse_states
+            let open_rules_mouse = view
+                .open_project_rules_mouse_states
                 .get(workspace_idx)
                 .cloned()
                 .unwrap_or_default();
@@ -1168,11 +1202,13 @@ impl CodePageWidget {
         #[cfg(not(target_family = "wasm"))]
         for (entry_idx, entry) in remote_entries.iter().enumerate() {
             rendered_folder = true;
-            let resync_mouse = remote_codebase_manual_resync_mouse_states
+            let resync_mouse = view
+                .remote_codebase_manual_resync_mouse_states
                 .get(entry_idx)
                 .cloned()
                 .unwrap_or_default();
-            let delete_mouse = remote_codebase_delete_mouse_states
+            let delete_mouse = view
+                .remote_codebase_delete_mouse_states
                 .get(entry_idx)
                 .cloned()
                 .unwrap_or_default();
@@ -1287,14 +1323,15 @@ impl CodePageWidget {
             appearance,
         ));
 
-        // Indexing section (always rendered per design)
-        workspace_content.add_child(self.render_indexing_subsection(
-            workspace_path,
-            index_status,
-            resync_mouse,
-            delete_mouse,
-            appearance,
-        ));
+        if ChannelState::channel() != Channel::Oss {
+            workspace_content.add_child(self.render_indexing_subsection(
+                workspace_path,
+                index_status,
+                resync_mouse,
+                delete_mouse,
+                appearance,
+            ));
+        }
 
         // LSP Servers section (if any servers known)
         if !all_servers.is_empty() {
@@ -2182,7 +2219,7 @@ impl SettingsWidget for CodeIndexingPageWidget {
     type View = CodeIndexingPageView;
 
     fn search_terms(&self) -> &str {
-        "codebase index indexing repository code context embedding auto-index lsp language server"
+        page_search_terms(ChannelState::channel())
     }
 
     fn render(
@@ -2191,6 +2228,9 @@ impl SettingsWidget for CodeIndexingPageWidget {
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
+        if ChannelState::channel() == Channel::Oss {
+            return self.inner.render_initialized_folders(view, appearance, app);
+        }
         let ui_builder = appearance.ui_builder();
         let global_ai_enabled = AISettings::as_ref(app).is_any_ai_enabled(app);
         let codebase_context_enabled = UserWorkspaces::as_ref(app).is_codebase_context_enabled(app);
@@ -2269,22 +2309,7 @@ impl SettingsWidget for CodeIndexingPageWidget {
         }
 
         // Initialized / indexed folders section
-        let mouse_states = InitializedFoldersMouseStates {
-            codebase_manual_resync: view.codebase_manual_resync_mouse_states.clone(),
-            codebase_delete: view.codebase_delete_mouse_states.clone(),
-            #[cfg(not(target_family = "wasm"))]
-            remote_codebase_manual_resync: view.remote_codebase_manual_resync_mouse_states.clone(),
-            #[cfg(not(target_family = "wasm"))]
-            remote_codebase_delete: view.remote_codebase_delete_mouse_states.clone(),
-            lsp_rows: view.lsp_row_mouse_states.clone(),
-            open_project_rules: view.open_project_rules_mouse_states.clone(),
-        };
-        content.add_child(self.inner.render_initialized_folders(
-            mouse_states,
-            &view.suggested_server_statuses,
-            appearance,
-            app,
-        ));
+        content.add_child(self.inner.render_initialized_folders(view, appearance, app));
 
         content.finish()
     }
@@ -2304,6 +2329,9 @@ impl SettingsPageMeta for CodeIndexingPageView {
     }
 
     fn on_page_selected(&mut self, _: bool, ctx: &mut ViewContext<Self>) {
+        if ChannelState::channel() == Channel::Oss {
+            return;
+        }
         // We want to immediately see if the user is part of a workspace rather than wait for the next poll.
         std::mem::drop(
             TeamUpdateManager::handle(ctx)

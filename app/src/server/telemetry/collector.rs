@@ -44,7 +44,7 @@ impl TelemetryCollector {
     pub fn initialize_telemetry_collection(&self, ctx: &mut ModelContext<TelemetryCollector>) {
         if !ChannelState::may_transmit_telemetry() {
             self.discard_persisted_telemetry_files();
-            self.schedule_discard_queued_events(ctx);
+            let _ = warpui::telemetry::flush_events();
             return;
         }
 
@@ -139,18 +139,6 @@ impl TelemetryCollector {
         } else {
             self.write_telemetry_events_to_disk(ctx);
         }
-    }
-
-    fn schedule_discard_queued_events(&self, ctx: &mut ModelContext<TelemetryCollector>) {
-        let _ = ctx.spawn(
-            async move {
-                Timer::after(TELEMETRY_FLUSH_DURATION).await;
-            },
-            |me, _, ctx| {
-                let _ = warpui::telemetry::flush_events();
-                me.schedule_discard_queued_events(ctx);
-            },
-        );
     }
 
     fn discard_persisted_telemetry_files(&self) {

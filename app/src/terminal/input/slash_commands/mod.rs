@@ -488,6 +488,11 @@ impl Input {
             });
         }
 
+        if !command.available_on_current_channel() {
+            show_error_toast(format!("{} is unavailable in OwnTerm", command.name), ctx);
+            return true;
+        }
+
         // Safety net: commands whose availability requires AI should not execute when AI is
         // globally disabled. They're normally filtered out of the slash command menu, but this
         // protects keybinding-triggered execution where a bound key may still address the command.
@@ -829,9 +834,7 @@ impl Input {
 
                 let action_model = self.ai_action_model.as_ref(ctx);
                 let conversation_text = conversation.export_to_markdown(Some(action_model));
-
-                ctx.clipboard()
-                    .write(ClipboardContent::plain_text(conversation_text));
+                crate::ai::credential_redaction::copy_text(&conversation_text, ctx);
 
                 // Show a toast to confirm the export
                 let window_id = ctx.window_id();
@@ -1292,6 +1295,9 @@ impl Input {
                     return true;
                 };
 
+                if self.reject_unavailable_prompt(&prompt, ctx) {
+                    return true;
+                }
                 let history = BlocklistAIHistoryModel::handle(ctx);
                 // An empty conversation defaults to `InProgress` even though nothing is
                 // running, so exclude it here to auto-send rather than queue.

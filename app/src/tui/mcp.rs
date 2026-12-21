@@ -3,7 +3,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use uuid::Uuid;
-use warpui::{Entity, ModelContext, SingletonEntity};
+use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 use crate::ai::mcp::file_based_manager::FileBasedMCPServerScope;
 use crate::ai::mcp::gallery::MCPGalleryManagerEvent;
@@ -238,6 +238,23 @@ impl TuiMcpManager {
         };
         model.refresh(ctx);
         model
+    }
+
+    pub fn project_server_preview(&self, id: TuiMcpServerId, ctx: &AppContext) -> Option<String> {
+        let TuiMcpServerId::FileBased(hash) = id else {
+            return None;
+        };
+        let snapshot = self
+            .snapshot
+            .servers
+            .iter()
+            .find(|server| server.id == id)?;
+        let manager = FileBasedMCPManager::as_ref(ctx);
+        let installation = manager.installation_by_hash(hash)?;
+        if Some(installation.uuid()) != snapshot.installation_uuid {
+            return None;
+        }
+        crate::ai::mcp::parsing::installation_preview(installation)
     }
 
     pub fn snapshot(&self) -> &TuiMcpSnapshot {

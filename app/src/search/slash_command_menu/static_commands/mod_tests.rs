@@ -1,4 +1,4 @@
-use super::{Availability, commands};
+use super::{Availability, Channel, SlashCommandKind, commands};
 
 #[test]
 fn argument_hint_uses_shared_command_prefix_and_text() {
@@ -359,4 +359,32 @@ fn all_flags_required() {
         | Availability::NO_LRC_CONTROL
         | Availability::ACTIVE_CONVERSATION;
     assert!(!missing_view.contains(command));
+}
+
+#[test]
+fn ownterm_slash_commands_exclude_account_and_cloud_actions() {
+    for command in [
+        SlashCommandKind::Upgrade,
+        SlashCommandKind::ManageBilling,
+        SlashCommandKind::Team,
+        SlashCommandKind::Logout,
+        SlashCommandKind::CloudAgent,
+        SlashCommandKind::MoveToCloud,
+        SlashCommandKind::Index,
+        SlashCommandKind::Usage,
+        SlashCommandKind::Feedback,
+    ] {
+        assert!(!command.available_on(Channel::Oss), "{command:?}");
+        assert!(command.available_on(Channel::Stable));
+    }
+    for command in [
+        SlashCommandKind::New,
+        SlashCommandKind::Clear,
+        SlashCommandKind::Model,
+        SlashCommandKind::ApiKeys,
+        SlashCommandKind::Mcp,
+        SlashCommandKind::Exit,
+    ] {
+        assert!(command.available_on(Channel::Oss), "{command:?}");
+    }
 }

@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::ui::appearance::Appearance;
 use warpui::elements::{
     ChildAnchor, ConstrainedBox, Container, CrossAxisAlignment, Flex, Hoverable, MainAxisAlignment,
@@ -115,7 +116,13 @@ pub fn failed_output_presentation(
         return None;
     }
 
+    let oss = ChannelState::channel() == Channel::Oss;
     Some(match error {
+        RenderableAIError::QuotaLimit { .. } if oss => FailedOutputPresentation::Message(
+            "Your provider declined this request due to a usage limit. Check its limits or choose another model.".to_owned(),
+        ),
+        RenderableAIError::ServerOverloaded | RenderableAIError::InternalWarpError if oss =>
+            FailedOutputPresentation::Message("The model service is unavailable. Check your provider and try again.".to_owned()),
         RenderableAIError::QuotaLimit {
             user_display_message,
         } => {
@@ -238,7 +245,8 @@ pub fn should_show_failed_output_usage_notice(
     has_expanded_last_requested_command: bool,
     is_restored: bool,
 ) -> bool {
-    !error.should_suppress_during_recovery()
+    ChannelState::channel() != Channel::Oss
+        && !error.should_suppress_during_recovery()
         && is_latest_visible_exchange_in_root_task
         && !has_expanded_last_requested_command
         && !is_restored

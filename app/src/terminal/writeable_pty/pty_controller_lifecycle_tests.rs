@@ -4,6 +4,8 @@ use parking_lot::{FairMutex, Mutex};
 use warpui::App;
 
 use super::*;
+use crate::ai::agent::AIAgentActionId;
+use crate::ai::agent::conversation::AIConversationId;
 use crate::terminal::event_listener::ChannelEventListener;
 use crate::terminal::model::StartCommandOutcome;
 use crate::terminal::model::ansi::{Handler, PreexecValue};
@@ -263,5 +265,133 @@ fn rejected_queued_in_band_start_is_cancelled_without_writing_bytes() {
             assert!(!line_editor_status.is_line_editor_active());
         });
         drop(model_events_tx);
+    });
+}
+
+#[cfg(feature = "local_tty")]
+#[test]
+fn input_budget_rejection_keeps_the_command_draft_and_does_not_start_a_block() {
+    use warp_terminal::local_tty::mio_channel;
+
+    App::test((), |mut app| async move {
+        let model = terminal_model();
+        let (_model_tx, model_rx) = async_channel::unbounded();
+        let (_executor_tx, executor_rx) = async_channel::unbounded();
+        let sessions = app.add_model(|_| Sessions::new_for_test());
+        let events =
+            app.add_model(|ctx| ModelEventDispatcher::new(model_rx, sessions.clone(), ctx));
+        let status =
+            app.add_model(|ctx| LineEditorStatus::new(events.clone(), sessions.clone(), ctx));
+        let (sender, receiver) = mio_channel::channel();
+        let mut held = Vec::new();
+        for size in [1024 * 1024, 1024, 1] {
+            while let Some(permit) = sender.reserve_input(size) {
+                held.push(permit);
+            }
+        }
+        let controller = app.add_model(|ctx| {
+            PtyController::new(
+                sender,
+                events,
+                status,
+                sessions,
+                executor_rx,
+                model.clone(),
+                ctx,
+            )
+        });
+        let drafts = Arc::new(Mutex::new(Vec::new()));
+        app.update(|ctx| {
+            let drafts = drafts.clone();
+            ctx.subscribe_to_model(&controller, move |_, event, _| {
+                if let PtyControllerEvent::InputRejected(draft) = event {
+                    drafts.lock().push(draft.clone());
+                }
+            });
+        });
+        let submit = |app: &mut App| {
+            controller.update(app, |controller, ctx| {
+                controller.write_command(
+                    "echo test",
+                    ShellType::PowerShell,
+                    CommandExecutionSource::User,
+                    ctx,
+                )
+            })
+        };
+        assert_eq!(submit(&mut app), StartCommandOutcome::RejectedInputFull);
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(drafts.lock().as_slice(), &[Some("echo test".to_owned())]);
+        controller.read(&app, |controller, _| {
+            assert!(!controller.is_user_command_executing);
+            assert!(controller.pending_writes.is_empty());
+        });
+        drop(held);
+        assert_eq!(submit(&mut app), StartCommandOutcome::Accepted);
+    });
+}
+
+#[test]
+fn queued_agent_interrupt_rechecks_session_before_sending_etx() {
+    App::test((), |mut app| async move {
+        let model = terminal_model();
+        let (_model_events_tx, model_events_rx) = async_channel::unbounded();
+        let (_executor_command_tx, executor_command_rx) = async_channel::unbounded();
+        let sessions = app.add_model(|_| Sessions::new_for_test());
+        let model_events =
+            app.add_model(|ctx| ModelEventDispatcher::new(model_events_rx, sessions.clone(), ctx));
+        let line_editor_status =
+            app.add_model(|ctx| LineEditorStatus::new(model_events.clone(), sessions.clone(), ctx));
+        let sender = TestEventLoopSender::default();
+        let controller = app.add_model(|ctx| {
+            PtyController::new(
+                sender.clone(),
+                model_events.clone(),
+                line_editor_status,
+                sessions,
+                executor_command_rx,
+                model.clone(),
+                ctx,
+            )
+        });
+        let remote = SessionId::from(1);
+        let local = SessionId::from(2);
+        let conversation_id = AIConversationId::new();
+        model_events.update(&mut app, |dispatcher, _| {
+            dispatcher.set_active_session_id(remote)
+        });
+        let event = {
+            let mut model = model.lock();
+            model.simulate_long_running_block("lint", "working");
+            let block = model.block_list_mut().active_block_mut();
+            block.set_session_id(remote);
+            block.set_agent_interaction_mode_for_requested_command(
+                AIAgentActionId::from("run".to_owned()),
+                None,
+                conversation_id,
+            );
+            ShellCommandExecutorEvent::InterruptForInjectedFollowup {
+                session_id: remote,
+                conversation_id,
+                block_id: block.id().clone(),
+            }
+        };
+        assert!(event.should_interrupt(&model.lock(), Some(remote)));
+        model_events.update(&mut app, |dispatcher, _| {
+            dispatcher.set_active_session_id(local)
+        });
+        controller.update(&mut app, |controller, ctx| {
+            controller.write_agent_interrupt(&event, ctx)
+        });
+        assert!(sender.messages.lock().is_empty());
+        model_events.update(&mut app, |dispatcher, _| {
+            dispatcher.set_active_session_id(remote)
+        });
+        controller.update(&mut app, |controller, ctx| {
+            controller.write_agent_interrupt(&event, ctx)
+        });
+        assert!(
+            matches!(sender.messages.lock().as_slice(), [Message::Input(bytes)] if bytes.as_ref() == [3])
+        );
     });
 }

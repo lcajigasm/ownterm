@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use warp_core::channel::{Channel, ChannelState};
 use warp_core::send_telemetry_from_ctx;
 use warp_core::ui::Icon;
 use warp_core::ui::theme::color::internal_colors;
@@ -112,7 +111,7 @@ impl ToolPanelView {
             }
             ToolPanelView::ConversationListView => {
                 // OwnTerm keeps conversation history locally and has no accounts.
-                if ChannelState::channel() != Channel::Oss
+                if crate::workspace::has_warp_services()
                     && AuthStateProvider::as_ref(app)
                         .get()
                         .is_anonymous_or_logged_out()
@@ -219,7 +218,7 @@ pub struct LeftPanelView {
     resizable_state_handle: ResizableStateHandle,
     mouse_state_handles: MouseStateHandles,
     close_button_mouse_state: MouseStateHandle,
-    warp_drive_view: ViewHandle<DrivePanel>,
+    warp_drive_view: Option<ViewHandle<DrivePanel>>,
     conversation_list_view: ViewHandle<ConversationListView>,
     active_view: active_view_state::ActiveViewState,
     toolbelt_buttons: Vec<ToolbeltButtonConfig>,
@@ -268,7 +267,11 @@ impl LeftPanelView {
             ),
             (ToolPanelView::ConversationListView, ToolPanelAvailability::RequiresAi) => (
                 "Turn on AI to access Agent conversations",
-                "Enable Warp AI to access your conversation history.",
+                if crate::workspace::has_warp_services() {
+                    "Enable Warp AI to access your conversation history."
+                } else {
+                    "Enable AI in Settings to view conversations saved on this device."
+                },
             ),
             (
                 ToolPanelView::ProjectExplorer
@@ -354,12 +357,14 @@ impl LeftPanelView {
                 resizable_state_handle(600.0)
             }
         };
-        let warp_drive_view = ctx.add_typed_action_view(DrivePanel::new);
-        let conversation_list_view = ctx.add_typed_action_view(ConversationListView::new);
-
-        ctx.subscribe_to_view(&warp_drive_view, |_me, _, event, ctx| {
-            ctx.emit(LeftPanelEvent::WarpDrive(event.clone()));
+        let warp_drive_view = crate::workspace::has_warp_services().then(|| {
+            let drive = ctx.add_typed_action_view(DrivePanel::new);
+            ctx.subscribe_to_view(&drive, |_me, _, event, ctx| {
+                ctx.emit(LeftPanelEvent::WarpDrive(event.clone()));
+            });
+            drive
         });
+        let conversation_list_view = ctx.add_typed_action_view(ConversationListView::new);
 
         ctx.subscribe_to_view(&conversation_list_view, |_me, _, event, ctx| match event {
             ConversationListViewEvent::NewConversationInNewTab => {
@@ -378,7 +383,10 @@ impl LeftPanelView {
             }
         });
 
-        let active_view = views.first().copied().unwrap_or(ToolPanelView::WarpDrive);
+        let active_view = views
+            .first()
+            .copied()
+            .unwrap_or(ToolPanelView::ProjectExplorer);
         let toolbelt_buttons = views
             .iter()
             .map(|view| Self::create_toolbelt_button_config(view, ctx))
@@ -706,8 +714,8 @@ impl LeftPanelView {
         self.active_view.get() == ToolPanelView::ProjectExplorer
     }
 
-    pub fn warp_drive_view(&self) -> &ViewHandle<DrivePanel> {
-        &self.warp_drive_view
+    pub fn warp_drive_view(&self) -> Option<&ViewHandle<DrivePanel>> {
+        self.warp_drive_view.as_ref()
     }
 
     pub(crate) fn auto_expand_active_file_tree_to_most_recent_directory(
@@ -726,7 +734,9 @@ impl LeftPanelView {
         view: ToolPanelView,
         ctx: &mut ViewContext<Self>,
     ) {
-        active_view_state::set(self, view, ctx);
+        if view != ToolPanelView::WarpDrive || self.warp_drive_view.is_some() {
+            active_view_state::set(self, view, ctx);
+        }
     }
 
     /// Updates the active pane group ID so we filter events correctly.
@@ -867,8 +877,11 @@ impl LeftPanelView {
                 );
             }
             ToolPanelView::WarpDrive => {
-                ctx.focus(&self.warp_drive_view);
-                self.warp_drive_view.update(ctx, |view, ctx| {
+                let Some(drive) = &self.warp_drive_view else {
+                    return;
+                };
+                ctx.focus(drive);
+                drive.update(ctx, |view, ctx| {
                     view.reset_focused_index_in_warp_drive(true, ctx);
                 });
             }
@@ -1122,6 +1135,11 @@ impl LeftPanelView {
         force_open: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        if self.warp_drive_view.is_none()
+            && matches!(action, LeftPanelAction::WarpDrive | LeftPanelAction::SignIn)
+        {
+            return;
+        }
         match action {
             LeftPanelAction::ProjectExplorer => {
                 active_view_state::set(self, ToolPanelView::ProjectExplorer, ctx);
@@ -1295,7 +1313,11 @@ impl View for LeftPanelView {
                         ctx.focus(&view);
                     }
                 }
-                ToolPanelView::WarpDrive => ctx.focus(&self.warp_drive_view),
+                ToolPanelView::WarpDrive => {
+                    if let Some(drive) = &self.warp_drive_view {
+                        ctx.focus(drive);
+                    }
+                }
                 ToolPanelView::ConversationListView => ctx.focus(&self.conversation_list_view),
             }
         }
@@ -1336,7 +1358,7 @@ impl View for LeftPanelView {
         let availability = self.active_view_availability(app);
         let content_area: Box<dyn Element> = if availability
             == ToolPanelAvailability::RequiresAccount
-            && ChannelState::channel() == Channel::Oss
+            && !crate::workspace::has_warp_services()
         {
             // There is no account to sign in to, so there is nothing to prompt for.
             Shrinkable::new(1.0, Empty::new().finish()).finish()
@@ -1369,14 +1391,19 @@ impl View for LeftPanelView {
                     _ => Shrinkable::new(1.0, Container::new(Empty::new().finish()).finish())
                         .finish(),
                 },
-                ToolPanelView::WarpDrive => Shrinkable::new(
-                    1.0,
-                    Container::new(ChildView::new(&self.warp_drive_view).finish())
-                        .with_padding_left(2.)
-                        .with_padding_right(2.)
-                        .finish(),
-                )
-                .finish(),
+                ToolPanelView::WarpDrive => {
+                    let Some(drive) = &self.warp_drive_view else {
+                        return Empty::new().finish();
+                    };
+                    Shrinkable::new(
+                        1.0,
+                        Container::new(ChildView::new(drive).finish())
+                            .with_padding_left(2.)
+                            .with_padding_right(2.)
+                            .finish(),
+                    )
+                    .finish()
+                }
                 ToolPanelView::ConversationListView => {
                     Shrinkable::new(1.0, ChildView::new(&self.conversation_list_view).finish())
                         .finish()

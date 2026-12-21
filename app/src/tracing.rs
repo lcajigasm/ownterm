@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use tracing::subscriber;
+use warp_core::channel::{Channel, ChannelState};
 
 #[cfg(not(target_family = "wasm"))]
 mod child_process;
@@ -14,6 +15,10 @@ mod native;
 const DEFAULT_EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn init() -> anyhow::Result<Initialization> {
+    if ChannelState::channel() == Channel::Oss {
+        install_no_subscriber()?;
+        return Ok(Initialization::default());
+    }
     #[cfg(target_family = "wasm")]
     {
         install_no_subscriber()?;
@@ -45,6 +50,10 @@ pub(crate) fn init_child_process(
             log::warn!("Child-process tracing unavailable: invalid credential handoff");
             None
         });
+    if ChannelState::channel() == Channel::Oss {
+        install_no_subscriber()?;
+        return Ok((Initialization::default(), opentelemetry::Context::new()));
+    }
     native::init_child_process(config)
 }
 
@@ -139,3 +148,7 @@ impl Drop for Initialization {
         self.shutdown();
     }
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "tracing_tests.rs"]
+mod tests;

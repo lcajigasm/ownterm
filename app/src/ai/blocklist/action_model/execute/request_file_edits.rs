@@ -85,7 +85,8 @@ impl RequestFileEditsExecutor {
 
         let paths: Vec<PathBuf> = file_edits
             .iter()
-            .filter_map(|edit| edit.file().map(PathBuf::from))
+            .flat_map(super::super::approval::edit_paths)
+            .map(PathBuf::from)
             .collect();
 
         // Don't allow autoexecution if the diff was generated passively.

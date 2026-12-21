@@ -161,6 +161,37 @@ impl FromStr for UriHost {
 }
 
 impl UriHost {
+    fn allowed_in_ownterm(&self, url: &Url) -> bool {
+        match self {
+            Self::Action => matches!(
+                url.path(),
+                "/new_tab"
+                    | "/new_window"
+                    | "/open_file_editor"
+                    | "/docker/open_subshell"
+                    | "/open-repo"
+                    | "/new_agent_conversation"
+            ),
+            Self::Settings => {
+                matches!(
+                    url.path(),
+                    "" | "/" | "/appearance" | "/warp_agent" | "/mcp"
+                ) && !url.query_pairs().any(|(key, value)| {
+                    key == "autoinstall" || (key == "widget" && value == "custom_router")
+                })
+            }
+            Self::Launch | Self::TabConfig | Self::Session | Self::Home | Self::Mcp => true,
+            Self::Auth
+            | Self::ChatGPTLink
+            | Self::Team
+            | Self::SharedSession
+            | Self::Conversation
+            | Self::Drive
+            | Self::Linear
+            | Self::Codex => false,
+        }
+    }
+
     fn handle(&self, primary_window_id: Option<WindowId>, url: &Url, ctx: &mut AppContext) {
         // Handle host
         match self {
@@ -1249,10 +1280,7 @@ impl Action {
 /// Handles all incoming urls. These urls are file urls, auth urls for login,
 /// and team urls for opening team settings.
 pub fn handle_incoming_uri(url: &Url, ctx: &mut AppContext) {
-    safe_info!(
-        safe: ("received url"),
-        full: ("received url {:?}", &url)
-    );
+    log::info!("Received an incoming URI");
 
     // Pick the window that should be handling the URI.  This has some
     // additional logic to handle the hotkey window and there being no
@@ -1270,7 +1298,12 @@ pub fn handle_incoming_uri(url: &Url, ctx: &mut AppContext) {
         return;
     }
 
-    match validate_custom_uri(url) {
+    match validate_custom_uri(url).and_then(|host| {
+        if ChannelState::channel() == warp_core::channel::Channel::Oss {
+            ensure!(host.allowed_in_ownterm(url), "Unsupported OwnTerm link");
+        }
+        Ok(host)
+    }) {
         Ok(host) => {
             #[cfg(any(target_os = "linux", target_os = "freebsd", windows))]
             let primary_window_id = host.window_behavior_hint().resolve(primary_window_id, ctx);

@@ -743,3 +743,20 @@ fn remove_host_clears_active_git_repo_for_host() {
         vec![other_path]
     );
 }
+
+#[test]
+fn ownterm_oss_remote_index_ignores_requests_without_hosted_models() {
+    warpui::App::test(crate::ASSETS, |mut app| async move {
+        app.update(|ctx| {
+            assert_eq!(ChannelState::channel(), Channel::Oss);
+            let model = ctx.add_singleton_model(RemoteCodebaseIndexModel::new);
+            model.update(ctx, |model, ctx| {
+                let path = remote_path("/repo");
+                model.request_index(path.clone(), ctx);
+                model.resync_index(path.clone(), ctx);
+                model.drop_index(path, ctx);
+                assert!(model.entries_for_settings().is_empty());
+            });
+        });
+    });
+}

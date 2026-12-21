@@ -88,7 +88,9 @@ use crate::settings::{
     apply_onboarding_settings,
 };
 use crate::settings_view::mcp_servers_page::MCPServersSettingsPage;
-use crate::settings_view::{OpenTeamsSettingsModalArgs, SettingsSection, flags};
+use crate::settings_view::{
+    OpenTeamsSettingsModalArgs, SettingsSection, flags, oss_settings_section_visible,
+};
 use crate::terminal::available_shells::AvailableShell;
 use crate::terminal::general_settings::GeneralSettings;
 use crate::terminal::keys_settings::KeysSettings;
@@ -316,6 +318,9 @@ impl CreateEnvironmentArg {
 }
 
 pub fn init(app: &mut AppContext) {
+    if ChannelState::channel() != crate::channel::Channel::Oss {
+        register_hosted_actions(app);
+    }
     app.register_binding_validator::<RootView>(is_binding_pty_compliant);
 
     app.add_global_action("root_view:open_from_restored", open_from_restored);
@@ -350,22 +355,9 @@ pub fn init(app: &mut AppContext) {
         "root_view:maybe_stop_active_voice_input",
         RootView::maybe_stop_active_voice_input,
     );
-    app.add_action("root_view:log_out", RootView::log_out);
-    app.add_action(
-        "root_view:handle_incoming_auth_url",
-        RootView::handle_incoming_auth_url,
-    );
     app.add_action(
         "root_view:add_session_at_path",
         RootView::add_session_at_path,
-    );
-    app.add_action(
-        "root_view:handle_team_intent_link_action",
-        RootView::handle_team_intent_link_action,
-    );
-    app.add_action(
-        "root_view:open_team_settings_page",
-        RootView::open_team_settings_page,
     );
     app.add_action(
         "root_view:handle_notification_click",
@@ -386,57 +378,6 @@ pub fn init(app: &mut AppContext) {
         RootView::toggle_maximize_window,
     );
     app.add_action("root_view:toggle_fullscreen", RootView::toggle_fullscreen);
-
-    if FeatureFlag::ViewingSharedSessions.is_enabled() {
-        app.add_global_action(
-            "root_view:join_shared_session",
-            open_shared_session_as_viewer,
-        );
-        app.add_action(
-            "root_view:join_shared_session_in_existing_window",
-            RootView::join_shared_session_in_existing_window,
-        );
-    }
-
-    app.add_global_action(
-        "root_view:open_conversation_viewer",
-        open_conversation_viewer,
-    );
-    app.add_action(
-        "root_view:open_cloud_conversation_in_existing_window",
-        RootView::open_cloud_conversation_in_existing_window,
-    );
-
-    app.add_global_action("root_view:create_environment", create_environment);
-    app.add_global_action(
-        "root_view:create_environment_and_run",
-        create_environment_and_run,
-    );
-    app.add_action(
-        "root_view:create_environment_in_existing_window",
-        RootView::create_environment_in_existing_window,
-    );
-    app.add_action(
-        "root_view:create_environment_in_existing_window_and_run",
-        RootView::create_environment_in_existing_window_and_run,
-    );
-    app.add_global_action(
-        "root_view:open_drive_object_new_window",
-        open_warp_drive_object,
-    );
-    app.add_action(
-        "root_view:open_drive_object_existing_window",
-        RootView::open_warp_drive_object_in_existing_window,
-    );
-
-    app.add_global_action(
-        "root_view:open_team_settings_with_email_invite_in_new_window",
-        open_team_settings_with_email_invite_in_new_window,
-    );
-    app.add_action(
-        "root_view:open_team_settings_with_email_invite_in_existing_window",
-        RootView::open_team_settings_with_email_invite_in_existing_window,
-    );
 
     app.add_global_action(
         "root_view:open_settings_page_in_new_window",
@@ -463,24 +404,6 @@ pub fn init(app: &mut AppContext) {
     app.add_action(
         "root_view:open_mcp_settings_in_existing_window",
         RootView::open_mcp_settings_in_existing_window,
-    );
-
-    app.add_global_action(
-        "root_view:open_codex_in_new_window",
-        open_codex_in_new_window,
-    );
-    app.add_action(
-        "root_view:open_codex_in_existing_window",
-        RootView::open_codex_in_existing_window,
-    );
-
-    app.add_global_action(
-        "root_view:open_linear_issue_work_in_new_window",
-        open_linear_issue_work_in_new_window,
-    );
-    app.add_action(
-        "root_view:open_linear_issue_work_in_existing_window",
-        RootView::open_linear_issue_work_in_existing_window,
     );
 
     app.add_action("root_view:add_file_pane", RootView::add_file_pane);
@@ -534,6 +457,90 @@ pub fn init(app: &mut AppContext) {
             FeatureFlag::AgentOnboarding.is_enabled() && ChannelState::enable_debug_features()
         }),
     ])
+}
+
+fn register_hosted_actions(app: &mut AppContext) {
+    app.add_action("root_view:log_out", RootView::log_out);
+    app.add_action(
+        "root_view:handle_incoming_auth_url",
+        RootView::handle_incoming_auth_url,
+    );
+    app.add_action(
+        "root_view:handle_team_intent_link_action",
+        RootView::handle_team_intent_link_action,
+    );
+    app.add_action(
+        "root_view:open_team_settings_page",
+        RootView::open_team_settings_page,
+    );
+    if FeatureFlag::ViewingSharedSessions.is_enabled() {
+        app.add_global_action(
+            "root_view:join_shared_session",
+            open_shared_session_as_viewer,
+        );
+        app.add_action(
+            "root_view:join_shared_session_in_existing_window",
+            RootView::join_shared_session_in_existing_window,
+        );
+    }
+
+    app.add_global_action(
+        "root_view:open_conversation_viewer",
+        open_conversation_viewer,
+    );
+    app.add_action(
+        "root_view:open_cloud_conversation_in_existing_window",
+        RootView::open_cloud_conversation_in_existing_window,
+    );
+
+    app.add_global_action("root_view:create_environment", create_environment);
+    app.add_global_action(
+        "root_view:create_environment_and_run",
+        create_environment_and_run,
+    );
+    app.add_action(
+        "root_view:create_environment_in_existing_window",
+        RootView::create_environment_in_existing_window,
+    );
+    app.add_action(
+        "root_view:create_environment_in_existing_window_and_run",
+        RootView::create_environment_in_existing_window_and_run,
+    );
+    app.add_global_action(
+        "root_view:open_drive_object_new_window",
+        open_warp_drive_object,
+    );
+    app.add_action(
+        "root_view:open_drive_object_existing_window",
+        RootView::open_warp_drive_object_in_existing_window,
+    );
+
+    app.add_global_action(
+        "root_view:open_team_settings_with_email_invite_in_new_window",
+        open_team_settings_with_email_invite_in_new_window,
+    );
+    app.add_action(
+        "root_view:open_team_settings_with_email_invite_in_existing_window",
+        RootView::open_team_settings_with_email_invite_in_existing_window,
+    );
+
+    app.add_global_action(
+        "root_view:open_codex_in_new_window",
+        open_codex_in_new_window,
+    );
+    app.add_action(
+        "root_view:open_codex_in_existing_window",
+        RootView::open_codex_in_existing_window,
+    );
+
+    app.add_global_action(
+        "root_view:open_linear_issue_work_in_new_window",
+        open_linear_issue_work_in_new_window,
+    );
+    app.add_action(
+        "root_view:open_linear_issue_work_in_existing_window",
+        RootView::open_linear_issue_work_in_existing_window,
+    );
 }
 
 fn maybe_register_global_window_shortcuts(
@@ -1068,6 +1075,11 @@ fn open_team_settings_with_email_invite_in_new_window(
 }
 
 fn open_settings_page_in_new_window(section: &SettingsSection, ctx: &mut AppContext) {
+    if ChannelState::channel() == crate::channel::Channel::Oss
+        && !oss_settings_section_visible(*section)
+    {
+        return;
+    }
     let root_handle = open_new_window_get_handles(None, ctx).1;
     root_handle.update(ctx, |root_view, ctx| {
         if let AuthOnboardingState::Terminal(workspace_view_handle) =
@@ -1084,8 +1096,11 @@ fn open_settings_page_in_new_window(section: &SettingsSection, ctx: &mut AppCont
 }
 
 /// Maps a `warp://settings` deeplink to the workspace action that opens it.
-fn workspace_action_for_open_settings(args: &OpenSettingsArgs) -> WorkspaceAction {
-    match args {
+fn workspace_action_for_open_settings(
+    args: &OpenSettingsArgs,
+    channel: crate::channel::Channel,
+) -> Option<WorkspaceAction> {
+    let action = match args {
         OpenSettingsArgs::Default => WorkspaceAction::ShowSettings,
         OpenSettingsArgs::Search { query } => WorkspaceAction::ShowSettingsPageWithSearch {
             search_query: query.clone(),
@@ -1095,11 +1110,14 @@ fn workspace_action_for_open_settings(args: &OpenSettingsArgs) -> WorkspaceActio
             page: *page,
             widget_id,
         },
-    }
+    };
+    (channel != crate::channel::Channel::Oss || !action.requires_warp_services()).then_some(action)
 }
 
 fn open_settings_in_new_window(args: &OpenSettingsArgs, ctx: &mut AppContext) {
-    let action = workspace_action_for_open_settings(args);
+    let Some(action) = workspace_action_for_open_settings(args, ChannelState::channel()) else {
+        return;
+    };
     let root_handle = open_new_window_get_handles(None, ctx).1;
     root_handle.update(ctx, |root_view, ctx| {
         if let AuthOnboardingState::Terminal(workspace_view_handle) =
@@ -3434,6 +3452,11 @@ impl RootView {
         section: &SettingsSection,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
+        if ChannelState::channel() == crate::channel::Channel::Oss
+            && !oss_settings_section_visible(*section)
+        {
+            return false;
+        }
         let window_id = ctx.window_id();
         if let AuthOnboardingState::Terminal(handle) = &self.auth_onboarding_state {
             let handle = handle.clone();
@@ -3468,9 +3491,11 @@ impl RootView {
         args: &OpenSettingsArgs,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
+        let Some(action) = workspace_action_for_open_settings(args, ChannelState::channel()) else {
+            return false;
+        };
         let window_id = ctx.window_id();
         if let AuthOnboardingState::Terminal(handle) = &self.auth_onboarding_state {
-            let action = workspace_action_for_open_settings(args);
             ctx.dispatch_typed_action_for_view(window_id, handle.id(), &action);
             ctx.windows().show_window_and_focus_app(window_id);
         } else {

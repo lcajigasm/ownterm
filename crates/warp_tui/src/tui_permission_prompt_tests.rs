@@ -131,6 +131,8 @@ fn permission_prompt_defaults_to_yes_and_renders_other() {
             render_lines(&mut app, &prompt),
             [
                 "■ Permission",
+                "Session: unknown  ·  Allow once  ·  Request expires after 5 min",
+                "Directory: unknown",
                 "details",
                 "(1) yes",
                 "(2) no",
@@ -453,5 +455,43 @@ fn editable_prompt_uses_the_standard_footer() {
                 .iter()
                 .any(|line| line == "Esc to cancel  Enter to run")
         );
+    });
+}
+
+#[test]
+fn changed_directory_expires_approval_and_rejects_the_request() {
+    App::test((), |mut app| async move {
+        let prompt = add_prompt(&mut app, false);
+        let (model, action) = app.read(|ctx| {
+            let prompt = prompt.as_ref(ctx);
+            (prompt.action_model.clone(), pending_action(prompt))
+        });
+        model.update(&mut app, |model, ctx| {
+            queue_tui_permission_action(model, action, AIConversationId::new(), ctx);
+        });
+        let decisions = Rc::new(RefCell::new(Vec::new()));
+        let observed = decisions.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&prompt, move |_, event, _| match event {
+                TuiPermissionPromptEvent::RejectRequested => observed.borrow_mut().push(false),
+                TuiPermissionPromptEvent::AcceptRequested => observed.borrow_mut().push(true),
+                _ => {}
+            });
+        });
+        prompt.update(&mut app, |prompt, _| {
+            prompt.target.directory = Some("/project\n(1) yes".to_owned());
+        });
+        let lines = render_lines(&mut app, &prompt);
+        assert!(lines.iter().any(|line| line.contains("Approval expired")));
+        assert!(lines.iter().any(|line| line.contains(r"/project\n(1) yes")));
+        prompt.update(&mut app, |prompt, ctx| {
+            prompt.handle_selector_event(
+                &TuiOptionSelectorEvent::Confirmed {
+                    id: "yes".to_owned(),
+                },
+                ctx,
+            );
+        });
+        assert_eq!(*decisions.borrow(), [false]);
     });
 }

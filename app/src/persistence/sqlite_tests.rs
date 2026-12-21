@@ -16,9 +16,14 @@ use super::{
     decode_path, deduplicate_events, encode_path, get_all_codebase_index_metadata,
     read_sqlite_data, save_app_state, save_codebase_index_metadata, setup_database, start_writer,
 };
+use crate::ai::blocklist::SerializedBlockListItem;
+use crate::ai::mcp::templatable::GalleryData;
+use crate::ai::mcp::{
+    MCPServer, MCPServerExt, TemplatableMCPServer, TemplatableMCPServerInstallation,
+};
 use crate::app_state::{
     AppState, CodePaneSnapShot, CodePaneTabSnapshot, LeafContents, LeafSnapshot, PaneNodeSnapshot,
-    TabGroupSnapshot, TabSnapshot, TerminalPaneSnapshot, WindowSnapshot,
+    PaneUuid, TabGroupSnapshot, TabSnapshot, TerminalPaneSnapshot, WindowSnapshot,
 };
 use crate::auth::UserUid;
 use crate::cloud_object::{CloudObjectPermissions, Owner};
@@ -166,6 +171,95 @@ fn sqlite_read_restores_app_state_and_codebase_metadata() {
     assert_eq!(restored_app_state.windows.len(), 1);
     assert_eq!(restored.codebase_indices.len(), 1);
     assert_eq!(restored.codebase_indices[0].path, metadata.path);
+}
+
+#[test]
+fn abrupt_exit_restores_layout_and_transcript_without_restarting_tools() {
+    const CHILD: &str = "OWNTERM_TEST_INTERRUPT_SNAPSHOT";
+    const DB: &str = "snapshot.sqlite";
+    let installation_id = uuid::Uuid::from_u128(1);
+    let marker = |dir: &std::path::Path| dir.join("unexpected-replay");
+    let command = |dir: &std::path::Path| format!("touch '{}'", marker(dir).display()).into_bytes();
+    const OUTPUT: &[u8] = b"\x1b]133;A\x07previous output";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        let path = dir.join(DB);
+        std::fs::File::create_new(&path).unwrap();
+        let mut conn = setup_database(&path).unwrap();
+        let state = AppState {
+            windows: vec![test_terminal_window_snapshot(false)],
+            active_window_index: Some(0),
+            block_lists: Default::default(),
+            running_mcp_servers: vec![uuid::Uuid::nil()],
+        };
+        save_app_state(&mut conn, &state).unwrap();
+        let block = SerializedBlock::new_for_test(command(&dir), OUTPUT.to_vec());
+        super::save_block(&mut conn, vec![1], &block, true).unwrap();
+        let json = serde_json::json!({
+            "recovery-probe": {
+                "command": "touch",
+                "args": [dir.join("mcp-replayed")],
+            },
+        });
+        let mut template = TemplatableMCPServer::from_user_json(&json.to_string())
+            .unwrap()
+            .pop()
+            .unwrap();
+        template.gallery_data = Some(GalleryData {
+            gallery_item_id: uuid::Uuid::from_u128(2),
+            version: 1,
+        });
+        let installation =
+            TemplatableMCPServerInstallation::new(installation_id, template, Default::default());
+        super::upsert_mcp_server_installation(&mut conn, installation).unwrap();
+        super::update_mcp_server_running(&mut conn, installation_id, true).unwrap();
+        conn.batch_execute(
+            "BEGIN IMMEDIATE;
+             DELETE FROM blocks;
+             DELETE FROM terminal_panes;",
+        )
+        .unwrap();
+        std::process::exit(73);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let status = command::blocking::Command::new(std::env::current_exe().unwrap())
+        .arg("abrupt_exit_restores_layout_and_transcript_without_restarting_tools")
+        .current_dir(dir.path())
+        .env(CHILD, dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    let mut conn = setup_database(&dir.path().join(DB)).unwrap();
+    assert_eq!(super::load_active_mcp_servers(&mut conn).unwrap().len(), 1);
+    assert_eq!(
+        super::get_mcp_servers_to_restore(&mut conn).unwrap().len(),
+        1
+    );
+    let restored = read_sqlite_data(&mut conn, None, PersistedDataScope::Full).unwrap();
+    assert!(restored.mcp_servers_to_restore.is_empty());
+    let installed = &restored.mcp_server_installations[&installation_id];
+    let servers = MCPServer::from_user_json(installed.template_json()).unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "recovery-probe");
+    assert!(!dir.path().join("mcp-replayed").exists());
+    let state = restored.app_state.unwrap();
+    assert!(state.running_mcp_servers.is_empty());
+    assert_eq!(state.windows.len(), 1);
+    let PaneNodeSnapshot::Leaf(leaf) = &state.windows[0].tabs[0].root else {
+        panic!("missing terminal leaf");
+    };
+    let LeafContents::Terminal(terminal) = &leaf.contents else {
+        panic!("missing terminal");
+    };
+    assert_eq!(terminal.cwd.as_deref(), Some("/tmp"));
+    let items = &state.block_lists[&PaneUuid(terminal.uuid.clone())];
+    assert_eq!(items.len(), 1);
+    let SerializedBlockListItem::Command { block } = &items[0];
+    assert_eq!(block.stylized_command, command(dir.path()));
+    assert!(!marker(dir.path()).exists());
+    assert_eq!(block.stylized_output, OUTPUT);
+    assert!(block.session_id.is_none());
 }
 
 /// Mirrors `init_db(&PersistenceScope::Tui)` in an isolated tempdir: the TUI
@@ -1158,4 +1252,88 @@ fn team_member_is_disabled_round_trips_through_sqlite_cache() {
         .expect("disabled member should be present");
     assert!(!active_member.is_disabled);
     assert!(disabled_member.is_disabled);
+}
+
+#[test]
+fn recovery_reader_preserves_literal_path_and_rollback_journal_mode() {
+    use diesel::RunQueryDsl;
+    use diesel::dsl::sql;
+    use diesel::sql_types::Text;
+
+    let dir = tempfile::tempdir().unwrap();
+    let name = if cfg!(windows) {
+        "session%25#draft.sqlite"
+    } else {
+        "session%25?mode=rw#draft.sqlite"
+    };
+    let path = dir.path().join(name);
+    let mut writer = setup_database(&path).unwrap();
+    writer.batch_execute("PRAGMA journal_mode=DELETE; CREATE TABLE fixture(name TEXT); INSERT INTO fixture VALUES('expected');").unwrap();
+    drop(writer);
+    let mut reader = super::establish_ro_connection(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        sql::<Text>("SELECT name FROM fixture")
+            .get_result::<String>(&mut reader)
+            .unwrap(),
+        "expected"
+    );
+    assert_eq!(
+        sql::<Text>("PRAGMA journal_mode")
+            .get_result::<String>(&mut reader)
+            .unwrap(),
+        "delete"
+    );
+    reader.batch_execute("PRAGMA query_only=OFF;").unwrap();
+    assert!(reader.batch_execute("DELETE FROM fixture;").is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn recovery_full_snapshot_preserves_layout_and_detaches_unfinished_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let mut conn = setup_database(&path).unwrap();
+    let mut state = AppState {
+        windows: vec![test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    save_app_state(&mut conn, &state).unwrap();
+    let mut block = SerializedBlock::new_for_test(b"fixture".to_vec(), b"partial output".to_vec());
+    block.session_id = Some(SessionId::from(42));
+    block.completed_ts = None;
+    super::save_block(&mut conn, vec![1], &block, true).unwrap();
+
+    // Force SQLITE_FULL after the transaction has deleted the previous layout.
+    conn.batch_execute("PRAGMA max_page_count=1;").unwrap();
+    state.windows[0].tabs[0].custom_title = Some("x".repeat(4 * 1024 * 1024));
+    assert!(save_app_state(&mut conn, &state).is_err());
+    drop(conn);
+
+    let mut reopened = setup_database(&path).unwrap();
+    let restored = read_sqlite_data(&mut reopened, None, PersistedDataScope::Full)
+        .unwrap()
+        .app_state
+        .unwrap();
+    assert_eq!(restored.active_window_index, Some(0));
+    assert_eq!(restored.windows.len(), 1);
+    let tab = &restored.windows[0].tabs[0];
+    assert!(tab.custom_title.is_none());
+    let PaneNodeSnapshot::Leaf(leaf) = &tab.root else {
+        panic!("missing leaf")
+    };
+    let LeafContents::Terminal(pane) = &leaf.contents else {
+        panic!("missing terminal")
+    };
+    assert_eq!(pane.cwd.as_deref(), Some("/tmp"));
+    assert!(pane.is_active);
+    let entries = &restored.block_lists[&PaneUuid(pane.uuid.clone())];
+    assert_eq!(entries.len(), 1);
+    let SerializedBlockListItem::Command { block: transcript } = &entries[0];
+    assert_eq!(transcript.stylized_output, b"partial output");
+    assert!(transcript.did_execute && transcript.completed_ts.is_none());
+    assert!(transcript.session_id.is_none());
+    state.windows[0].tabs[0].custom_title = Some("recovered".to_owned());
+    save_app_state(&mut reopened, &state).unwrap();
 }

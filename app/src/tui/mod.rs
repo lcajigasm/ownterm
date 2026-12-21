@@ -208,6 +208,14 @@ impl SingletonEntity for TuiLoginModel {}
 /// Registers the [`TuiLoginModel`], mounts the TUI immediately, and shows an
 /// explicit welcome screen when the user isn't already logged in.
 pub(crate) fn init(mount: TuiMountFn, ctx: &mut AppContext) {
+    #[cfg(unix)]
+    if let Err(error) = watch_terminal_signals(ctx) {
+        ctx.terminate_app(
+            warpui::platform::TerminationMode::ForceTerminate,
+            Some(Err(error.into())),
+        );
+        return;
+    }
     let initial_phase = initial_login_phase(
         AuthStateProvider::as_ref(ctx).get(),
         ChannelState::channel(),
@@ -221,6 +229,12 @@ pub(crate) fn init(mount: TuiMountFn, ctx: &mut AppContext) {
     ctx.add_singleton_model(TuiMcpManager::new);
     ctx.add_singleton_model(TuiUserInfoManager::new);
     let onboarding_markers = ctx.add_singleton_model(TuiOnboardingMarkers::new);
+
+    if ChannelState::channel() == Channel::Oss {
+        mount(ctx);
+        activate_global_mcp_servers(ctx);
+        return;
+    }
 
     // Keep the auth subscription alive for the full process lifetime so a
     // logged-in TUI can complete device authorization again after logout.
@@ -239,6 +253,46 @@ pub(crate) fn init(mount: TuiMountFn, ctx: &mut AppContext) {
     if logged_in {
         activate_global_mcp_servers(ctx);
     }
+}
+
+/// Enter the normal shutdown path so the TUI driver restores the terminal before process exit.
+#[cfg(unix)]
+fn watch_terminal_signals(ctx: &mut AppContext) -> std::io::Result<()> {
+    use futures::channel::oneshot;
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    use signal_hook::iterator::{Handle, Signals};
+    use warpui::platform::TerminationMode;
+
+    struct SignalWatch(Handle);
+
+    impl Drop for SignalWatch {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+
+    let mut signals = Signals::new([SIGTERM, SIGHUP, SIGINT])?;
+    let watch = SignalWatch(signals.handle());
+    let (sender, receiver) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("ownterm-tui-signals".to_owned())
+        .spawn(move || {
+            if signals.forever().next().is_some() {
+                let _ = sender.send(());
+            }
+        })?;
+    let app = ctx.weak_app();
+    ctx.foreground_executor()
+        .spawn(async move {
+            if receiver.await.is_ok()
+                && let Some(mut app) = app.upgrade()
+            {
+                app.update(|ctx| ctx.terminate_app(TerminationMode::ForceTerminate, None));
+            }
+            drop(watch);
+        })
+        .detach();
+    Ok(())
 }
 
 fn has_validated_identity(auth_state: &AuthState) -> bool {
@@ -370,6 +424,9 @@ fn start_tui_device_login_with_entrypoint(
     entrypoint: AuthenticationEntrypoint,
     ctx: &mut AppContext,
 ) {
+    if ChannelState::channel() == Channel::Oss {
+        return;
+    }
     let (should_authorize, event) = TuiLoginModel::handle(ctx).update(ctx, |model, ctx| {
         match model.phase {
             TuiLoginPhase::SignedOutWelcome => {

@@ -315,7 +315,8 @@ impl PrivacySettings {
     }
 
     pub fn set_is_telemetry_force_enabled(&mut self, is_telemetry_force_enabled: bool) {
-        self.is_telemetry_force_enabled = is_telemetry_force_enabled;
+        self.is_telemetry_force_enabled =
+            is_telemetry_force_enabled && ChannelState::may_transmit_telemetry();
     }
 
     pub fn is_enterprise_secret_redaction_enabled(&self) -> bool {
@@ -371,16 +372,18 @@ impl PrivacySettings {
     }
 
     pub fn refresh_to_default(&mut self) {
-        // TODO(zach): this seems incorrect - should we also update the values on disk?
-        self.is_telemetry_enabled = true;
-        self.is_crash_reporting_enabled = true;
-        self.is_cloud_conversation_storage_enabled = true;
+        self.is_telemetry_enabled = ChannelState::may_transmit_telemetry();
+        self.is_crash_reporting_enabled = ChannelState::is_crash_reporting_available();
+        self.is_cloud_conversation_storage_enabled = ChannelState::may_transmit_telemetry();
         self.is_telemetry_force_enabled = false;
         self.is_enterprise_secret_redaction_enabled = false;
     }
 
     /// Fetch the user's privacy settings from the server if any or update the server settings.
     pub fn fetch_or_update_settings(&self, ctx: &mut ModelContext<Self>) {
+        if !ChannelState::has_server_endpoint() {
+            return;
+        }
         let auth_client_clone = self.auth_client.clone();
         let _ = ctx.spawn(
             async move { auth_client_clone.get_user_settings().await },
@@ -503,6 +506,9 @@ impl PrivacySettings {
         new_value: bool,
         ctx: &mut ModelContext<PrivacySettings>,
     ) {
+        if new_value && !ChannelState::is_crash_reporting_available() {
+            return;
+        }
         let old_value = self.is_crash_reporting_enabled;
         if new_value != old_value {
             self.is_crash_reporting_enabled = new_value;
@@ -539,6 +545,9 @@ impl PrivacySettings {
         new_value: bool,
         ctx: &mut ModelContext<PrivacySettings>,
     ) {
+        if new_value && !ChannelState::may_transmit_telemetry() {
+            return;
+        }
         let old_value = self.is_telemetry_enabled;
         if new_value != old_value {
             self.is_telemetry_enabled = new_value;
@@ -568,6 +577,9 @@ impl PrivacySettings {
         new_value: bool,
         ctx: &mut ModelContext<PrivacySettings>,
     ) {
+        if new_value && !ChannelState::may_transmit_telemetry() {
+            return;
+        }
         let old_value = self.is_cloud_conversation_storage_enabled;
         if new_value == old_value {
             return;

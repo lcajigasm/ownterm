@@ -608,7 +608,7 @@ fn deserialized_available_llms_with_missing_default_does_not_panic() {
 }
 
 #[test]
-fn active_models_fall_back_to_usable_choice_or_custom_endpoint_when_default_disabled() {
+fn disabled_defaults_never_opt_oss_into_another_endpoint() {
     App::test((), |mut app| async move {
         initialize_settings_for_tests(&mut app);
         app.add_singleton_model(|_| ServerApiProvider::new_for_test());
@@ -676,27 +676,31 @@ fn active_models_fall_back_to_usable_choice_or_custom_endpoint_when_default_disa
         });
 
         llm_preferences.read(&app, |preferences, app| {
-            // Falls back to the first usable hosted choice.
+            let oss = ChannelState::channel() == Channel::Oss;
+            let expected = if oss { "auto" } else { "gpt-x" };
             assert_eq!(
                 preferences
                     .get_active_base_model(&TeamlessScopeForTest, app, None)
                     .id
                     .as_str(),
-                "gpt-x"
+                expected
             );
             assert_eq!(
                 preferences
                     .get_active_coding_model(&TeamlessScopeForTest, app, None)
                     .id
                     .as_str(),
-                "gpt-x"
+                expected
             );
-            // No usable hosted CLI choice → falls back to the custom endpoint.
             assert_eq!(
                 preferences
                     .get_active_cli_agent_model(&TeamlessScopeForTest, app, None)
                     .id,
-                custom_model_id
+                if oss {
+                    LLMId::from("cli-agent-auto")
+                } else {
+                    custom_model_id
+                }
             );
         });
     });
@@ -1895,4 +1899,17 @@ fn explicit_child_model_pin_preserves_gui_behavior_and_only_emits_for_effective_
         });
         assert_eq!(active_model_events.get(), 1);
     });
+}
+
+#[test]
+fn ownterm_model_errors_offer_provider_or_model_choices() {
+    for reason in [
+        DisableReason::AdminDisabled,
+        DisableReason::RequiresUpgrade,
+        DisableReason::OutOfRequests,
+    ] {
+        let message = reason.tooltip_text();
+        assert!(message.contains("choose another model"));
+        assert!(!message.contains("upgrade") && !message.contains("team admin"));
+    }
 }

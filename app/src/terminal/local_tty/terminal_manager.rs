@@ -1,13 +1,15 @@
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::mpsc::{SendError, SyncSender};
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use warp_terminal::writeable_pty::InputPermit;
 
 use ai::api_keys::ApiKeyManager;
 use anyhow::Context as _;
@@ -15,7 +17,7 @@ use async_broadcast::InactiveReceiver;
 use instant::Instant;
 #[cfg(unix)]
 use nix::sys::termios::LocalFlags;
-use parking_lot::FairMutex;
+use parking_lot::{Condvar, FairMutex, Mutex};
 use pathfinder_geometry::vector::Vector2F;
 use settings::Setting as _;
 use uuid::Uuid;
@@ -282,6 +284,10 @@ impl<S: 'static> TerminalManagerTrait for TuiTerminalManager<S> {
         self.0.model()
     }
 
+    fn request_pty_shutdown(&mut self) {
+        self.0.enqueue_shutdown();
+    }
+
     fn as_any(&self) -> &dyn Any {
         &self.0
     }
@@ -290,9 +296,111 @@ impl<S: 'static> TerminalManagerTrait for TuiTerminalManager<S> {
     }
 }
 
+type LoopHandle = JoinHandle<mio_channel::Receiver<Message>>;
+
+static PENDING_SHUTDOWNS: LazyLock<Arc<PtyShutdowns>> = LazyLock::new(Arc::default);
+
+#[derive(Default)]
+struct PendingLoops {
+    handles: Vec<LoopHandle>,
+    running: bool,
+}
+
+#[derive(Default)]
+struct PtyShutdowns {
+    pending: Mutex<PendingLoops>,
+    drained: Condvar,
+}
+
+impl PtyShutdowns {
+    fn enqueue(self: &Arc<Self>, handle: LoopHandle) {
+        let mut pending = self.pending.lock();
+        pending.handles.push(handle);
+        if pending.running {
+            return;
+        }
+        pending.running = true;
+        drop(pending);
+        let shutdowns = self.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("pty-shutdown".into())
+            .spawn(move || shutdowns.reap())
+        {
+            // Dropping a JoinHandle detaches the loop. Its shutdown message is already queued.
+            let handles = {
+                let mut pending = self.pending.lock();
+                pending.running = false;
+                self.drained.notify_all();
+                std::mem::take(&mut pending.handles)
+            };
+            log::warn!(
+                "Could not start PTY cleanup worker, detaching {} loops: {error}",
+                handles.len()
+            );
+        }
+    }
+
+    fn reap(&self) {
+        loop {
+            let finished = {
+                let mut pending = self.pending.lock();
+                if pending.handles.is_empty() {
+                    pending.running = false;
+                    self.drained.notify_all();
+                    return;
+                }
+                // A slow shell must not hold on to other panels' queued input and receivers.
+                pending
+                    .handles
+                    .iter()
+                    .position(JoinHandle::is_finished)
+                    .map(|index| pending.handles.swap_remove(index))
+            };
+            if let Some(handle) = finished {
+                join_stopped_loop(handle);
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut pending = self.pending.lock();
+        while pending.running {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            self.drained.wait_for(&mut pending, remaining);
+        }
+        true
+    }
+}
+
+fn join_stopped_loop(handle: LoopHandle) {
+    if let Err(error) = handle.join() {
+        report_error!("Failed to join event loop handle", extra: { "error" => ?error });
+    }
+}
+
+/// Keep the terminal server alive until recently closed panels have finished killing their shells.
+pub(crate) fn finish_pending_pty_shutdowns() {
+    if !PENDING_SHUTDOWNS.wait(Duration::from_secs(10)) {
+        log::warn!("Timed out waiting for pending PTY shutdowns");
+    }
+}
+
+pub(crate) fn shutdown_tui_pty_event_loops(ctx: &mut AppContext) {
+    for manager in ctx.models_of_type::<Box<dyn TerminalManagerTrait>>() {
+        manager.update(ctx, |manager, _| manager.request_pty_shutdown());
+    }
+    finish_pending_pty_shutdowns();
+}
+
 impl<S> Drop for TerminalManager<S> {
     fn drop(&mut self) {
-        self.shutdown_event_loop();
+        self.enqueue_shutdown();
     }
 }
 
@@ -635,30 +743,25 @@ impl<S> TerminalManager<S> {
         self.remote_server_controller.clone()
     }
 
-    /// Sends a shutdown message to the PTY event loop and waits for it to
-    /// process that event.
-    pub(super) fn shutdown_event_loop(&mut self) {
-        let shutdown_res = self.event_loop_tx.send(Message::Shutdown);
-        // Happens normally if the event loop has already been terminated (so the channel is now gone).
-        if let Err(e) = shutdown_res {
-            log::info!("Failed to send Shutdown {e:?}");
+    fn enqueue_shutdown(&mut self) {
+        if let Some(handle) = self.request_shutdown() {
+            PENDING_SHUTDOWNS.enqueue(handle);
         }
+    }
 
-        match self.event_loop_handle.take() {
-            Some(join_handle) => {
-                if let Err(e) = join_handle.join() {
-                    report_error!(
-                        "Failed to join event loop handle",
-                        extra: { "error" => ?e }
-                    );
-                }
-            }
-            _ => {
-                log::warn!("No event loop handle to join when dropping terminal manager.");
-            }
-        }
-
+    fn request_shutdown(&mut self) -> Option<LoopHandle> {
         self.inactive_pty_reads_rx.close();
+        let handle = self.event_loop_handle.take()?;
+        let _ = self.event_loop_tx.send(Message::Shutdown);
+        Some(handle)
+    }
+
+    /// Windows requires OpenConsole to have shut down before the application exits.
+    #[cfg(windows)]
+    pub(super) fn shutdown_event_loop(&mut self) {
+        if let Some(handle) = self.request_shutdown() {
+            join_stopped_loop(handle);
+        }
     }
 
     fn fail_pending_shell_recovery(
@@ -970,7 +1073,9 @@ impl<S> TerminalManager<S> {
                     return;
                 }
                 let _ = manager.event_loop_tx.send(Message::ShutdownForReplacement);
-                manager.event_loop_handle.take();
+                if let Some(handle) = manager.event_loop_handle.take() {
+                    PENDING_SHUTDOWNS.enqueue(handle);
+                }
                 manager.fail_pending_shell_recovery(
                     CloudAgentShellRecoveryFailureClass::BootstrapTimeout,
                     anyhow::anyhow!("replacement shell did not bootstrap before timeout"),
@@ -1205,7 +1310,7 @@ impl<S> TerminalManager<S> {
         &self,
         shell_starter: &ShellStarter,
         session_id: SessionId,
-    ) -> Result<(), SendError<Message>> {
+    ) -> Result<(), TrySendError<Message>> {
         let shell_type = shell_starter.shell_type();
         if shell_type == crate::terminal::shell::ShellType::Zsh
             // For more on why this is necessary on Git Bash, see https://linear.app/warpdotdev/issue/CORE-3202.
@@ -1481,10 +1586,40 @@ fn get_shell_starter_internal(
     }
 }
 
+fn local_send_error(error: TrySendError<Message>) -> EventLoopSendError {
+    match error {
+        TrySendError::Full(_) => EventLoopSendError::Full,
+        TrySendError::Disconnected(_) => EventLoopSendError::Disconnected,
+    }
+}
+
 impl EventLoopSender for mio_channel::Sender<Message> {
+    fn send_agent_interrupt(
+        &self,
+        guard: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), EventLoopSendError> {
+        self.send_agent_interrupt(guard).map_err(local_send_error)
+    }
+
+    fn reserve_command(&self, bytes: usize) -> Result<Option<InputPermit>, EventLoopSendError> {
+        // Allow for the kill-buffer chord, bracketed paste markers and execute sequence.
+        self.reserve_input(bytes.saturating_add(64))
+            .map(Some)
+            .ok_or(EventLoopSendError::Full)
+    }
+
+    fn send_reserved(
+        &self,
+        bytes: Cow<'static, [u8]>,
+        split: Option<usize>,
+        permit: InputPermit,
+    ) -> Result<(), EventLoopSendError> {
+        self.send_reserved(bytes, split, permit)
+            .map_err(local_send_error)
+    }
+
     fn send(&self, message: Message) -> Result<(), EventLoopSendError> {
-        self.send(message)
-            .map_err(|_| EventLoopSendError::Disconnected)
+        self.send(message).map_err(local_send_error)
     }
 }
 

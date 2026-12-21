@@ -26,9 +26,16 @@ pub struct VariableValue {
     pub value: String,
 }
 
+#[derive(Clone, Debug, Hash)]
+struct FileScope {
+    project_root: Option<std::path::PathBuf>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TemplatableMCPServerInstallation {
     uuid: Uuid,
+    #[serde(skip)]
+    file_scope: Option<FileScope>,
     templatable_mcp_server: TemplatableMCPServer,
     variable_values: HashMap<String, VariableValue>,
     /// Warp-side identity of the server this installation was resolved from:
@@ -49,6 +56,7 @@ impl TemplatableMCPServerInstallation {
     ) -> TemplatableMCPServerInstallation {
         TemplatableMCPServerInstallation {
             uuid,
+            file_scope: None,
             templatable_mcp_server,
             variable_values,
             warp_id: None,
@@ -67,7 +75,14 @@ impl TemplatableMCPServerInstallation {
         self.warp_id.as_deref()
     }
 
-    /// Returns a consistent hash for the installation based on the MCP server's name, JsonTemplate, and variable values.
+    #[cfg(feature = "local_fs")]
+    pub(super) fn set_file_scope(&mut self, project_root: Option<&std::path::Path>) {
+        self.file_scope = Some(FileScope {
+            project_root: project_root.map(std::path::Path::to_path_buf),
+        });
+    }
+
+    /// Hashes the definition, variables and project scope for file installation and OAuth lookup.
     /// Returns None if the variable values cannot be serialized.
     pub fn hash(&self) -> Option<u64> {
         let mut hasher = *HASHER;
@@ -95,7 +110,17 @@ impl TemplatableMCPServerInstallation {
         // Hashes the name, template JSON, and variable values
         (name, template_json, variable_values_json).hash(&mut hasher);
 
+        // Old file credentials were shared across roots, so even a global server
+        // must not recover them without a fresh authorization.
+        if let Some(scope) = &self.file_scope {
+            ("file-v2", scope).hash(&mut hasher);
+        }
         Some(hasher.finish())
+    }
+
+    #[cfg(feature = "local_fs")]
+    pub(super) fn renew_file_identity(&mut self) {
+        self.uuid = Uuid::new_v4();
     }
 
     pub fn uuid(&self) -> Uuid {

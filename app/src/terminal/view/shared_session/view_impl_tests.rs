@@ -2549,6 +2549,7 @@ fn passive_suggestions_suppressed_for_shared_ambient_viewer() {
 
 #[test]
 fn test_copy_shared_session_link_does_not_write_clipboard_when_session_pending() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     // copy_shared_session_link was a silent no-op when the Manager had no session_id
     // (e.g. ViewPending while the cloud agent environment is still setting up).
     // With the fix it shows an error toast AND does NOT write the join link to the clipboard.
@@ -2701,6 +2702,7 @@ fn test_pane_header_copy_link_disabled_when_view_pending_no_session_id() {
 
 #[test]
 fn test_session_sharing_context_menu_copy_link_disabled_when_no_session_link() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     // The "Copy session sharing link" context-menu item must be disabled (greyed out)
     // when the session link is not yet available (has_session_link=false).
     App::test((), |mut app| async move {
@@ -2729,6 +2731,7 @@ fn test_session_sharing_context_menu_copy_link_disabled_when_no_session_link() {
 
 #[test]
 fn test_session_sharing_context_menu_copy_link_enabled_when_session_link_available() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     // The "Copy session sharing link" item must be enabled when the session link is available.
     App::test((), |mut app| async move {
         let terminal = terminal_view_for_viewer(&mut app);

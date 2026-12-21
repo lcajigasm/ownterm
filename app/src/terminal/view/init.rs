@@ -442,17 +442,6 @@ pub fn init(app: &mut AppContext) {
             id!("Terminal") & ne!("TerminalView_BlockSelectionCardinality", "None"),
         ),
         EditableBinding::new(
-            "terminal:toggle_teams_modal",
-            "Toggle team workflows modal",
-            TerminalAction::OpenWorkflowModal,
-        )
-        .with_key_binding(cmd_or_ctrl_shift("s"))
-        .with_context_predicate(
-            id!("Terminal")
-                & !id!("IMEOpen")
-                & ne!("TerminalView_BlockSelectionCardinality", "None"),
-        ),
-        EditableBinding::new(
             "terminal:copy_git_branch",
             "Copy git branch",
             TerminalAction::CopyGitBranch,
@@ -542,6 +531,20 @@ pub fn init(app: &mut AppContext) {
         .with_key_binding("shift-tab"),
     ]);
 
+    if crate::workspace::has_warp_services() {
+        app.register_editable_bindings([EditableBinding::new(
+            "terminal:toggle_teams_modal",
+            "Toggle team workflows modal",
+            TerminalAction::OpenWorkflowModal,
+        )
+        .with_key_binding(cmd_or_ctrl_shift("s"))
+        .with_context_predicate(
+            id!("Terminal")
+                & !id!("IMEOpen")
+                & ne!("TerminalView_BlockSelectionCardinality", "None"),
+        )]);
+    }
+
     app.register_editable_bindings([
         EditableBinding::new(
             SELECT_PREVIOUS_BLOCK_ACTION_NAME,
@@ -567,6 +570,7 @@ pub fn init(app: &mut AppContext) {
             TerminalAction::OpenShareModal,
         )
         .with_custom_action(CustomAction::CreateBlockPermalink)
+        .with_enabled(|| ChannelState::channel() != Channel::Oss)
         .with_context_predicate(
             id!("Terminal") & eq!("TerminalView_BlockSelectionCardinality", "One"),
         ),
@@ -928,33 +932,35 @@ pub fn init(app: &mut AppContext) {
     )
     .with_context_predicate(id!("Terminal") & id!(flags::HAS_SETTINGS_TO_IMPORT_FLAG))]);
 
-    app.register_editable_bindings([
-        EditableBinding::new(
-            "terminal:share_current_session",
-            "Share current session",
-            TerminalAction::OpenShareSessionModal {
-                source: SharedSessionActionSource::CommandPalette,
-            },
-        )
-        .with_context_predicate(
-            id!("Terminal") & id!(SharedSessionStatus::NotShared.as_keymap_context()),
-        )
-        .with_custom_action(CustomAction::ShareCurrentSession)
-        .with_enabled(|| {
-            FeatureFlag::CreatingSharedSessions.is_enabled()
-                && ContextFlag::CreateSharedSession.is_enabled()
-        }),
-        EditableBinding::new(
-            "terminal:stop_sharing_current_session",
-            "Stop sharing current session",
-            TerminalAction::StopSharingCurrentSession {
-                source: SharedSessionActionSource::CommandPalette,
-            },
-        )
-        .with_context_predicate(
-            id!("Terminal") & id!(SharedSessionStatus::ActiveSharer.as_keymap_context()),
-        ),
-    ]);
+    if ChannelState::channel() != Channel::Oss {
+        app.register_editable_bindings([
+            EditableBinding::new(
+                "terminal:share_current_session",
+                "Share current session",
+                TerminalAction::OpenShareSessionModal {
+                    source: SharedSessionActionSource::CommandPalette,
+                },
+            )
+            .with_context_predicate(
+                id!("Terminal") & id!(SharedSessionStatus::NotShared.as_keymap_context()),
+            )
+            .with_custom_action(CustomAction::ShareCurrentSession)
+            .with_enabled(|| {
+                FeatureFlag::CreatingSharedSessions.is_enabled()
+                    && ContextFlag::CreateSharedSession.is_enabled()
+            }),
+            EditableBinding::new(
+                "terminal:stop_sharing_current_session",
+                "Stop sharing current session",
+                TerminalAction::StopSharingCurrentSession {
+                    source: SharedSessionActionSource::CommandPalette,
+                },
+            )
+            .with_context_predicate(
+                id!("Terminal") & id!(SharedSessionStatus::ActiveSharer.as_keymap_context()),
+            ),
+        ]);
+    }
 
     app.register_editable_bindings([EditableBinding::new(
         TOGGLE_BLOCK_FILTER_KEYBINDING,
@@ -1042,7 +1048,7 @@ pub fn init(app: &mut AppContext) {
 
     app.register_editable_bindings([EditableBinding::new(
         "workspace:init_project_rules",
-        BindingDescription::new("Initiate project for warp"),
+        BindingDescription::new("Set up project rules"),
         TerminalAction::InitProject,
     )
     .with_context_predicate(id!("Workspace") & id!(flags::IS_ANY_AI_ENABLED))]);
@@ -1089,8 +1095,7 @@ pub fn init(app: &mut AppContext) {
         .with_linux_or_windows_key_binding("ctrl-alt-["),
     ]);
 
-    // Register bindings for starting a new cloud agent conversation.
-    {
+    if ChannelState::channel() != Channel::Oss {
         app.register_fixed_bindings([FixedBinding::new_per_platform(
             PerPlatformKeystroke {
                 mac: "cmd-alt-enter",

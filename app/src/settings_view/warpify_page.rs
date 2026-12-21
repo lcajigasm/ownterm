@@ -495,7 +495,7 @@ impl TitleWidget {
             ),
             FormattedTextFragment::hyperlink(
                 "Learn more",
-                "https://docs.warp.dev/terminal/warpify/subshells",
+                "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#shells-and-ssh",
             ),
         ];
 

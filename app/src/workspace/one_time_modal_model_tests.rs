@@ -47,6 +47,7 @@ fn mark_cloud_preferences_loaded(app: &mut App) {
 
 #[test]
 fn chatgpt_plan_modal_shows_once_for_an_active_subscription() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -79,6 +80,7 @@ fn chatgpt_plan_modal_shows_once_for_an_active_subscription() {
 
 #[test]
 fn chatgpt_plan_modal_requires_an_active_subscription() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -101,6 +103,7 @@ fn chatgpt_plan_modal_requires_an_active_subscription() {
 
 #[test]
 fn chatgpt_plan_modal_waits_for_the_initial_preferences_load() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -124,6 +127,7 @@ fn chatgpt_plan_modal_waits_for_the_initial_preferences_load() {
 
 #[test]
 fn chatgpt_plan_modal_trusts_preferences_already_loaded_for_the_same_user() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -147,6 +151,7 @@ fn chatgpt_plan_modal_trusts_preferences_already_loaded_for_the_same_user() {
 
 #[test]
 fn chatgpt_plan_modal_waits_for_a_fresh_preferences_load_after_logout() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -170,6 +175,7 @@ fn chatgpt_plan_modal_waits_for_a_fresh_preferences_load_after_logout() {
 
 #[test]
 fn chatgpt_plan_modal_respects_the_synced_seen_marker() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -195,6 +201,7 @@ fn chatgpt_plan_modal_respects_the_synced_seen_marker() {
 
 #[test]
 fn chatgpt_plan_modal_defers_while_another_one_time_modal_is_open() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -220,6 +227,7 @@ fn chatgpt_plan_modal_defers_while_another_one_time_modal_is_open() {
 
 #[test]
 fn chatgpt_plan_modal_defers_while_the_onboarding_tutorial_is_active() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(true);
@@ -242,6 +250,7 @@ fn chatgpt_plan_modal_defers_while_the_onboarding_tutorial_is_active() {
 
 #[test]
 fn chatgpt_plan_modal_skipped_when_flag_disabled() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let window_id = initialize_app_for_chatgpt_plan_modal(&mut app);
         let _flag = FeatureFlag::ChatGPTSubscription.override_enabled(false);
@@ -261,6 +270,7 @@ fn chatgpt_plan_modal_skipped_when_flag_disabled() {
 
 #[test]
 fn wait_until_auto_handoff_sleep_modal_closed_tracks_modal_state() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
         let terminal = add_window_with_terminal(&mut app, None);
@@ -578,6 +588,7 @@ fn agent_cli_launch_modal_shows_at_most_once() {
 
 #[test]
 fn agent_cli_launch_modal_pre_dismissed_for_new_users_on_auth_complete() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
         let terminal = add_window_with_terminal(&mut app, None);
@@ -609,6 +620,7 @@ fn agent_cli_launch_modal_pre_dismissed_for_new_users_on_auth_complete() {
 
 #[test]
 fn hoa_onboarding_pre_dismissed_for_new_users_on_auth_complete() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         let _hoa_onboarding_flow = FeatureFlag::HOAOnboardingFlow.override_enabled(true);
         let _vertical_tabs = FeatureFlag::VerticalTabs.override_enabled(true);
@@ -641,6 +653,7 @@ fn hoa_onboarding_pre_dismissed_for_new_users_on_auth_complete() {
 
 #[test]
 fn hoa_onboarding_not_pre_dismissed_for_existing_users_on_auth_complete() {
+    let _channel = crate::workspace::hosted_workspace_fixture();
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
         app.add_singleton_model(|ctx| {
@@ -705,6 +718,89 @@ fn feature_intro_skipped_when_all_seen() {
                 assert!(!model.check_and_trigger_feature_intro_modal(ctx));
                 assert_eq!(model.active_feature_intro, None);
             });
+        });
+    });
+}
+
+#[test]
+fn ownterm_modal_checks_and_direct_actions_need_no_hosted_models() {
+    App::test((), |mut app| async move {
+        let _subscription = FeatureFlag::ChatGPTSubscription.override_enabled(true);
+        let _oz = FeatureFlag::OzLaunchModal.override_enabled(true);
+        let _openwarp = FeatureFlag::OpenWarpLaunchModal.override_enabled(true);
+        let _orchestration = FeatureFlag::OrchestrationLaunchModal.override_enabled(true);
+        let _handoff = FeatureFlag::OzHandoff.override_enabled(true);
+        let _cloud = FeatureFlag::HandoffLocalCloud.override_enabled(true);
+        // No auth, usage, billing, toolbar, or settings models are registered.
+        let model = app.add_model(OneTimeModalModel::new);
+        model.update(&mut app, |model, ctx| {
+            let window = WindowId::new();
+            model.update_target_window_id(window, ctx);
+            model.on_workspace_shown(window, ctx);
+            model.set_onboarding_tutorial_active(true, ctx);
+            assert!(model.is_onboarding_tutorial_active);
+            model.set_onboarding_tutorial_active(false, ctx);
+            model.check_and_trigger_all_modals(ctx);
+            assert!(!model.check_and_trigger_build_plan_migration_modal(ctx));
+            assert!(!model.check_and_trigger_free_ai_removal_modal(ctx));
+            assert!(!model.check_and_trigger_chatgpt_plan_modal(window, ctx));
+            assert!(!model.check_and_trigger_oz_launch_modal(ctx));
+            assert!(!model.check_and_trigger_openwarp_launch_modal(ctx));
+            assert!(!model.check_and_trigger_orchestration_launch_modal(ctx));
+            super::maybe_ensure_handoff_chip_in_toolbar(ctx);
+            super::mark_free_ai_removal_notice_seen(ctx);
+
+            let wait = model.wait_until_auto_handoff_sleep_modal_closed();
+            assert!(!model.check_and_trigger_auto_handoff_sleep_modal(ctx));
+            assert!(!model.set_auto_handoff_sleep_modal_open(true, ctx));
+            assert!(wait.now_or_never().is_some());
+            #[cfg(debug_assertions)]
+            {
+                model.force_open_build_plan_migration_modal(ctx);
+                model.force_open_oz_launch_modal(ctx);
+                model.force_open_openwarp_launch_modal(ctx);
+                model.force_open_orchestration_launch_modal(ctx);
+                model.force_open_chatgpt_plan_modal(ctx);
+                model.force_open_free_ai_removal_modal(ctx);
+            }
+            assert_eq!(model.target_window_id(), Some(window));
+            assert!(!model.is_any_modal_open());
+            assert!(model.set_active_feature_intro(Some(FeatureIntroId::CustomModelRouter), ctx));
+            assert_eq!(
+                model.active_feature_intro(),
+                Some(FeatureIntroId::CustomModelRouter)
+            );
+        });
+    });
+}
+
+#[test]
+fn ownterm_auth_complete_does_not_write_seen_markers() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let before = terminal.update(&mut app, |_, ctx| {
+            let _model = OneTimeModalModel::handle(ctx);
+            AuthStateProvider::as_ref(ctx).get().set_is_onboarded(false);
+            let settings = AISettings::as_ref(ctx);
+            (
+                *settings.did_check_to_trigger_free_ai_removal_modal,
+                *settings.did_check_to_trigger_oz_launch_modal,
+            )
+        });
+        AuthManager::handle(&app).update(&mut app, |_, ctx| {
+            ctx.emit(AuthManagerEvent::AuthComplete);
+        });
+        app.read(|ctx| {
+            let settings = AISettings::as_ref(ctx);
+            assert_eq!(
+                before,
+                (
+                    *settings.did_check_to_trigger_free_ai_removal_modal,
+                    *settings.did_check_to_trigger_oz_launch_modal
+                )
+            );
+            assert!(!OneTimeModalModel::as_ref(ctx).is_any_modal_open());
         });
     });
 }

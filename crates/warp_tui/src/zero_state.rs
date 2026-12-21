@@ -21,7 +21,7 @@ use warp::tui_export::{
     SkillManager, SkillManagerEvent, TuiMcpManager, TuiMcpServerStatus, TuiUserInfoManager,
     TuiUserInfoManagerEvent, TuiUserInfoSnapshot,
 };
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::settings::Setting;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::SingletonEntity;
@@ -979,6 +979,22 @@ fn render_version_line(builder: &TuiUiBuilder, app: &AppContext) -> Box<dyn TuiE
         .finish()
 }
 
+fn render_project_trust(mut column: TuiFlex, builder: &TuiUiBuilder) -> TuiFlex {
+    for line in [
+        "Review rules: ownterm-tui rules list",
+        "Project hooks are not auto-loaded",
+        "Review project servers: /mcp",
+    ] {
+        column = column.child(
+            TuiText::new(line)
+                .with_style(builder.muted_text_style())
+                .truncate()
+                .finish(),
+        );
+    }
+    column
+}
+
 /// Appends the project context body rows to `column`: the discovered rule files and
 /// skill count (or a placeholder while discovery is still in progress).
 ///
@@ -1018,7 +1034,18 @@ fn render_project_context_body(
         .filter(|skill| skill.is_project_skill())
         .count();
 
-    if rule_files.is_empty() && project_skill_count == 0 {
+    let oss = ChannelState::channel() == Channel::Oss;
+    if oss {
+        column = render_project_trust(column, builder);
+        for file in &rule_files {
+            column = column.child(
+                TuiText::new(format!("{file:?} discovered"))
+                    .with_style(muted)
+                    .truncate()
+                    .finish(),
+            );
+        }
+    } else if rule_files.is_empty() && project_skill_count == 0 {
         // Repo detection, metadata indexing, and skill scans are async, so
         // nothing may be known yet; this also covers projects with no
         // context at all.
@@ -1038,8 +1065,10 @@ fn render_project_context_body(
                 .finish(),
         )
     };
-    for file in rule_files {
-        column = status_row(column, format!("{file} loaded"));
+    if !oss {
+        for file in rule_files {
+            column = status_row(column, format!("{file} loaded"));
+        }
     }
     if project_skill_count > 0 {
         let plural = if project_skill_count == 1 { "" } else { "s" };

@@ -51,17 +51,20 @@ fn apply_deltas_to_content(content: &str, deltas: &[DiffDelta]) -> Result<String
                 lines.len()
             ));
         }
-        let mut insertion = delta.insertion;
-        // Insertions often lack a trailing newline; without one the splice
-        // would run into the next line (mirrors `EditorModel::apply_diffs`).
-        if !insertion.is_empty() && !insertion.ends_with('\n') && !content.is_empty() {
-            insertion.push('\n');
-        }
+        let insertion = normalized_insertion(delta.insertion, content);
         let replacement = split_lines_preserving_newlines(&insertion);
         lines.splice(start..end, replacement);
     }
 
     Ok(lines.concat())
+}
+
+pub(super) fn normalized_insertion(mut insertion: String, content: &str) -> String {
+    // Match the editor splice and keep the following line separate.
+    if !insertion.is_empty() && !insertion.ends_with('\n') && !content.is_empty() {
+        insertion.push('\n');
+    }
+    insertion
 }
 
 /// Splits content into lines while keeping trailing newlines, so reassembly via

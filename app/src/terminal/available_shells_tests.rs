@@ -265,3 +265,26 @@ fn test_command_name_matches_windows() {
     assert!(!command_name_matches("pwsh.exe", "powershell.exe", true));
     assert!(!command_name_matches("bash.exe", "zsh", true));
 }
+
+#[test]
+fn restored_layout_only_selects_a_discovered_shell_in_oss() {
+    if warp_core::channel::ChannelState::channel() != warp_core::channel::Channel::Oss {
+        return;
+    }
+    let path = PathBuf::from("/bin/zsh");
+    let available = make_available_shells(vec![AvailableShell::new_local_executable(
+        "zsh".to_owned(),
+        path.clone(),
+        ShellType::Zsh,
+    )]);
+    for (executable_path, expected) in [(path, true), (PathBuf::from("/project/zsh"), false)] {
+        let saved = ShellLaunchData::Executable {
+            executable_path,
+            shell_type: ShellType::Zsh,
+        };
+        assert_eq!(
+            available.get_from_shell_launch_data(&saved).is_some(),
+            expected
+        );
+    }
+}

@@ -736,7 +736,7 @@ impl SettingsWidget for SettingsSyncWidget {
         let label_info = AdditionalInfo {
             mouse_state: self.tooltip_state.clone(),
             on_click_action: Some(MainPageAction::OpenUrl(
-                "https://docs.warp.dev/terminal/more-features/settings-sync".into(),
+                "https://github.com/lcajigasm/ownterm/blob/master/docs/HELP.md#unavailable-services".into(),
             )),
             secondary_text: None,
             tooltip_override_text: None,

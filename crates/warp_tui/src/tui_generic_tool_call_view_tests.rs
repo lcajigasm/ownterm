@@ -73,6 +73,7 @@ fn mcp_permission_details_are_structured_and_human_readable() {
             let details = view.details(None);
             assert!(details.starts_with("create_issue\n{"));
             assert!(details.contains("\"priority\": 1"));
+            assert!(details.contains("MCP server ID: unspecified"));
             assert!(details.contains("\"title\": \"Fix permission UI\""));
             // The details body labels the tool with its server when known.
             let details_with_server = view.details(Some("github"));
@@ -103,7 +104,7 @@ fn mcp_permission_details_are_structured_and_human_readable() {
                 .updated
                 .extend(prompt.as_ref(ctx).child_view_ids(ctx));
             presenter.invalidate(&invalidation, ctx, view.window_id(ctx));
-            presenter.present(ctx, &view, TuiRect::new(0, 0, 80, 16))
+            presenter.present(ctx, &view, TuiRect::new(0, 0, 80, 22))
         });
         let lines = frame
             .buffer

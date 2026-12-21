@@ -12,6 +12,7 @@ use warp::tui_export::{
     RichContentItem, RichContentType, ServerOutputId, Shared, TerminalModel, TodoOperation,
     UserQueryMode, register_tui_session_view_test_singletons,
 };
+use warp_core::channel::{Channel, ChannelState};
 use warpui::event::ModifiersState;
 use warpui::platform::WindowStyle;
 use warpui::{AddWindowOptions, App, EntityId, EntityIdMap, SingletonEntity, TuiView};
@@ -111,9 +112,12 @@ fn out_of_credits_shortcut_tracks_the_latest_agent_block() {
                 ctx,
             );
         });
-        assert!(transcript.read(&app, |view, ctx| {
-            view.latest_agent_block_is_out_of_credits(ctx)
-        }));
+        assert_eq!(
+            transcript.read(&app, |view, ctx| {
+                view.latest_agent_block_is_out_of_credits(ctx)
+            }),
+            ChannelState::channel() != Channel::Oss
+        );
 
         transcript.update(&mut app, |view, ctx| {
             append_test_agent_block(
