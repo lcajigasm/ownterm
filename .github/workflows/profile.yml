@@ -36,11 +36,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: refs/tags/${{ needs.resolve.outputs.tag }}
-          path: app
-          persist-credentials: false
+      - name: Fetch and verify the actual released TUI
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir app
+          cd app
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p ownterm-linux-x86_64.tar.gz -p SHA256SUMS
+          grep '  ownterm-linux-x86_64.tar.gz$' SHA256SUMS | sha256sum --check
+          tar -xzf ownterm-linux-x86_64.tar.gz ./ownterm-tui
       - name: Render the released application
         working-directory: app
         shell: bash
@@ -49,11 +54,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y ttyd ffmpeg fonts-dejavu-core
           curl -fsSL https://github.com/charmbracelet/vhs/releases/download/v0.12.1/vhs_0.12.1_Linux_x86_64.tar.gz | sudo tar xz -C /usr/local/bin --strip-components=1 vhs_0.12.1_Linux_x86_64/vhs
-          sudo apt-get install -y cmake pkg-config g++ libasound2-dev libfontconfig1-dev libfreetype6-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev
-          bash script/ci/install-protoc.sh
-          protoc_bin=$(head -1 "$GITHUB_PATH")
-          export PATH="$protoc_bin:$PATH"
-          CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p warp_tui --bin ownterm-tui
+          unset CI
+          ./ownterm-tui models --provider ollama
           cat > profile.tape <<'TAPE'
           Output preview.gif
           Set Shell bash
@@ -62,17 +64,17 @@ jobs:
           Set FontSize 19
           Set Theme "Catppuccin Mocha"
           Hide
-          Type "export PATH=$PWD/target/debug:$PATH PS1='$ ' && clear"
+          Type "export PATH=$PWD:$PATH PS1='$ ' && clear"
           Enter
           Show
           Type "ownterm-tui models --provider ollama"
           Enter
           Wait+Screen@30s /ollama|Ollama/
           Sleep 2s
-          Screenshot profile.png
+          Sleep 1s
           TAPE
           vhs profile.tape
-          cp profile.png ../profile.png
+          ffmpeg -loglevel error -i preview.gif -update 1 ../profile.png
       - run: test -s profile.png && file profile.png | grep 'PNG image data'
       - uses: actions/upload-artifact@v6
         with:
