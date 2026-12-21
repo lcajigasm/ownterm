@@ -21,6 +21,10 @@ mod native_shell_completions;
 mod notebooks;
 mod orchestration_navigation;
 mod osc8_hyperlinks;
+mod ownterm_agent;
+mod ownterm_keyboard;
+mod ownterm_menus;
+mod ownterm_pty;
 mod pane_restoration;
 #[cfg(target_os = "macos")]
 mod preview_config_migration;
@@ -71,6 +75,13 @@ pub use native_shell_completions::*;
 pub use notebooks::*;
 pub use orchestration_navigation::*;
 pub use osc8_hyperlinks::*;
+pub use ownterm_agent::{
+    test_ownterm_agent_cancel, test_ownterm_agent_context, test_ownterm_agent_permissions,
+    test_ownterm_agent_tool,
+};
+pub use ownterm_keyboard::test_ownterm_keyboard_routing;
+pub use ownterm_menus::test_ownterm_oss_menus;
+pub use ownterm_pty::test_ownterm_pty_dispatch;
 pub use pane_restoration::*;
 use parking_lot::Mutex;
 use pathfinder_geometry::rect::RectF;
@@ -472,6 +483,92 @@ pub fn test_single_command() -> Builder {
     new_builder()
         .with_step(wait_until_bootstrapped_single_pane_for_tab(0))
         .with_step(execute_echo(0))
+}
+
+/// Keep two tab-specific IDs available to the concurrent TUI model selection probe.
+pub fn test_live_pin_model_tabs() -> Builder {
+    let report_id = |index| {
+        execute_command_for_single_terminal_in_tab(
+            index,
+            format!(
+                r#"(set -C; umask 077; printf '%s\n' "${{WARP_SESSION_ID:?}}" > "${{OWNTERM_TEST_SESSION_DIR:?}}/gui-{index}")"#
+            ),
+            ExpectedExitStatus::Success,
+            (),
+        )
+    };
+    new_builder()
+        .set_should_run_test(|| std::env::var_os("OWNTERM_TEST_SESSION_DIR").is_some())
+        .with_step(wait_until_bootstrapped_single_pane_for_tab(0))
+        .with_step(report_id(0))
+        .with_step(
+            new_step_with_default_assertions("Open a second session")
+                .with_keystrokes(&[cmd_or_ctrl_shift("t")])
+                .set_timeout(Duration::from_secs(10))
+                .add_assertion(|app, window_id| {
+                    assert_single_terminal_in_tab_bootstrapped(app, window_id, 1)
+                })
+                .add_assertion(assert_tab_count(2)),
+        )
+        .with_step(report_id(1).set_post_step_pause(Duration::from_secs(20)))
+        .with_step(
+            TestStep::new("Both pinned sessions remain open")
+                .add_assertion(assert_tab_count(2))
+                .add_assertion(|_, _| {
+                    let dir = PathBuf::from(std::env::var_os("OWNTERM_TEST_SESSION_DIR").unwrap());
+                    let read = |file| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+                    let first = read("gui-0");
+                    let second = read("gui-1");
+                    async_assert!(
+                        !first.trim().is_empty() && !second.trim().is_empty() && first != second
+                    )
+                }),
+        )
+}
+
+/// Exercise the Bash/Zsh hooks with a multiline command and a failing pipeline.
+pub fn test_shell_block_metadata_pipeline() -> Builder {
+    new_builder()
+        .set_should_run_test(|| {
+            let (starter, _) = current_shell_starter_and_version();
+            matches!(starter.shell_type(), ShellType::Bash | ShellType::Zsh)
+        })
+        .with_step(wait_until_bootstrapped_single_pane_for_tab(0))
+        .with_step(execute_command_for_single_terminal_in_tab(
+            0,
+            r#"mkdir -p "$HOME/project dir/env" && cd "$HOME/project dir" && export VIRTUAL_ENV="$PWD/env""#.into(),
+            ExpectedExitStatus::Success,
+            (),
+        ))
+        .with_step(execute_command_for_single_terminal_in_tab(
+            0,
+            "cat <<'EOF' | tr a-z A-Z\nhello world\nEOF".into(),
+            ExpectedExitStatus::Success,
+            "HELLO WORLD",
+        ))
+        .with_step(
+            execute_command_for_single_terminal_in_tab(
+                0,
+                "sh -c 'sleep 0.1; echo check' | sh -c 'cat; exit 23'".into(),
+                ExpectedExitStatus::ExactCode(23.into()),
+                "check",
+            )
+            .add_named_assertion("Pipeline kept cwd, environment and duration", |app, window_id| {
+                single_terminal_view(app, window_id).read(app, |view, _| {
+                    let model = view.model.lock();
+                    let Some(block) = model.block_list().last_non_hidden_block() else {
+                        return AssertionOutcome::failure("Missing pipeline block".to_owned());
+                    };
+                    async_assert!(
+                        block.pwd().is_some_and(|pwd| pwd.ends_with("/project dir"))
+                            && block.virtual_env_short_name().as_deref() == Some("env")
+                            && block.duration().is_some_and(|elapsed| elapsed.num_milliseconds() >= 50),
+                        "Expected project dir, env and a timed block. Got {:?}, {:?}, {:?}",
+                        block.pwd(), block.virtual_env_short_name(), block.duration()
+                    )
+                })
+            }),
+        )
 }
 
 pub fn test_open_and_close_settings() -> Builder {
@@ -4520,20 +4617,8 @@ pub fn test_create_session_with_split_pane_while_bootstrapping() -> Builder {
             .with_keystrokes(&[cmd_or_ctrl_shift("d")])
             .with_keystrokes(&[cmd_or_ctrl_shift("d")]),
         )
-        .with_step(
-            wait_until_bootstrapped_single_pane_for_tab(1)
-                .set_timeout(Duration::from_secs(10))
-                .add_assertion(|app, window_id| {
-                    assert_single_terminal_in_tab_bootstrapped(app, window_id, 1)
-                }),
-        )
-        .with_step(
-            wait_until_bootstrapped_single_pane_for_tab(2)
-                .set_timeout(Duration::from_secs(10))
-                .add_assertion(|app, window_id| {
-                    assert_single_terminal_in_tab_bootstrapped(app, window_id, 2)
-                }),
-        )
+        .with_step(wait_until_bootstrapped_pane(0, 1).set_timeout(Duration::from_secs(10)))
+        .with_step(wait_until_bootstrapped_pane(0, 2).set_timeout(Duration::from_secs(10)))
         .with_step(
             new_step_with_default_assertions(
                 "Check working directories of newly created sessions.",

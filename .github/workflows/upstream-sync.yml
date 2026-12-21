@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: master
           # A merge needs the common history with upstream.
@@ -111,6 +111,8 @@ jobs:
             echo
             echo "The merge of warpdotdev/warp (up to \`${{ steps.merge.outputs.theirs }}\`) stopped on these files:"
             echo
+            # The backticks delimit inline code in Markdown.
+            # shellcheck disable=SC2016
             sed 's/^/- `/; s/$/`/' conflicts.txt
             echo
             echo "Resolve them from a checkout:"

@@ -12,6 +12,8 @@ use super::integration_tests;
 integration_tests! {
     // Test command execution works.
     test_single_command,
+    // Verify multiline input and block metadata from Bash and Zsh hooks.
+    test_shell_block_metadata_pipeline,
     // Test shell process terminates when session is closed.
     test_add_and_close_session,
     // Test powerlevel10k detection (via bootstrap script logic).
@@ -122,9 +124,7 @@ integration_tests! {
     test_copy_rprompt_from_input_honor_ps1_enabled,
 
     // Tests of subshell logic from bootstrap script.
-    #[ignore = "Affected by agent_view feature flag UI changes"]
     test_can_bootstrap_local_bash_subshell,
-    #[ignore = "Affected by agent_view feature flag UI changes"]
     test_can_bootstrap_local_zsh_subshell,
     // Disabled due to flakiness on CI.
     #[ignore]

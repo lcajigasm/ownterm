@@ -36,9 +36,18 @@ if grep -R -n --include='*.rs' -F "FeatureFlag::ForceLogin" app/src/bin crates/w
   fail "channel binaries must not force a Warp login"
 fi
 
+if grep -R -n --include='*.rs' -E 'AppFocusInfo|DailyAppFocusDuration|Daily App Focus Duration|record_app_(focus|blur)\(' crates/warpui_core/src app/src; then
+  fail "application focus must not collect usage duration or account identifiers"
+fi
+
 require app/src/server/telemetry/mod.rs "may_transmit_telemetry()"
 require app/src/server/telemetry/collector.rs "may_transmit_telemetry()"
 require app/src/crash_reporting/mod.rs "is_crash_reporting_available()"
+if grep -nE 'sentry(::|_log)|sentry-log' app/src/profiling.rs app/src/persistence/sqlite.rs app/src/system/info.rs; then
+  fail "resource samples and SQLite errors must stay local"
+fi
+require app/Cargo.toml 'heap_usage_tracking = ["jemalloc_pprof"]'
+
 require app/src/settings/ai.rs "Channel::Oss"
 require crates/warp_core/src/channel/state.rs "fn may_transmit_telemetry()"
 require crates/warp_core/src/telemetry.rs "may_transmit_telemetry()"
@@ -69,6 +78,21 @@ for path in (
     if guard < 0 or bind < 0 or bind < guard:
         fail(f"{path} constructs a telemetry event before the transmit guard")
 
+root_view = Path("app/src/root_view.rs").read_text()
+init = root_view.split("pub fn init(app: &mut AppContext) {", 1)[1].split("\n}", 1)[0]
+hosted = root_view.split("fn register_hosted_actions(app: &mut AppContext) {", 1)[1].split("\n}", 1)[0]
+if "if ChannelState::channel() != crate::channel::Channel::Oss { register_hosted_actions(app); }" not in " ".join(init.split()):
+    fail("hosted root actions must be registered only outside OSS")
+for name in ("log_out", "handle_incoming_auth_url", "handle_team", "open_team",
+             "open_drive", "open_cloud", "open_conversation_viewer", "join_shared",
+             "create_environment", "open_codex", "open_linear"):
+    action = f'"root_view:{name}'
+    if action in init or action not in hosted:
+        fail(f"check the hosted action boundary for {name}")
+for name in ("send_feedback", "open_new", "open_settings_in_new_window", "open_mcp_settings_in_new_window", "add_file_pane"):
+    if f'"root_view:{name}"' not in init:
+        fail(f"local action {name} must remain available")
+
 hits = []
 root = Path(".")
 for path in root.rglob("*.rs"):
@@ -91,7 +115,7 @@ if grep -R -n --include='*.rs' -F "AIzaSyBdy3O3S9hrdayLJxJ7mriBR4qgUaUygAs" .; t
   fail "the Warp Firebase client key is embedded in Rust source"
 fi
 
-if grep -n "git push origin" .github/workflows/ci.yml | grep -q -- "--force"; then
+if grep -Eq -- "git push origin.*--force|git push .*--force.*origin" .github/workflows/ci.yml; then
   fail "CI must not force-push tags"
 fi
 
@@ -99,6 +123,7 @@ require script/install-ownterm.sh "SHA256SUMS"
 require script/install-ownterm.sh "ownterm_assert_download_host"
 require docs/usage.md "provider.env"
 require docs/usage.md "SHA256SUMS"
+# shellcheck disable=SC2088 # The documentation uses a literal home-directory abbreviation.
 require docs/usage.md "~/.ownterm/workflows"
 require docs/usage.md "configure-provider"
 require docs/usage.md "api_key_env"
@@ -140,12 +165,27 @@ for flag in Autoupdate Changelog CrashReporting SshRemoteServer CustomModelRoute
 done
 require app/src/settings/ai.rs "fn is_server_backed_ai_available"
 require app/src/tui/mod.rs "matches!(channel, Channel::Oss)"
-require app/src/ai/agent/api/ownterm_openai.rs "fn plan_turn"
-require app/src/ai/agent/api/ownterm_openai.rs "CreateTask"
-require .github/workflows/ci.yml "ai::agent::api::ownterm_openai"
+adapter=app/src/ai/agent/api/ownterm_openai
+require "$adapter/history.rs" "fn plan_turn"
+require "$adapter/history.rs" "client_action::Action::CreateTask"
+require "$adapter/transport.rs" "fn guard_turn"
+require "$adapter/selection.rs" "fn live_attempts"
+require "$adapter.rs" "fn local_tool_call_with_mcp"
+require .github/workflows/ci.yml "bash script/ci/critical_tests.sh"
+require script/ci/critical_tests.sh "ai::agent::api::ownterm_openai"
+require .github/workflows/ci.yml 'OWNTERM_REQUIRE_NETWORK_ISOLATION: "1"'
+require .github/workflows/ci.yml "bash script/test_network_denied.sh target/debug/ownterm-tui target/debug/ownterm"
+require .github/workflows/ci.yml 'OWNTERM_CHECK_ABORT_RESTART: "1"'
+require .github/workflows/release.yml 'needs: [source, build, packages, verify-clients]'
+require .github/workflows/release.yml 'OWNTERM_CHECK_ABORT_RESTART=1'
+require .github/workflows/release.yml 'scripts/macos_oss_audit.py --gui candidate/ownterm'
+require .github/workflows/release.yml 'windows_network.py windows_gui.py candidate/ownterm.exe'
+require .github/workflows/release.yml 'windows_network.py windows_tui.py conpty_bridge.exe candidate/ownterm-tui.exe'
+# shellcheck disable=SC2016 # Match literal workflow variables.
+require .github/workflows/release.yml 'release_clients.py "$stage" "$artifact" "$REVISION" --check'
 require script/linux/bundle "are not supported for OwnTerm yet"
 
-if grep -n -F 'format!("{name} {arguments_json}")' app/src/ai/agent/api/ownterm_openai.rs; then
+if grep -n -F 'format!("{name} {arguments_json}")' "$adapter.rs" "$adapter"/*.rs; then
   fail "an unknown tool call must never be run as a shell command"
 fi
 

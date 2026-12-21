@@ -24,8 +24,137 @@ pub struct Args {
 }
 
 pub fn main() -> Result<()> {
+    let case = env::args().nth(1);
+    let agent_fixture = matches!(
+        case.as_deref(),
+        Some(
+            "test_ownterm_agent_cancel"
+                | "test_ownterm_agent_context"
+                | "test_ownterm_agent_tool"
+                | "test_ownterm_agent_permissions"
+        )
+    );
+    if case.as_deref() == Some("test_ownterm_agent_permissions") {
+        let root = env::var_os("OWNTERM_AGENT_FIXTURE_DIR").map(std::path::PathBuf::from);
+        anyhow::ensure!(
+            cfg!(target_os = "macos")
+                && env::var("OWNTERM_LOCAL_ONLY").as_deref() == Ok("1")
+                && root.is_some_and(|root| {
+                    root.parent() == Some(std::path::Path::new("/private/tmp"))
+                        && env::var_os("HOME").as_deref() == Some(root.as_os_str())
+                        && root.canonicalize().is_ok_and(|path| path == root)
+                        && root
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| {
+                                name.starts_with("ownterm-permission-")
+                                    && name.bytes().all(|c| {
+                                        c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')
+                                    })
+                            })
+                        && root
+                            .join("repo")
+                            .canonicalize()
+                            .is_ok_and(|path| path == root.join("repo"))
+                }),
+            "Use script/ci/gui_permission_matrix.py to launch this isolated test"
+        );
+    }
+    let stress_fixture = case.as_deref() == Some("test_ownterm_pty_dispatch");
+    let keyboard_fixture = case.as_deref() == Some("test_ownterm_keyboard_routing");
+    let menu_fixture = case.as_deref() == Some("test_ownterm_oss_menus");
+    let disable_services = agent_fixture || stress_fixture || keyboard_fixture || menu_fixture;
+    if menu_fixture {
+        anyhow::ensure!(
+            cfg!(target_os = "macos")
+                && env::var("WARP_INTEGRATION").as_deref() == Ok("1")
+                && env::var_os("HOME").is_some_and(|home| {
+                    let dir = std::path::PathBuf::from(home);
+                    dir.is_absolute()
+                        && env::var_os("TMPDIR").as_deref() == Some(dir.as_os_str())
+                        && dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("ownterm-shell-"))
+                        && env::current_dir().ok() == dir.canonicalize().ok()
+                }),
+            "Use script/ci/gui_oss_menus.py to launch the isolated menu fixture"
+        );
+    }
+    if keyboard_fixture {
+        anyhow::ensure!(
+            cfg!(target_os = "macos")
+                && env::var("WARP_INTEGRATION").as_deref() == Ok("1")
+                && env::var_os("OWNTERM_KEYBOARD_DIR").is_some_and(|path| {
+                    let dir = std::path::PathBuf::from(path);
+                    dir.parent() == Some(std::path::Path::new("/private/tmp"))
+                        && env::var_os("HOME").as_deref() == Some(dir.as_os_str())
+                        && dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("ownterm-keyboard-"))
+                        && dir.canonicalize().is_ok_and(|canonical| canonical == dir)
+                        && dir.join("reader").is_file()
+                }),
+            "Use script/ci/gui_oss_keyboard.py to launch the isolated keyboard fixture"
+        );
+    }
+    if stress_fixture {
+        anyhow::ensure!(
+            cfg!(target_os = "macos")
+                && env::var("WARP_INTEGRATION").as_deref() == Ok("1")
+                && env::var_os("OWNTERM_DISPATCH_DIR").is_some_and(|path| {
+                    let dir = std::path::PathBuf::from(path);
+                    dir.is_absolute() && dir.join("worker").is_file() && dir.join("paste").is_file()
+                }),
+            "Use script/ci/gui_oss_dispatch.py to launch the isolated PTY fixture"
+        );
+    }
+    if agent_fixture {
+        let saved_home = env::var_os("OWNTERM_AGENT_PROFILE_HOME");
+        let valid_source = if let Some(home) = saved_home {
+            let report = env::var_os("OWNTERM_AGENT_FIXTURE_DIR").map(std::path::PathBuf::from);
+            let home = std::path::PathBuf::from(home);
+            cfg!(target_os = "macos")
+                && case.as_deref() == Some("test_ownterm_agent_context")
+                && env::var("OWNTERM_LOCAL_ONLY").as_deref() == Ok("1")
+                && report.is_some_and(|root| {
+                    root.is_absolute()
+                        && root
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.starts_with("ownterm-profiles-"))
+                        && root.parent() == Some(std::path::Path::new("/private/tmp"))
+                        && env::var_os("HOME").as_deref() == Some(root.as_os_str())
+                        && home == root.join("profile-home")
+                        && home.canonicalize().is_ok_and(|path| path == home)
+                })
+                && [
+                    "OWNTERM_AGENT_FIXTURE_PORT",
+                    "OWNTERM_PROVIDER_FILE",
+                    "OWNTERM_PROVIDER",
+                    "OWNTERM_MODEL",
+                    "OWNTERM_BASE_URL",
+                ]
+                .iter()
+                .all(|key| env::var_os(key).is_none())
+        } else {
+            env::var("OWNTERM_AGENT_FIXTURE_PORT")
+                .ok()
+                .and_then(|port| port.parse::<u16>().ok())
+                .is_some_and(|port| port > 0)
+        };
+        anyhow::ensure!(
+            env::var("WARP_INTEGRATION").as_deref() == Ok("1") && valid_source,
+            "Use script/ci/gui_oss_agent.py or gui_oss_profiles.py to launch the isolated agent fixture"
+        );
+    }
     ChannelState::set(ChannelState::new(
-        Channel::Integration,
+        if disable_services {
+            Channel::Oss
+        } else {
+            Channel::Integration
+        },
         ChannelConfig {
             app_id: AppId::new(
                 "dev",
@@ -37,21 +166,29 @@ pub fn main() -> Result<()> {
                 },
             ),
             logfile_name: "warp_integration.log".into(),
-            server_config: WarpServerConfig {
-                firebase_auth_api_key: "".into(),
-                iap_config: None,
-                // Use an IP in the IANA testing range, with the TCP discard port, to
-                // black-hole server traffic.
-                server_root_url: "http://192.0.2.0:9".into(),
-                prewarmed_sandbox_control_url: None,
-                rtc_server_url: "ws://192.0.2.0:9/graphql/v2".into(),
-                session_sharing_server_url: None,
+            server_config: if disable_services {
+                WarpServerConfig::disabled()
+            } else {
+                WarpServerConfig {
+                    firebase_auth_api_key: "".into(),
+                    iap_config: None,
+                    // Use an IP in the IANA testing range, with the TCP discard port, to
+                    // black-hole server traffic.
+                    server_root_url: "http://192.0.2.0:9".into(),
+                    prewarmed_sandbox_control_url: None,
+                    rtc_server_url: "ws://192.0.2.0:9/graphql/v2".into(),
+                    session_sharing_server_url: None,
+                }
             },
-            oz_config: OzConfig {
-                // Use an IP in the IANA testing range, with the TCP discard port, to
-                // black-hole server traffic.
-                oz_root_url: "http://192.0.2.0:9".into(),
-                workload_audience_url: None,
+            oz_config: if disable_services {
+                OzConfig::disabled()
+            } else {
+                OzConfig {
+                    // Use an IP in the IANA testing range, with the TCP discard port, to
+                    // black-hole server traffic.
+                    oz_root_url: "http://192.0.2.0:9".into(),
+                    workload_audience_url: None,
+                }
             },
             telemetry_config: None,
             crash_reporting_config: None,
@@ -128,6 +265,15 @@ fn register_tests() -> HashMap<&'static str, BoxedBuilderFn> {
 
     // Add new tests here
     register_test!(test_single_command);
+    register_test!(test_shell_block_metadata_pipeline);
+    register_test!(test_live_pin_model_tabs);
+    register_test!(test_ownterm_agent_cancel);
+    register_test!(test_ownterm_agent_context);
+    register_test!(test_ownterm_agent_tool);
+    register_test!(test_ownterm_agent_permissions);
+    register_test!(test_ownterm_keyboard_routing);
+    register_test!(test_ownterm_oss_menus);
+    register_test!(test_ownterm_pty_dispatch);
     register_test!(test_add_and_close_session);
     register_test!(test_child_pill_after_reopening_closed_parent_tab);
     register_test!(test_add_many_sessions);

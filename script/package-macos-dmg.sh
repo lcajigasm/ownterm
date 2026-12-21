@@ -247,7 +247,12 @@ create_dmg() {
   cp -R "$app" "$stage/$(app_bundle_name)"
   ln -s /Applications "$stage/Applications"
   rm -f "$dmg"
-  hdiutil create -volname "OwnTerm" -srcfolder "$stage" -fs APFS -ov -format UDZO "$dmg"
+  # Some versions of hdiutil leave the newly created image attached and locked.
+  if diskutil image create from --help 2>&1 | grep -- '--volumeName' >/dev/null; then
+    diskutil image create from --format UDZO --volumeName OwnTerm "$stage" "$dmg"
+  else
+    hdiutil create -volname "OwnTerm" -srcfolder "$stage" -fs APFS -ov -format UDZO "$dmg"
+  fi
   rm -rf "$stage"
   mount="$(mktemp -d)"
   hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"

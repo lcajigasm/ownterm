@@ -1,49 +1,39 @@
 #!/usr/bin/env bash
-# Generate a winget manifest for OwnTerm.
-# Usage: script/generate-winget-manifest.sh <version> <sha256>
+# Usage: generate-winget-manifest.sh VERSION RELEASE_ZIP [OUT_DIR] [OWNER/REPOSITORY]
 set -euo pipefail
-
-VERSION="${1:?Usage: $0 <version> [sha256]}"
-SHA256="${2:-}"
-
-if [[ -z "$SHA256" ]]; then
-  SHA256=$(curl -sL "https://github.com/lcajigasm/ownterm/releases/download/v${VERSION}/ownterm-windows-x86_64.zip" \
-    --output /dev/null --write-out "%{http_code}" || echo "placeholder")
-  if [[ "$SHA256" == "000" ]]; then
-    echo "::warning::Could not reach GitHub releases for SHA256. Using placeholder." >&2
-    SHA256="PLACEHOLDER_SHA256"
-  fi
-fi
-
-OUT_DIR="${3:-winget-manifest}"
-mkdir -p "$OUT_DIR"
-
-cat > "$OUT_DIR/ownterm.yaml" <<EOF
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.schema.json
+version=${1:?expected X.Y.Z}
+archive=${2:?expected the final release zip}
+out=${3:-winget-manifest}
+repo=${4:-lcajigasm/ownterm}
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version" >&2; exit 1; }
+[[ "$repo" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ && "$repo" != */. && "$repo" != */.. ]] || exit 1
+[[ "$(basename "$archive")" == ownterm-windows-x86_64.zip ]] || exit 1
+python3 -B "$(dirname "$0")/ci/windows_payload.py" check "$archive"
+sha=$(shasum -a 256 "$archive" | awk '{print toupper($1)}')
+[[ "$sha" =~ ^[0-9A-F]{64}$ ]]
+mkdir -p "$out"
+cat > "$out/OwnTerm.OwnTerm.yaml" <<MANIFEST
+# yaml-language-server: \$schema=https://aka.ms/winget-manifest.singleton.1.9.0.schema.json
 PackageIdentifier: OwnTerm.OwnTerm
-PackageVersion: $VERSION
-DefaultLocale: en-US
-ManifestType: version
-ManifestVersion: 1.0.0
-
-InstallerList:
+PackageVersion: "$version"
+PackageLocale: en-US
+Publisher: OwnTerm Contributors
+PackageName: OwnTerm
+PackageUrl: https://github.com/$repo
+License: AGPL-3.0-only AND MIT
+ShortDescription: Local-first terminal with optional AI and support for your own models.
+Moniker: ownterm
+Installers:
   - Architecture: x64
     InstallerType: zip
-    InstallerUrl: https://github.com/lcajigasm/ownterm/releases/download/v$VERSION/ownterm-windows-x86_64.zip
-    InstallerSha256: $SHA256
-    InstallerLocale: en-US
-
-Locale: en-US
-PackageName: OwnTerm - Open-source AI terminal
-ShortDescription: Open-source, local-first AI terminal. No account required, no telemetry.
-Moniker: ownterm
-Tags:
-  - terminal
-  - shell
-  - ai
-  - agent
-  - private
-  - local-first
-EOF
-
-echo "winget manifest written to $OUT_DIR/ownterm.yaml"
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: ownterm.exe
+        PortableCommandAlias: ownterm
+      - RelativeFilePath: ownterm-tui.exe
+        PortableCommandAlias: ownterm-tui
+    InstallerUrl: https://github.com/$repo/releases/download/v$version/ownterm-windows-x86_64.zip
+    InstallerSha256: "$sha"
+ManifestType: singleton
+ManifestVersion: 1.9.0
+MANIFEST

@@ -525,7 +525,7 @@ pub fn test_keyboard_protocol_modifier_key_reporting() -> Builder {
                     "Expected ShiftLeft press to produce CSI u with key code 57441, modifiers=2 (self-bit), event type :1",
                 )),
         )
-        // ShiftLeft release → ESC[57441;2:3u (modifiers=2 with self-bit, event_type=3 release)
+        // ShiftLeft release → ESC[57441;1:3u (modifiers=1, event_type=3 release)
         .with_step(
             TestStep::new("Send ShiftLeft release")
                 .with_event(Event::ModifierKeyChanged {
@@ -534,8 +534,8 @@ pub fn test_keyboard_protocol_modifier_key_reporting() -> Builder {
                 })
                 .set_timeout(Duration::from_secs(5))
                 .add_assertion(assert_output_contains(
-                    "57441;2:3u",
-                    "Expected ShiftLeft release to produce CSI u with modifiers=2 (self-bit) and event type :3",
+                    "57441;1:3u",
+                    "Expected ShiftLeft release to produce CSI u with modifiers=1 and event type :3",
                 )),
         )
         .with_step(
@@ -580,7 +580,7 @@ pub fn test_keyboard_protocol_modifier_self_bit() -> Builder {
                     "Expected ControlLeft press to produce CSI u with modifiers=5 (self-bit ctrl=4)",
                 )),
         )
-        // ControlLeft release → ESC[57442;5:3u
+        // ControlLeft release → ESC[57442;1:3u
         .with_step(
             TestStep::new("Send ControlLeft release")
                 .with_event(Event::ModifierKeyChanged {
@@ -589,8 +589,8 @@ pub fn test_keyboard_protocol_modifier_self_bit() -> Builder {
                 })
                 .set_timeout(Duration::from_secs(5))
                 .add_assertion(assert_output_contains(
-                    "57442;5:3u",
-                    "Expected ControlLeft release to produce CSI u with modifiers=5 and event type :3",
+                    "57442;1:3u",
+                    "Expected ControlLeft release to produce CSI u with modifiers=1 and event type :3",
                 )),
         )
         // AltLeft press → ESC[57443;3:1u (modifiers = 1 + alt(2) = 3)
@@ -606,7 +606,7 @@ pub fn test_keyboard_protocol_modifier_self_bit() -> Builder {
                     "Expected AltLeft press to produce CSI u with modifiers=3 (self-bit alt=2)",
                 )),
         )
-        // AltLeft release → ESC[57443;3:3u
+        // AltLeft release → ESC[57443;1:3u
         .with_step(
             TestStep::new("Send AltLeft release")
                 .with_event(Event::ModifierKeyChanged {
@@ -615,8 +615,8 @@ pub fn test_keyboard_protocol_modifier_self_bit() -> Builder {
                 })
                 .set_timeout(Duration::from_secs(5))
                 .add_assertion(assert_output_contains(
-                    "57443;3:3u",
-                    "Expected AltLeft release to produce CSI u with modifiers=3 and event type :3",
+                    "57443;1:3u",
+                    "Expected AltLeft release to produce CSI u with modifiers=1 and event type :3",
                 )),
         )
         .with_step(

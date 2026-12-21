@@ -12,7 +12,45 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/workflows/package-linux-and-winget.yml
+      - script/package-linux-pkg.sh
+      - script/generate-winget-manifest.sh
+      - script/test_release_packages.sh
+      - script/test_winget_manifest.py
+      - packaging/appdata/**
+      - about.hbs
+      - about.toml
+      - deny.toml
+      - script/check_license_config_sync
       - script/ci/install-protoc.sh
+      - script/ci/release_sbom.py
+      - script/ci/release_clients.py
+      - script/ci/macos_package.py
+      - script/ci/test_macos_package.py
+      - script/ci/windows_payload.py
+      - app/assets/windows/**
+      - app/assets/bundled/bootstrap/pwsh.ps1
+      - crates/warp_terminal/src/local_tty/windows/**
+      - script/ci/test_release_clients.py
+      - script/ci/conpty_bridge.c
+      - script/ci/stop_trace.c
+      - script/ci/windows_network.py
+      - script/ci/test_windows_network.py
+      - script/ci/windows_profile.py
+      - script/ci/windows_gui.py
+      - script/ci/windows_tui.py
+      - script/ci/test_windows_gui.py
+      - script/ci/test_windows_tui.py
+      - script/ci/offline_cli.py
+      - script/ci/offline_sessions.py
+      - script/ci/network_guard.py
+      - script/test_network_denied.sh
+      - scripts/macos_oss_audit.py
+      - scripts/test_macos_oss_audit.py
+      - script/ci/test_release_sbom.py
+      - script/ci/sign-windows.ps1
+      - script/install-ownterm.sh
+      - script/test_install_ownterm.sh
       - script/package-macos-dmg.sh
   workflow_dispatch:
     inputs:
@@ -37,7 +75,60 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
 jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      revision: ${{ steps.resolve.outputs.revision }}
+    env:
+      TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.0.1' }}
+    steps:
+      - name: Require a versioned candidate
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+      - id: resolve
+        run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ci-tools
+          sparse-checkout: script
+      - name: Test installer and generate locked inventory
+        run: |
+          bash ci-tools/script/check_license_config_sync
+          bash ci-tools/script/test_install_ownterm.sh
+          python3 ci-tools/script/ci/test_release_clients.py
+          python3 ci-tools/script/ci/test_macos_package.py
+          python3 ci-tools/script/ci/test_release_sbom.py
+          python3 ci-tools/script/ci/release_sbom.py "$TAG" "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" "ownterm-$TAG.cdx.json"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/CycloneDX/specification/52dc6af1178c975df9b4e880ed34fee682daa7de/schema/bom-1.6.schema.json -o schema.json
+          echo "18f57f7482593bad9f21b4feed09084640cbeff419d62ad5090c5ceccca5b37d  schema.json" | sha256sum --check
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          /usr/bin/python3 -c 'import json, jsonschema, sys; jsonschema.Draft7Validator(json.load(open("schema.json"))).validate(json.load(open(sys.argv[1])))' "ownterm-$TAG.cdx.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: distribution-inventory
+          path: ownterm-*.cdx.json
+          if-no-files-found: error
+          retention-days: 1
+
+  audit:
+    name: Audit locked dependencies
+    if: github.event_name == 'schedule'
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+      - run: cargo install --locked cargo-deny --version '=0.22.3'
+      - run: cargo deny --locked check advisories licenses
+
   build:
+    needs: source
     name: Build (${{ matrix.artifact_name }}, ${{ matrix.bin }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -80,20 +171,21 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # A manual run builds the requested tag with this workflow file, so a
           # runner-image fix on master can still publish binaries for that tag.
-          ref: ${{ inputs.tag || github.sha }}
+          ref: ${{ needs.source.outputs.revision }}
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.94.0
+        uses: dtolnay/rust-toolchain@8fb61af69707f5f85ec8c197f40cb6180e027d91 # 1.94.0
         with:
+          toolchain: 1.94.0
           targets: ${{ matrix.target }}
 
       # An older tag does not carry the CI scripts, so they come from this workflow's commit.
       - name: Checkout CI scripts
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: ci-tools
           sparse-checkout: script/ci
@@ -143,7 +235,7 @@ jobs:
             libgl1-mesa-dev
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release-1.94-metal-${{ matrix.target }}-${{ matrix.bin }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -156,13 +248,49 @@ jobs:
           OWNTERM_WINDOWS_ICON: channels/oss/icon/no-padding/icon.ico
         run: cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.build_args }}
 
+      - name: Check Windows signing configuration handling without credentials
+        if: runner.os == 'Windows' && matrix.bin == 'ownterm'
+        shell: pwsh
+        run: |
+          $binary = "target/${{ matrix.target }}/release/ownterm.exe"
+          $before = (Get-FileHash $binary).Hash
+          ./ci-tools/script/ci/sign-windows.ps1 -Binary $binary
+          $env:WINDOWS_CERT_PASSWORD = 'fixture'
+          try {
+            ./ci-tools/script/ci/sign-windows.ps1 -Binary $binary
+            throw 'Unexpected success'
+          } catch {
+            if ($_.Exception.Message -ne 'Windows signing configuration is incomplete.') { throw }
+          }
+          if ((Get-FileHash $binary).Hash -ne $before) { throw 'Fixture changed the binary' }
+
+      - name: Sign and validate Authenticode when configured
+        if: runner.os == 'Windows' && (github.ref_type == 'tag' || inputs.tag != '')
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./ci-tools/script/ci/sign-windows.ps1 -Binary "target/${{ matrix.target }}/release/${{ matrix.bin }}.exe"
+
+      - name: Collect bundled Windows runtime from the candidate revision
+        if: runner.os == 'Windows' && matrix.bin == 'ownterm' && (github.ref_type == 'tag' || inputs.tag != '' || github.event_name == 'pull_request')
+        run: python3 -B ci-tools/script/ci/windows_payload.py stage . windows-runtime
+      - name: Upload Windows runtime for both clients
+        if: runner.os == 'Windows' && matrix.bin == 'ownterm' && (github.ref_type == 'tag' || inputs.tag != '' || github.event_name == 'pull_request')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bin-${{ matrix.artifact_name }}-runtime
+          path: windows-runtime/
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Upload binary
         id: upload
-        if: github.ref_type == 'tag' || inputs.tag != ''
+        if: github.ref_type == 'tag' || inputs.tag != '' || github.event_name == 'pull_request'
         # The artifact service has answered a finished build with an HTML error page. One more
         # attempt below costs seconds; a failure here used to cost the whole build.
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bin-${{ matrix.artifact_name }}-${{ matrix.bin }}
           path: |
@@ -173,7 +301,7 @@ jobs:
 
       - name: Upload binary, second attempt
         if: steps.upload.outcome == 'failure'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bin-${{ matrix.artifact_name }}-${{ matrix.bin }}
           path: |
@@ -183,9 +311,122 @@ jobs:
           overwrite: true
           retention-days: 1
 
+  verify-clients:
+    name: Audit release clients (${{ matrix.artifact }})
+    needs: [source, build]
+    if: github.ref_type == 'tag' || inputs.tag != '' || github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      ARTIFACT: ${{ matrix.artifact }}
+      REVISION: ${{ needs.source.outputs.revision }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: ownterm-linux-x86_64
+            os: ubuntu-22.04
+          - artifact: ownterm-linux-arm64
+            os: ubuntu-24.04-arm
+          - artifact: ownterm-macos-arm64
+            os: macos-15
+          - artifact: ownterm-macos-x86_64
+            os: macos-15
+          - artifact: ownterm-windows-x86_64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            script
+            scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: bin-${{ matrix.artifact }}-*
+          path: candidate
+          merge-multiple: true
+      - name: Identify both release executables
+        shell: bash
+        run: |
+          echo "Source $REVISION on $(uname -sm)"
+          if [[ "$RUNNER_OS" != Windows ]]; then chmod 755 candidate/ownterm candidate/ownterm-tui; fi
+          python3 -B script/ci/release_clients.py candidate "$ARTIFACT" "$REVISION" > "$ARTIFACT.json"
+          cat "$ARTIFACT.json"
+      - name: Verify the packaged Windows GUI and interactive ConPTY
+        if: runner.os == 'Windows'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ownterm-probe"
+          python_bin="$RUNNER_TEMP/ownterm-probe/Scripts/python.exe"
+          "$python_bin" -m pip install --only-binary=:all: pyte==0.8.2 wcwidth==0.2.13
+          "$python_bin" -B script/ci/test_windows_gui.py
+          "$python_bin" -B script/ci/test_windows_tui.py
+          "$python_bin" -B script/ci/test_windows_network.py
+          gcc -municode -Wall -Wextra -Werror script/ci/stop_trace.c -ladvapi32 -o stop_trace.exe
+          gcc -municode -Wall -Wextra -Werror script/ci/conpty_bridge.c -o conpty_bridge.exe
+          "$python_bin" -B script/ci/windows_network.py windows_gui.py candidate/ownterm.exe
+          "$python_bin" -B script/ci/windows_network.py windows_tui.py conpty_bridge.exe candidate/ownterm-tui.exe
+      - name: Test Windows CLI and rejection of hosted commands
+        if: runner.os == 'Windows'
+        run: python3 -B script/ci/offline_cli.py candidate/ownterm-tui.exe candidate/ownterm.exe
+      - name: Trace offline clients and controlled abort recovery
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y strace tmux zsh iproute2 xvfb xauth xdotool mesa-vulkan-drivers \
+            libasound2-dev libfontconfig1 libfreetype6 libxcb-xfixes0 libxkbcommon0 \
+            libx11-6 libxcursor1 libxi6 libxrandr2 libgl1 libxkbcommon-x11-0
+          python3 -B script/ci/test_network_guard.py
+          # Create the namespace with privileges, then drop them before starting Xvfb or any client.
+          sudo unshare --net -- bash -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env OWNTERM_REQUIRE_NETWORK_ISOLATION=1 \
+              OWNTERM_NETNS_READY=1 OWNTERM_CHECK_ABORT_RESTART=1 \
+              xvfb-run -a bash script/test_network_denied.sh candidate/ownterm-tui candidate/ownterm
+          ' ownterm-netns "$(id -un)"
+      - name: Audit macOS startup, crash restart and idle traffic
+        if: runner.os == 'macOS'
+        env:
+          TMPDIR: /private/tmp
+        run: |
+          command -v tmux || brew install tmux
+          python3 -B scripts/test_macos_oss_audit.py
+          python3 -I -B scripts/macos_oss_audit.py --gui candidate/ownterm \
+            --tui candidate/ownterm-tui --catalog candidate/ownterm-tui --idle 5
+          python3 -I -B scripts/macos_oss_audit.py --gui candidate/ownterm \
+            --tui candidate/ownterm-tui --case legacy --case inherited --idle 65
+          python3 -I -B scripts/macos_oss_audit.py --gui candidate/ownterm \
+            --tui candidate/ownterm-tui --case abort --case recovery --idle 15
+          python3 -I -B scripts/macos_oss_audit.py --gui candidate/ownterm \
+            --tui candidate/ownterm-tui --case database --idle 3
+          python3 -B script/ci/debug_credentials.py candidate/ownterm
+      - name: Confirm tested bytes did not change
+        shell: bash
+        run: python3 -B script/ci/release_clients.py candidate "$ARTIFACT" "$REVISION" --check "$ARTIFACT.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  packages:
+    needs: [source, build, verify-clients]
+    if: github.ref_type == 'tag' || inputs.tag != '' || github.event_name == 'pull_request'
+    uses: ./.github/workflows/package-linux-and-winget.yml
+    with:
+      tag: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.0.1' }}
+      source: ${{ needs.source.outputs.revision }}
+
   publish:
     name: Package and publish
-    needs: build
+    needs: [source, build, packages, verify-clients]
     if: github.ref_type == 'tag' || inputs.tag != ''
     # hdiutil and lipo exist only on macOS. Notarizes OwnTerm.app and then the
     # DMG (two notarytool --wait rounds), so keep headroom beyond one submission.
@@ -193,6 +434,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -204,21 +447,51 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.tag || github.sha }}
+          ref: ${{ needs.source.outputs.revision }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: verification-tools
+          sparse-checkout: script/ci
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: verified-*
+          path: verified
+          merge-multiple: true
 
       - name: Download binaries
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bin-*
           path: bins
 
-      - name: Generate third-party licenses
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: third-party-notices
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: distribution-*
+          path: dist
+          merge-multiple: true
+
+      - name: Require the complete validated set before signing
         run: |
-          brew install cargo-about || cargo install --locked cargo-about
-          cargo about generate --workspace --manifest-path Cargo.toml -c about.toml -o THIRD_PARTY_LICENSES.txt about.hbs
-          test -s THIRD_PARTY_LICENSES.txt
+          version="${TAG#v}"
+          for artifact in "ownterm_${version}_amd64.deb" "ownterm_${version}_arm64.deb" \
+            "ownterm-$version-1.x86_64.rpm" "ownterm-$version-1.aarch64.rpm" \
+            ownterm-windows-x86_64.zip OwnTerm.OwnTerm.yaml; do
+            test -s "dist/$artifact"
+          done
+          sha=$(shasum -a 256 dist/ownterm-windows-x86_64.zip | awk '{print toupper($1)}')
+          grep -Fq "InstallerSha256: \"$sha\"" dist/OwnTerm.OwnTerm.yaml
+          grep -Fq "InstallerUrl: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/ownterm-windows-x86_64.zip" dist/OwnTerm.OwnTerm.yaml
+          test -s "dist/ownterm-$TAG.cdx.json"
+          grep -Fq "https://github.com/$GITHUB_REPOSITORY/tree/$TAG (commit $(git rev-parse HEAD))" THIRD_PARTY_LICENSES.txt
 
       - name: Developer ID certificate and notary key
         env:
@@ -243,7 +516,8 @@ jobs:
           rm "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
-          security find-identity -v -p codesigning "$keychain" | grep -q "Developer ID Application"
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          grep -q "Developer ID Application" <<<"$identities"
           printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
           {
             echo "MACOS_SIGN_IDENTITY=Developer ID Application"
@@ -251,6 +525,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Package archives
+        env:
+          REVISION: ${{ needs.source.outputs.revision }}
         run: |
           mkdir -p dist
           for artifact in \
@@ -263,6 +539,7 @@ jobs:
             mkdir -p "$stage"
             if [[ "$artifact" == ownterm-windows-* ]]; then
               cp "bins/bin-$artifact-ownterm/ownterm.exe" "bins/bin-$artifact-ownterm-tui/ownterm-tui.exe" "$stage/"
+              cp -R "bins/bin-$artifact-runtime/." "$stage/"
               test -s "$stage/ownterm.exe"
               test -s "$stage/ownterm-tui.exe"
               chmod 755 "$stage/ownterm.exe" "$stage/ownterm-tui.exe"
@@ -272,18 +549,26 @@ jobs:
               test -s "$stage/ownterm-tui"
               # Artifacts do not keep the executable bit.
               chmod 755 "$stage/ownterm" "$stage/ownterm-tui"
-              if [[ "$artifact" == ownterm-macos-* ]]; then
+            fi
+            python3 -B verification-tools/script/ci/release_clients.py "$stage" "$artifact" "$REVISION" --check "verified/$artifact.json"
+            if [[ "$artifact" == ownterm-macos-* ]]; then
                 codesign --force --options runtime --timestamp \
                   --entitlements script/Developer-ID-Entitlements.plist \
                   --sign "$MACOS_SIGN_IDENTITY" "$stage/ownterm" "$stage/ownterm-tui"
                 codesign --verify --strict "$stage/ownterm" "$stage/ownterm-tui"
-              fi
             fi
             cp README.md LICENSE-AGPL LICENSE-MIT THIRD_PARTY_LICENSES.txt "$stage/"
-            tar -C "$stage" -czf "dist/$artifact.tar.gz" .
+            COPYFILE_DISABLE=1 tar -C "$stage" -czf "dist/$artifact.tar.gz" .
             if [[ "$artifact" == ownterm-windows-* ]]; then
-              (cd "$stage" && zip -q -r "../../dist/$artifact.zip" .)
+              for runtime in "bins/bin-$artifact-runtime/"* "bins/bin-$artifact-runtime/x64/"*; do
+                [[ -f "$runtime" ]] || continue
+                relative="${runtime#"bins/bin-$artifact-runtime/"}"
+                tar -xOzf "dist/$artifact.tar.gz" "./$relative" | cmp - "$runtime"
+              done
             fi
+            for notice in LICENSE-AGPL LICENSE-MIT THIRD_PARTY_LICENSES.txt; do
+              tar -xOzf "dist/$artifact.tar.gz" "./$notice" | cmp - "$notice"
+            done
           done
 
       - name: Build OwnTerm.app disk image
@@ -299,6 +584,26 @@ jobs:
             --version "${TAG#v}" \
             --out-dir dist
           rm -f dist/*.sha256
+          for image in dist/*.dmg; do
+            xcrun stapler validate "$image"
+            mount="$(mktemp -d)"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$image"
+            trap 'hdiutil detach "$mount"' EXIT
+            xcrun stapler validate "$mount/OwnTerm.app"
+            for notice in LICENSE-AGPL LICENSE-MIT THIRD_PARTY_LICENSES.txt; do
+              cmp "$mount/OwnTerm.app/Contents/Resources/$notice" "$notice"
+            done
+            hdiutil detach "$mount"
+            trap - EXIT
+          done
+          for arch in arm64 x86_64; do
+            artifact="ownterm-macos-$arch"
+            image=dist/ownterm-macos-universal.dmg
+            if [[ ! -s "$image" ]]; then image="dist/$artifact.dmg"; fi
+            python3 -B verification-tools/script/ci/macos_package.py \
+              --image "$image" --arch "$arch" --version "${TAG#v}" \
+              --stage "staging/$artifact" --archive "dist/$artifact.tar.gz"
+          done
           if [[ ! -f dist/ownterm-macos-universal.dmg ]]; then
             if [[ ! -f dist/ownterm-macos-arm64.dmg ]]; then
               echo "packaging produced no disk image" >&2
@@ -310,8 +615,42 @@ jobs:
       - name: Write SHA256SUMS
         working-directory: dist
         run: |
-          shasum -a 256 -- *.tar.gz *.zip *.dmg > SHA256SUMS
+          shasum -a 256 -- *.tar.gz *.zip *.dmg *.deb *.rpm *.yaml *.cdx.json > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
           cat SHA256SUMS
+
+      - name: Attest checksum manifest
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/SHA256SUMS
+
+      - name: Verify the release workflow identity before upload
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$BUNDLE" dist/SHA256SUMS.sigstore.json
+          gh attestation verify dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
+            --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --deny-self-hosted-runners
+
+      - name: Attest release payloads against the Cargo inventory
+        id: inventory
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.rpm
+            dist/*.deb
+            dist/*.dmg
+          sbom-path: dist/ownterm-${{ env.TAG }}.cdx.json
+
+      - name: Save SBOM verification bundle
+        env:
+          BUNDLE: ${{ steps.inventory.outputs.bundle-path }}
+        run: cp "$BUNDLE" dist/SBOM.sigstore.json
 
       - name: Publish release
         env:
@@ -323,10 +662,12 @@ jobs:
           Open-source, local-first terminal for macOS, Linux, and Windows. No Warp account, no telemetry upload.
 
           - **macOS**: \`ownterm-macos-universal.dmg\` (\`OwnTerm.app\` for Apple Silicon and Intel; also via \`brew install lcajigasm/tap/ownterm\`), plus \`ownterm-macos-arm64.tar.gz\` and \`ownterm-macos-x86_64.tar.gz\`.
-          - **Linux**: \`ownterm-linux-x86_64.tar.gz\` and \`ownterm-linux-arm64.tar.gz\`.
-          - **Windows**: \`ownterm-windows-x86_64.zip\` and \`ownterm-windows-x86_64.tar.gz\`.
+          - **Linux**: \`ownterm-linux-x86_64.tar.gz\` and \`ownterm-linux-arm64.tar.gz\`, with DEB and RPM packages for both architectures.
+          - **Windows**: \`ownterm-windows-x86_64.zip\` and \`ownterm-windows-x86_64.tar.gz\`, plus the portable WinGet manifest.
 
           All archives include \`ownterm\`, \`ownterm-tui\`, and third-party license notices. Verify downloads with \`SHA256SUMS\`.
+          Verify the signature on SHA256SUMS with SHA256SUMS.sigstore.json before installing. The CycloneDX inventory covers the locked Cargo graph, including development dependencies.
+          Source: https://github.com/$GITHUB_REPOSITORY/tree/$TAG
           EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

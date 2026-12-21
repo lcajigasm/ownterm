@@ -1,293 +1,216 @@
-# Reusable workflow for packaging OwnTerm as .deb, .rpm, and winget packages.
-# This is called from release.yml's publish job.
-#
-# Usage in release.yml:
-#   - name: Package Linux and Windows
-#     uses: ./.github/workflows/package-linux-and-winget.yml
-#     with:
-#       version: ${{ env.TAG }}
-#       binaries-dir: ${{ github.workspace }}/bins
-#       appdata-xml: ${{ github.workspace }}/packaging/appdata/dev.ownterm.OwnTerm.appdata.xml
-#       desktop-file: ${{ github.workspace }}/app/channels/oss/dev.ownterm.OwnTerm.desktop
-#       icons-dir: ${{ github.workspace }}/app/channels/oss/icon/no-padding/
-#       license-agpl: ${{ github.workspace }}/LICENSE-AGPL
-#       license-mit: ${{ github.workspace }}/LICENSE-MIT
-#       readme: ${{ github.workspace }}/README.md
-
-name: Package Linux and Winget
+name: Package Linux and WinGet
 
 on:
   workflow_call:
     inputs:
-      version:
+      tag:
         required: true
         type: string
-      binaries-dir:
+      source:
         required: true
         type: string
-      appdata-xml:
-        required: true
-        type: string
-      desktop-file:
-        required: true
-        type: string
-      icons-dir:
-        required: true
-        type: string
-      license-agpl:
-        required: true
-        type: string
-      license-mit:
-        required: true
-        type: string
-      readme:
-        required: true
-        type: string
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
 
 jobs:
-  linux-deb:
-    name: Build .deb (x86_64)
-    runs-on: ubuntu-22.04
-    outputs:
-      deb-path: ${{ steps.package.outputs.deb-path }}
-      deb-name: ${{ steps.package.outputs.deb-name }}
-      deb-sha: ${{ steps.package.outputs.deb-sha }}
+  notices:
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Download binaries
-        uses: actions/download-artifact@v8
+      - name: Require a versioned candidate
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          pattern: bin-ownterm-linux-x86_64-*
-          path: ${{ inputs.binaries-dir }}
-
-      - name: Package .deb
-        id: package
+          ref: ${{ inputs.source }}
+      - name: Generate third-party notices for the candidate
         run: |
-          GUI="${{ inputs.binaries-dir }}/bin-ownterm-linux-x86_64-ownterm/ownterm"
-          TUI="${{ inputs.binaries-dir }}/bin-ownterm-linux-x86_64-ownterm-tui/ownterm-tui"
-
-          if [[ ! -f "$GUI" || ! -f "$TUI" ]]; then
-            echo "::error::Binaries not found" >&2
-            exit 1
-          fi
-
-          PKG_DIR=$(mktemp -d)
-          mkdir -p "$PKG_DIR/usr/bin"
-          mkdir -p "$PKG_DIR/usr/share/applications"
-          mkdir -p "$PKG_DIR/usr/share/metainfo"
-          mkdir -p "$PKG_DIR/usr/share/icons/hicolor/{16x16,48x48,256x256,512x512}/apps"
-          mkdir -p "$PKG_DIR/usr/share/doc/ownterm"
-
-          # Binaries
-          cp "$GUI" "$PKG_DIR/usr/bin/ownterm"
-          cp "$TUI" "$PKG_DIR/usr/bin/ownterm-tui"
-          chmod 755 "$PKG_DIR/usr/bin/ownterm" "$PKG_DIR/usr/bin/ownterm-tui"
-
-          # Desktop
-          cp "${{ inputs.desktop-file }}" "$PKG_DIR/usr/share/applications/dev.ownterm.OwnTerm.desktop"
-
-          # AppStream
-          cp "${{ inputs.appdata-xml }}" "$PKG_DIR/usr/share/metainfo/dev.ownterm.OwnTerm.appdata.xml"
-
-          # Icons
-          for size in 16 48 256 512; do
-            cp "${{ inputs.icons-dir }}${size}x${size}.png" \
-               "$PKG_DIR/usr/share/icons/hicolor/${size}x${size}/apps/dev.ownterm.OwnTerm.png"
-          done
-
-          # Licenses and README
-          cp "${{ inputs.license-agpl }}" "$PKG_DIR/usr/share/doc/ownterm/"
-          cp "${{ inputs.license-mit }}" "$PKG_DIR/usr/share/doc/ownterm/"
-          cp "${{ inputs.readme }}" "$PKG_DIR/usr/share/doc/ownterm/README.md"
-
-          # Control file
-          mkdir -p "$PKG_DIR/DEBIAN"
-          cat > "$PKG_DIR/DEBIAN/control" <<EOF
-Package: ownterm
-Version: ${{ inputs.version }}
-Section: utils
-Priority: optional
-Architecture: amd64
-Maintainer: OwnTerm Contributors <maintainers@ownterm.dev>
-Description: Open-source, local-first AI terminal
- OwnTerm is an open-source AI terminal that runs entirely locally.
- No account required, no telemetry uploaded, no vendor lock-in.
-Homepage: https://ownterm.dev
-EOF
-
-          # Build deb
-          mkdir -p dist
-          dpkg-deb --build --zstd "$PKG_DIR" "dist/ownterm_${{ inputs.version }}_amd64.deb"
-
-          # SHA256
-          shasum -a 256 "dist/ownterm_${{ inputs.version }}_amd64.deb" > "dist/ownterm_${{ inputs.version }}_amd64.deb.sha256"
-
-          echo "deb-path=dist/ownterm_${{ inputs.version }}_amd64.deb" >> "$GITHUB_OUTPUT"
-          echo "deb-name=ownterm_${{ inputs.version }}_amd64.deb" >> "$GITHUB_OUTPUT"
-          echo "deb-sha=$(cat "dist/ownterm_${{ inputs.version }}_amd64.deb.sha256")" >> "$GITHUB_OUTPUT"
-
-          # Cleanup
-          rm -rf "$PKG_DIR"
-
-      - name: Upload .deb artifact
-        uses: actions/upload-artifact@v7
+          cargo install --locked cargo-about --version '=0.9.3'
+          cargo about generate --locked --workspace --manifest-path Cargo.toml -c about.toml -o THIRD_PARTY_LICENSES.txt about.hbs
+          git diff --exit-code -- Cargo.lock
+          grep -Fq 'serde ' THIRD_PARTY_LICENSES.txt
+          printf '\nOwnTerm source: https://github.com/%s/tree/%s (commit %s)\n' "$GITHUB_REPOSITORY" "$TAG" "$(git rev-parse HEAD)" >> THIRD_PARTY_LICENSES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: linux-deb
-          path: dist/*.deb
-          retention-days: 30
+          name: third-party-notices
+          path: |
+            THIRD_PARTY_LICENSES.txt
+            LICENSE-AGPL
+            LICENSE-MIT
+            README.md
+          if-no-files-found: error
+          retention-days: 1
 
-  linux-rpm:
-    name: Build .rpm (x86_64)
-    runs-on: ubuntu-22.04
-    if: false # rpmbuild needs build dependencies; skip for now, add when needed
-    outputs:
-      rpm-path: ${{ steps.package.outputs.rpm-path }}
-      rpm-name: ${{ steps.package.outputs.rpm-name }}
+  linux:
+    needs: notices
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+            image: ubuntu:22.04
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            image: ubuntu:24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Download binaries
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: bin-ownterm-linux-x86_64-*
-          path: ${{ inputs.binaries-dir }}
-
-      - name: Install RPM build tools
-        run: sudo dnf install -y rpm-build
-
-      - name: Package .rpm
-        id: package
+          name: third-party-notices
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: bin-ownterm-linux-${{ matrix.arch }}-*
+          merge-multiple: true
+          path: bins
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-ownterm-linux-${{ matrix.arch }}
+          path: verified
+      - name: Match package inputs to audited clients
+        env:
+          REVISION: ${{ inputs.source }}
+          ARTIFACT: ownterm-linux-${{ matrix.arch }}
+        run: python3 -B script/ci/release_clients.py bins "$ARTIFACT" "$REVISION" --check "verified/$ARTIFACT.json"
+      - name: Install packaging tools and shared libraries
         run: |
-          echo "::notice::RPM packaging placeholder — install build-deps to enable"
-          echo "rpm-path=" >> "$GITHUB_OUTPUT"
-          echo "rpm-name=" >> "$GITHUB_OUTPUT"
-
-      - name: Upload .rpm artifact
-        if: steps.package.outputs.rpm-path != ''
-        uses: actions/upload-artifact@v7
+          sudo apt-get update
+          sudo apt-get install -y rpm cpio dpkg-dev desktop-file-utils appstream \
+            libasound2-dev libfontconfig1-dev libfreetype6-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev
+      - name: Build and verify both formats
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          appstreamcli validate --no-net packaging/appdata/*.xml
+          bash script/package-linux-pkg.sh "${TAG#v}" "$ARCH" both bins dist
+          bash script/test_release_packages.sh "${TAG#v}" "$ARCH" bins dist THIRD_PARTY_LICENSES.txt
+          bash script/package-linux-pkg.sh 0.0.0 "$ARCH" both bins baseline
+      - name: Exercise install, upgrade, downgrade and removal in disposable systems
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD/dist:/candidate:ro" -v "$PWD/baseline:/baseline:ro" "$IMAGE" bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            mkdir -p ~/.ownterm
+            echo keep > ~/.ownterm/user-data
+            apt-get install -y /baseline/*.deb
+            apt-get install -y /candidate/*.deb
+            ownterm-tui --version
+            ownterm-tui models --provider ollama
+            test -x /usr/bin/ownterm
+            apt-get install -y --allow-downgrades /baseline/*.deb
+            dpkg-query -W ownterm | grep -F 0.0.0
+            ownterm-tui --version
+            apt-get remove -y ownterm
+            grep -Fx keep ~/.ownterm/user-data
+            test ! -e /usr/bin/ownterm
+            test ! -e /usr/bin/ownterm-tui'
+          docker run --rm -v "$PWD/dist:/candidate:ro" -v "$PWD/baseline:/baseline:ro" fedora:latest bash -ec '
+            mkdir -p ~/.ownterm
+            echo keep > ~/.ownterm/user-data
+            dnf install -y /baseline/*.rpm
+            dnf upgrade -y /candidate/*.rpm
+            ownterm-tui --version
+            ownterm-tui models --provider ollama
+            test -x /usr/bin/ownterm
+            dnf downgrade -y /baseline/*.rpm
+            rpm -q ownterm | grep -F 0.0.0
+            ownterm-tui --version
+            dnf remove -y ownterm
+            grep -Fx keep ~/.ownterm/user-data
+            test ! -e /usr/bin/ownterm
+            test ! -e /usr/bin/ownterm-tui'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: linux-rpm
-          path: ${{ steps.package.outputs.rpm-path }}
-          retention-days: 30
+          name: distribution-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
 
   winget:
-    name: Generate winget manifest
-    runs-on: ubuntu-22.04
-    outputs:
-      manifest-path: ${{ steps.generate.outputs.manifest-path }}
-      manifest-name: ${{ steps.generate.outputs.manifest-name }}
+    needs: notices
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Download Windows binary
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: third-party-notices
+          path: stage
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bin-ownterm-windows-x86_64-*
-          path: ${{ inputs.binaries-dir }}
-
-      - name: Generate winget manifest
-        id: generate
-        run: |
-          ZIP="${{ inputs.binaries-dir }}/bin-ownterm-windows-x86_64-ownterm.zip"
-          EXE="${{ inputs.binaries-dir }}/bin-ownterm-windows-x86_64-ownterm/ownterm.exe"
-
-          if [[ ! -f "$EXE" && ! -f "$ZIP" ]]; then
-            echo "::error::Windows binary not found" >&2
-            exit 1
-          fi
-
-          # Calculate SHA256 of the zip (winget uses the installer)
-          if [[ -f "$ZIP" ]]; then
-            SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
-          else
-            SHA="placeholder"
-          fi
-
-          mkdir -p winget-manifest
-          cat > winget-manifest/ownterm.yaml <<EOF
-# yaml-language-server: \$schema=https://aka.ms/winget-manifest.version.schema.json
-PackageIdentifier: OwnTerm.OwnTerm
-PackageVersion: ${{ inputs.version }}
-DefaultLocale: en-US
-ManifestType: version
-ManifestVersion: 1.0.0
-
-InstallerList:
-  - Architecture: x64
-    InstallerType: zip
-    InstallerUrl: https://github.com/lcajigasm/ownterm/releases/download/v${{ inputs.version }}/ownterm-windows-x86_64.zip
-    InstallerSha256: $SHA
-    InstallerLocale: en-US
-
-ManifestType: installer
-ManifestVersion: 1.0.0
-
-InstallerList:
-  - Architecture: x64
-    InstallerType: zip
-    InstallerUrl: https://github.com/lcajigasm/ownterm/releases/download/v${{ inputs.version }}/ownterm-windows-x86_64.zip
-    InstallerSha256: $SHA
-    InstallerLocale: en-US
-
-ManifestType: locale
-ManifestVersion: 1.0.0
-
-Locale: en-US
-PackageName: OwnTerm - Open-source AI terminal
-ShortDescription: Open-source, local-first AI terminal. No account required, no telemetry.
-Moniker: ownterm
-Tags:
-  - terminal
-  - shell
-  - ai
-  - agent
-  - private
-  - local-first
-EOF
-
-          echo "manifest-path=winget-manifest/ownterm.yaml" >> "$GITHUB_OUTPUT"
-          echo "manifest-name=ownterm_${{ inputs.version }}_winget.yaml" >> "$GITHUB_OUTPUT"
-
-      - name: Upload winget manifest artifact
-        uses: actions/upload-artifact@v7
+          merge-multiple: true
+          path: stage
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: winget-manifest
-          path: winget-manifest/*.yaml
-          retention-days: 30
-
-  publish:
-    name: Publish Linux/Winget packages
-    needs: [linux-deb, winget]
-    runs-on: ubuntu-22.04
-    if: always() && needs.linux-deb.result == 'success' && github.ref_type == 'tag'
-    permissions:
-      contents: write
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: "*"
-          path: artifacts
-
-      - name: Upload packages to release
+          name: verified-ownterm-windows-x86_64
+          path: verified
+      - name: Match package inputs to audited clients
         env:
-          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.source }}
+          ARTIFACT: ownterm-windows-x86_64
+        run: python3 -B script/ci/release_clients.py stage "$ARTIFACT" "$REVISION" --check "verified/$ARTIFACT.json"
+      - name: Package the exact release ZIP and validate the WinGet singleton
         run: |
-          TAG="${{ github.ref_name }}"
-          REPO="${{ github.repository }}"
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml python3-jsonschema
+          mkdir dist
+          archive=dist/ownterm-windows-x86_64.zip
+          python3 -B script/ci/windows_payload.py package stage "$archive"
+          bash script/generate-winget-manifest.sh "${TAG#v}" "$archive" dist "$GITHUB_REPOSITORY"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/winget-cli/master/schemas/JSON/manifests/v1.9.0/manifest.singleton.1.9.0.json -o schema.json
+          echo "4cd11e1f34480c71d0454e35acfa5c151fe91059fc1265726facc8f3c8d30d3a  schema.json" | sha256sum --check
+          /usr/bin/python3 script/test_winget_manifest.py "$archive" dist/OwnTerm.OwnTerm.yaml schema.json "$GITHUB_REPOSITORY" "${TAG#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: distribution-windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
 
-          # Upload .deb
-          if [ -f artifacts/linux-deb/*.deb ]; then
-            gh release upload "$TAG" artifacts/linux-deb/*.deb --clobber --repo "$REPO"
-            echo "::notice::Uploaded .deb to release $TAG"
-          fi
-
-          # Upload winget manifest
-          if [ -f artifacts/winget-manifest/*.yaml ]; then
-            gh release upload "$TAG" artifacts/winget-manifest/*.yaml --clobber --repo "$REPO"
-            echo "::notice::Uploaded winget manifest to release $TAG"
-          fi
+  portable-windows:
+    needs: winget
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution-windows
+      - name: Check portable payload on Windows
+        shell: pwsh
+        run: |
+          $zip = 'ownterm-windows-x86_64.zip'
+          $digest = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if (!(Select-String -Path 'OwnTerm.OwnTerm.yaml' -SimpleMatch -Pattern $digest -Quiet)) {
+            throw 'Manifest hash mismatch'
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'portable ownterm'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          foreach ($file in 'ownterm.exe', 'ownterm-tui.exe', 'conpty.dll', 'x64/OpenConsole.exe',
+                   'pwsh.ps1', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
+                   'dxcompiler.dll', 'dxil.dll', 'LICENSE-DXC', 'LICENSE-WINDOWS-TERMINAL') {
+            if (!(Test-Path -LiteralPath (Join-Path $dir $file) -PathType Leaf)) { throw "Missing $file" }
+          }
+          $module = [System.Runtime.InteropServices.NativeLibrary]::Load((Join-Path $dir 'conpty.dll'))
+          try {
+            foreach ($fn in 'CreatePseudoConsole', 'ResizePseudoConsole', 'ClosePseudoConsole',
+                     'ConptyShowHidePseudoConsole', 'ConptyReleasePseudoConsole') {
+              [void][System.Runtime.InteropServices.NativeLibrary]::GetExport($module, $fn)
+            }
+          } finally {
+            [System.Runtime.InteropServices.NativeLibrary]::Free($module)
+          }
+          $env:HOME = Join-Path $env:RUNNER_TEMP 'ownterm-test-home'
+          New-Item -ItemType Directory -Path $env:HOME -Force | Out-Null
+          & (Join-Path $dir 'ownterm-tui.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'TUI failed to start' }
+          & (Join-Path $dir 'ownterm-tui.exe') models --provider ollama
+          if ($LASTEXITCODE -ne 0) { throw 'TUI failed to list local models' }
