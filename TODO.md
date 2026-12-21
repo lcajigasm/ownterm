@@ -8,9 +8,25 @@ El desarrollo queda en pausa con 26 de 68 tareas cerradas. Siguen abiertas 42, i
 
 **Verificado en macOS 27.3 arm64.** Compilación optimizada de ambos clientes desde la revisión etiquetada. Pasaron los controles de arranque sin conexión del archivo con GUI y TUI y de la aplicación montada desde el DMG. En `dist/v0.14.0/` se comprobaron las sumas SHA-256 del DMG, el archivo de clientes, el código fuente y el inventario de componentes. El DMG tiene SHA-256 `bafb0f9cdb9471a5013110bf0eee10516f09d582a5463ed43a3607341bef0323`.
 
-**Antes de distribuir.** La versión queda en local, sin firma Developer ID ni notarización. QA-03 sigue abierta para instalación, actualización, recuperación y pruebas nativas en el resto de destinos. La comprobación de licencias pasó. Para cerrar la revisión de dependencias quedan estos pasos.
+## Seguridad después de la etiqueta · 21 de diciembre de 2026
 
-- Resolver los avisos RustSec de 2026 en git2 (0183 y 0184), crypto-bigint (0387), libsqlite3-sys (0459), humantime (0542), chrono (0543) y curve25519-dalek (0620). Repetir `cargo deny --locked check advisories` y comprobar que pasa con el archivo de dependencias de la candidata.
+**Resueltos los siete avisos en `bd05bfbc`.** La etiqueta y los paquetes locales de 0.14.0 conservan las dependencias anteriores. No distribuir esos paquetes como corregidos. El Goal sigue en pausa.
+
+| RustSec de 2026 | Corrección verificada en Cargo.lock |
+| --- | --- |
+| 0183 y 0184 | `git2 0.21.0` |
+| 0387 | `crypto-bigint 0.7.12` con `aws-config 1.15.0`. Se conservan las fábricas de Tink para HPKE sin registrar ECIES. |
+| 0459 | `diesel 2.4.1` y `libsqlite3-sys 0.40.0` con SQLite 3.54.1 integrado |
+| 0542 | `awhile 0.9.0` para duraciones y `env_logger 0.11.13` sin dependencia de humantime |
+| 0543 | [Adaptador local](compat/chrono/src/lib.rs) que comparte los tipos de `sad-chrono 0.5.2` con Diesel y otras bibliotecas. El paquete chrono del registro queda fuera del árbol. |
+| 0620 | `hpke 0.15.3`, `x25519-dalek 3.0.0` y `curve25519-dalek 5.1.0` |
+
+Pasó `cargo deny --locked check advisories licenses` sin cambios en `deny.toml`. En macOS arm64 con Rust 1.100.1 compilaron ambos clientes en modo desarrollo y pasaron 438 pruebas de Rust, incluidas las de migración, recuperación del WAL, fechas, Git y secretos. Las [pruebas del árbol](scripts/test_ownterm_dependencies.py) comprueban que no reaparezcan las dos bibliotecas abandonadas.
+
+**Pendiente para REL-03 y QA-03**
+
+- Validar con Rust 1.94.1, fijado ahora en el proyecto y CI. Repetir la auditoría en la próxima candidata, regenerar el SBOM y los paquetes desde una revisión limpia y comprobar instalación, actualización y recuperación en cada plataforma. Siguen pendientes la firma Developer ID y la notarización.
+- Revisar las versiones retiradas de `clipboard-win`, `owned_ttf_parser`, `pin-project-lite`, `spinning` y `xml-rs`, el identificador SPDX antiguo de `bounded-vec-deque` y las cuatro excepciones sin coincidencias en la auditoría.
 - Identificar qué dependencia incorpora `block 0.1.6`, actualizarla y comprobar que desaparece el aviso de incompatibilidad futura de Rust al compilar ambos clientes.
 
 ## Qué debe seguir siendo cierto
