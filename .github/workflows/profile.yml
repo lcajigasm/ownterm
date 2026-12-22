@@ -1,0 +1,97 @@
+name: Release screenshot
+on:
+  release:
+    types: [published]
+  workflow_run:
+    workflows: ["OwnTerm Release"]
+    types: [completed]
+  workflow_dispatch:
+  # Releases created by GITHUB_TOKEN do not emit a second workflow event.
+  schedule:
+    - cron: '43 */6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: profile-${{ github.event.release.tag_name || 'latest' }}
+  cancel-in-progress: false
+jobs:
+  resolve:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release view ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --json tagName,assets > release.json
+          if ! jq -e 'any(.assets[]; .name == "profile.png")' release.json; then
+            jq -r '"tag=" + .tagName' release.json >> "$GITHUB_OUTPUT"
+          fi
+  capture:
+    needs: resolve
+    if: needs.resolve.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Fetch and verify the actual released TUI
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir app
+          cd app
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p ownterm-linux-x86_64.tar.gz -p SHA256SUMS
+          grep '  ownterm-linux-x86_64.tar.gz$' SHA256SUMS | sha256sum --check
+          tar -xzf ownterm-linux-x86_64.tar.gz ./ownterm-tui
+      - name: Render the released application
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y ttyd ffmpeg fonts-dejavu-core
+          curl -fsSL https://github.com/charmbracelet/vhs/releases/download/v0.12.1/vhs_0.12.1_Linux_x86_64.tar.gz | sudo tar xz -C /usr/local/bin --strip-components=1 vhs_0.12.1_Linux_x86_64/vhs
+          unset CI
+          ./ownterm-tui models --provider ollama
+          cat > profile.tape <<'TAPE'
+          Output preview.gif
+          Set Shell bash
+          Set Width 1200
+          Set Height 680
+          Set FontSize 19
+          Set Theme "Catppuccin Mocha"
+          Hide
+          Type "export PATH=$PWD:$PATH PS1='$ ' && clear"
+          Enter
+          Show
+          Type "ownterm-tui models --provider ollama"
+          Enter
+          Wait+Screen@30s /ollama|Ollama/
+          Sleep 2s
+          Sleep 1s
+          TAPE
+          vhs profile.tape
+          ffmpeg -loglevel error -i preview.gif -update 1 ../profile.png
+      - run: test -s profile.png && file profile.png | grep 'PNG image data'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: screenshot
+          path: profile.png
+          if-no-files-found: error
+  publish:
+    needs: [resolve, capture]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: screenshot
+      - name: Attach the new screenshot without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: gh release upload "$TAG" profile.png --repo "$GITHUB_REPOSITORY"
